@@ -1,0 +1,24 @@
+Loopy for Herdr Desktop
+
+File Explorer, File Editor, Project Search and Git Diff are adapted from
+Herdr Power Tools, Copyright 2026 Stefano Ginella.
+https://github.com/stefanoginella/herdr-powertools/tree/4201bcab5af1dbbbf72fb979aa5b2feedab9f741
+
+Better Icons and its tests are adapted from Herdr Mods,
+Copyright 2026 Tawsif Aqib.
+https://github.com/munza/herdr-mods/tree/35425e69d48523e8d90cfb7611524b0af8827e24/better-icons
+
+The personal layout is a modified clone of the Herdr Desktop 0.1.21 main
+layout. File Explorer is based on Herdr's files mod. shortcut.js is derived
+from Herdr's sheet-side menu code. Herdr Desktop, Herdr Power Tools and
+Herdr Mods are licensed under the Apache License, Version 2.0 (see LICENSE).
+https://github.com/herdrdev/herdr-app
+
+Changes include integrating the shared Better Icons pack into file rows,
+editor tabs, search results and diffs, adapting Windows and WSL path handling,
+scoping key bindings, and adapting tests to the standalone modules.
+
+The bundled icons are unmodified Material Icon Theme 5.40.0 SVGs,
+Copyright (c) 2025 Material Extensions, licensed under the MIT License.
+See mods/better-icons/LICENSE-material-icon-theme.txt.
+https://github.com/material-extensions/vscode-material-icon-theme

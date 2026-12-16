@@ -1,0 +1,52 @@
+{
+  "layout:loopy": {
+    "alt-shift-f": "project-search.toggle",
+    "f4": "project-search.next",
+    "shift-f4": "project-search.prev",
+    "alt-shift-z": "file-explorer.undo"
+  },
+  "mod:file-editor": {
+    "ctrl-s": "file-editor.save",
+    "ctrl-w": "file-editor.close",
+    "ctrl-f": "file-editor.find",
+    "ctrl-h": "file-editor.replace",
+    "f3": "file-editor.find-next",
+    "shift-f3": "file-editor.find-prev",
+    "escape": "file-editor.escape",
+    "ctrl-shift-v": "file-editor.preview",
+    "ctrl-b": "file-editor.bold",
+    "ctrl-i": "file-editor.italic",
+    "ctrl-e": "file-editor.code",
+    "ctrl-k": "file-editor.link",
+    "ctrl-shift-8": "file-editor.bullets",
+    "ctrl-shift-7": "file-editor.numbers",
+    "ctrl-shift-9": "file-editor.tasks",
+    "ctrl-/": "file-editor.comment",
+    "ctrl-shift-d": "file-editor.duplicate",
+    "ctrl-d": "file-editor.next-same",
+    "alt-f3": "file-editor.next-change",
+    "alt-shift-f3": "file-editor.prev-change",
+    "ctrl-\\": "file-editor.split-right",
+    "ctrl-shift-\\": "file-editor.other-side",
+    "ctrl-shift-f": "file-editor.search-project"
+  },
+  "mod:file-editor > Input": {
+    "ctrl-f": "file-editor.find",
+    "ctrl-shift-f": "file-editor.search-project",
+    "ctrl-w": "file-editor.close",
+    "ctrl-shift-v": "file-editor.preview",
+    "ctrl-\\": "file-editor.split-right",
+    "ctrl-shift-\\": "file-editor.other-side"
+  },
+  "mod:file-explorer": {
+    "alt-shift-c": "file-explorer.copy-path",
+    "alt-shift-r": "file-explorer.copy-relative-path",
+    "delete": "file-explorer.delete"
+  },
+  "mod:project-search > Input": {
+    "alt-shift-f": "project-search.toggle",
+    "down": "project-search.list",
+    "tab": "project-search.tab",
+    "shift-tab": "project-search.back-tab"
+  }
+}
