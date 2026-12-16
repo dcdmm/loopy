@@ -32,7 +32,7 @@
 
 点击底栏的 Codex、Gemini（Antigravity `agy`）或 Claude Code，选择 **Check online → Check once** 查看剩余额度和重置时间。当前环境需要 Python 3.9+ 和对应 CLI。
 
-插件只在确认后检查所选客户端的登录状态，已登录才查一次额度。不会自动联网或读取会话记录。额度快照最多显示 1 小时。
+底栏默认显示上次手动查询的结果，悬停可看查询时间。Windows 和各 WSL 发行版分别保存，重启后仍可查看。已到重置时间的周期会隐藏旧百分比。插件只在确认后检查登录状态并查询，不自动联网或读取会话记录。
 
 额度栏参考 [Over9k Usage](https://github.com/herunan/herdr-over9k/tree/main/over9k-usage) 和 [Usage Limits](https://github.com/VladTemp27/herdr-mods/tree/main/usage-limits)。
 

@@ -3,7 +3,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { Popover, h_flex, v_flex } from "gpui-base";
 import { checking, nextCommand, settings, theme, window as app } from "herdr";
 import { checkQuotaOnce, environment } from "./reader.js";
-import { providers, cooldown, nowSeconds, timeAt, windows, brief, lowestRemaining, message } from "./stats.js";
+import { providers, cooldown, nowSeconds, timeAt, snapshot, windows, brief, lowestRemaining, message } from "./stats.js";
 
 const icon = (t, p, size) => (p.id === "gemini" ? svg("icons/gemini.svg").text_color(t.accent)
   : image(`icons/${p.id}.svg`)).size(size).flex_none();
@@ -29,6 +29,13 @@ export default class Usage extends View {
     this.open = null;
     this.items = Object.fromEntries(providers.map(p => [p.id, {}]));
     if (checking()) return;
+    for (const { id } of providers) {
+      const item = this.items[id];
+      item.key = `quota.v1:${this.env}:${id}`;
+      try {
+        item.report = snapshot(JSON.parse(localStorage.getItem(item.key) ?? "null"));
+      } catch { item.report = null; }
+    }
     // Redraw countdowns and expiring confirmations. No client runs on a timer.
     cx.timer.every(15000, cx => {
       if (app()?.visible === false) return;
@@ -57,9 +64,18 @@ export default class Usage extends View {
     item.loading = true;
     cx.spawn(async cx => {
       const report = await checkQuotaOnce(id, this);
+      // Resume in the owning view before accessing Herdr's per-mod storage.
+      await cx.sleep(0);
       item.error = report.error;
-      if (report.windows) item.report = report;
-      else if (item.error !== "offline") item.report = null;
+      const latest = snapshot(report);
+      if (latest || item.error === "signed-out" || item.error === "unavailable") {
+        item.report = latest;
+        try {
+          if (latest) localStorage.setItem(item.key, JSON.stringify(latest));
+          else localStorage.removeItem(item.key);
+          item.storageError = false;
+        } catch { item.storageError = true; }
+      }
       item.loading = false;
       cx.notify();
     });
@@ -76,10 +92,11 @@ export default class Usage extends View {
     }
     const at = item.report?.at;
     const wait = Date.now() < item.nextCheck;
-    const status = item.loading ? "Checking…" : item.error ? message(item.error, p.cli)
-      : at ? "Last checked " + timeAt(at) : "Manual checks only";
+    const status = item.loading ? "Checking…" : item.storageError ? "Could not update local cache"
+      : item.error ? message(item.error, p.cli) + (at ? " · " + timeAt(at, true) : "")
+      : at ? "Last checked " + timeAt(at, true) : "Manual checks only";
     return row
-      .child(label(status, item.error ? t.ansi3 : t.muted, 11.5).flex_1().truncate())
+      .child(label(status, item.error || item.storageError ? t.ansi3 : t.muted, 11.5).flex_1().truncate())
       .when(!item.loading && !wait, el => el.child(choice(t, "usage-online", "Check online", true, () => {
         this.pending = { id: p.id, until: Date.now() + 30000 };
       })))
@@ -91,14 +108,13 @@ export default class Usage extends View {
     const short = brief(rows).filter(row => row.value != null), lowest = lowestRemaining(short);
     const small = this.width < 740, tiny = this.width < 515;
     const shown = tiny && lowest ? [lowest] : short;
-    const hint = [p.name, lowest ? "Remaining · " + timeAt(item.report.at) : "",
+    const hint = [p.name, item.report ? "Last checked " + timeAt(item.report.at, true) : "",
       ...short.map(row => row.label + "  " + row.text + "  ·  " + row.resetIn),
       item.loading ? "Checking…" : item.error ? message(item.error, p.cli) : "Click for quota details"].filter(Boolean).join("\n");
     return h_flex().id("usage-" + p.id).h(24).flex_none().px(tiny ? 4 : 8).gap(small ? 4 : 7).items_center()
       .rounded(5).cursor_pointer().tooltip(hint).accessibility_label(hint)
       .when(this.open === p.id, e => e.bg(t.hover)).hover(s => s.bg(t.hover))
       .child(icon(t, p, 14))
-      .when(!tiny, e => e.child(label(small && p.id === "claude" ? "Claude" : p.name, t.foreground, 12).font_medium()))
       .when(Boolean(lowest) && this.width >= 900, e => e.child(meter(t, lowest, 42, 4)))
       .when(Boolean(item.loading), e => e.child(label("…", t.dim)))
       .when(!item.loading && Boolean(item.error), e => e.child(label("!", t.ansi3)))
@@ -128,7 +144,7 @@ export default class Usage extends View {
         .child(icon(t, p, 18)).child(label(p.name, t.foreground, 15).font_semibold())
         .when(p.id === "gemini", el => el.child(label("Antigravity", t.muted, 11)))
         .child(div().flex_1())
-        .child(label(rows.length ? "Remaining" : this.env, t.dim, 11).truncate())
+        .when(!rows.length, el => el.child(label(this.env, t.dim, 11).truncate()))
         .child(choice(t, "usage-close", "×", false, cx => this.show(null, cx))))
       .when(Boolean(rows.length), el => el.child(v_flex().w_full().children(rows.map((row, i) => this.limitRow(t, row, i)))))
       .child(this.onlineControls(t, p, item));
@@ -142,8 +158,6 @@ export default class Usage extends View {
         const width = Math.floor(size.width / (settings().zoom || 1));
         if (width !== this.width) { this.width = width; cx.notify(); }
       })
-      .when(this.width > 400, el => el.child(label("Remaining", t.muted, 11.5)
-        .px(4).flex_none().whitespace_nowrap()))
       .children(providers.map((p, i) => {
         const rows = windows(this.items[p.id].report, now);
         const active = this.open === p.id;

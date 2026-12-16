@@ -21,7 +21,7 @@ test("remaining quotas distinguish low, depleted, missing and expired windows", 
   assert.deepEqual(stats.brief(left), left.slice(0, 2));
   assert.equal(stats.lowestRemaining(stats.brief(left)).label, "7d");
   assert.equal(stats.lowestRemaining(left).value, 0);
-  assert.equal(stats.windows(report, 1900)[2].value, null);
+  assert.equal(stats.windows(report, 1900)[2].value, 0.2);
   assert.equal(stats.resetIn(1001, 1000), "1m");
   assert.equal(stats.resetIn(4600, 1000), "1h 0m");
   assert.equal(stats.resetIn(91000, 1000), "1d 1h");
@@ -55,9 +55,9 @@ test("the Python launcher is shared across reads and uses the active machine's p
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-function fixture() {
-  const cx = { notify() {}, timer: {}, spawn(fn) { void fn(cx); } };
-  const state = { now: 1_800_000_000_000, visible: true, calls: [], labels: [], ids: [] };
+function fixture(store = new Map(), env = "WSL · Ubuntu", now = 1_800_000_000_000) {
+  const cx = { notify() {}, timer: {}, async sleep() {}, spawn(fn) { void fn(cx); } };
+  const state = { now, visible: true, calls: [], labels: [], ids: [], icons: [], store };
   const clicks = {};
   function element() {
     let id;
@@ -70,16 +70,23 @@ function fixture() {
     }});
     return el;
   }
+  const icon = path => { state.icons.push(path); return element(); };
   cx.timer.every = (_ms, fn) => { state.tick = () => fn(cx); };
   const usage = view(src("main"), {
-    ...stats, checking: () => false, app: () => ({ visible: state.visible }), environment: () => "WSL",
+    ...stats, checking: () => false, app: () => ({ visible: state.visible }), environment: () => env,
+    localStorage: {
+      getItem: key => store.get(key) ?? null,
+      setItem: (key, value) => store.set(key, value),
+      removeItem: key => store.delete(key),
+    },
     nextCommand: () => new Promise(resolve => { state.command = resolve; }),
     Date: { now: () => state.now }, nowSeconds: () => state.now / 1000,
-    h_flex: element, v_flex: element, div: element, svg: element, image: element,
+    h_flex: element, v_flex: element, div: element, svg: icon, image: icon,
     Popover: { new: element }, theme: () => ({}),
     checkQuotaOnce: async id => {
       state.calls.push(id);
       if (state.failure) return { error: state.failure };
+      if (state.response) return state.response;
       return { at: state.now / 1000, windows: [{ label: "5h", remaining: 20, reset: state.now / 1000 + 60 }] };
     },
   });
@@ -118,6 +125,21 @@ test("startup, opening panels, time changes and old refresh commands never start
   assert.deepEqual(s.calls, []);
 });
 
+test("the strip identifies clients by icon and keeps their names in hints and details", () => {
+  for (const width of [380, 640, 1200]) {
+    const s = fixture();
+    s.usage.width = width;
+    s.usage.render();
+    assert.deepEqual(s.icons, ["icons/codex.svg", "icons/gemini.svg", "icons/claude.svg"]);
+    assert.ok(!s.labels.some(text => ["Remaining", "Codex", "Gemini", "Claude", "Claude Code"].includes(text)));
+    for (const p of stats.providers) assert.ok(s.labels.some(text => text.startsWith(p.name + "\n")));
+    s.show("claude");
+    s.usage.render();
+    assert.ok(s.labels.includes("Claude Code"));
+    assert.deepEqual(s.calls, []);
+  }
+});
+
 test("the strip, popover and tooltip show remaining quota with no mode buttons", async () => {
   const s = fixture();
   s.show("codex");
@@ -126,8 +148,8 @@ test("the strip, popover and tooltip show remaining quota with no mode buttons",
   await settle();
   s.usage.render();
   assert.equal(s.labels.filter(text => text === "20%").length, 2);
-  assert.ok(s.labels.some(text => /Remaining[\s\S]*20%/.test(text)));
-  assert.ok(!s.labels.some(text => /\bused\b|80%/i.test(text)));
+  assert.ok(s.labels.some(text => /Last checked[\s\S]*20%/.test(text)));
+  assert.ok(!s.labels.some(text => /\b(used|remaining)\b|80%/i.test(text)));
   assert.ok(!s.ids.some(id => id.startsWith("usage-mode-")));
 });
 
@@ -162,6 +184,54 @@ test("one-time confirmation expires and is cancelled on dismiss, switching provi
   assert.equal(stats.windows(s.usage.items.gemini.report, s.now / 1000)[0].value, null);
 });
 
+test("reopening restores each last reading without invoking a client, until its own reset", async () => {
+  const s = fixture();
+  const at = s.now / 1000;
+  s.response = { at, extra: "not stored", windows: [
+    { label: "5h", remaining: 12, reset: at + 60, extra: "not stored" },
+    { label: "7d", remaining: 79, reset: at + 600000 },
+  ] };
+  s.show("codex");
+  s.click("online");
+  s.click("once");
+  await settle();
+  s.response = { at, windows: [{ label: "5h", remaining: 0, reset: at + 18000 }] };
+  s.show("gemini");
+  s.click("online");
+  s.click("once");
+  await settle();
+  assert.equal(s.store.size, 2);
+  assert.ok([...s.store.values()].every(raw => !raw.includes("not stored")));
+
+  const reopened = fixture(s.store, "WSL · Ubuntu", s.now + 7_200_000);
+  reopened.usage.render();
+  assert.ok(reopened.labels.includes("79%"));
+  assert.ok(reopened.labels.includes("0%"));
+  assert.ok(!reopened.labels.includes("12%"));
+  assert.ok(reopened.labels.some(text => text.includes("Last checked " + stats.timeAt(at, true))));
+  reopened.tick();
+  reopened.show("codex");
+  reopened.usage.render();
+  assert.ok(reopened.labels.includes("—"));
+  assert.deepEqual(reopened.calls, []);
+  for (const env of ["Windows", "WSL · Debian"]) {
+    const other = fixture(s.store, env);
+    assert.equal(other.usage.items.codex.report, null);
+    assert.deepEqual(other.calls, []);
+  }
+});
+
+test("a damaged entry is isolated and does not cause an online check", () => {
+  const s = fixture();
+  s.store.set(s.usage.items.codex.key, "{");
+  s.store.set(s.usage.items.gemini.key, JSON.stringify({ at: s.now / 1000, windows: [null, { label: "7d", remaining: 200 }] }));
+  const reopened = fixture(s.store);
+  reopened.usage.render();
+  assert.equal(reopened.usage.items.codex.report, null);
+  assert.equal(reopened.usage.items.gemini.report, null);
+  assert.deepEqual(reopened.calls, []);
+});
+
 test("a failed check cannot queue a reconnect retry, and sign-out clears the snapshot", async () => {
   const s = fixture();
   await settle();
@@ -172,6 +242,9 @@ test("a failed check cannot queue a reconnect retry, and sign-out clears the sna
     s.click("once");
     await settle();
     assert.equal(!!s.usage.items.codex.report, failure !== "signed-out");
+    const reopened = fixture(s.store);
+    assert.equal(!!reopened.usage.items.codex.report, failure !== "signed-out");
+    assert.deepEqual(reopened.calls, []);
     s.now += stats.cooldown;
   }
   s.now += 600_000;
@@ -180,5 +253,5 @@ test("a failed check cannot queue a reconnect retry, and sign-out clears the sna
   await settle();
   assert.equal(s.calls.length, 3);
   assert.equal(s.usage.items.codex.report, null);
-  assert.deepEqual(stats.windows({ at: 1000, windows: [{ reset: 9999, remaining: 90 }] }, 4600), []);
+  assert.equal(s.store.size, 0);
 });

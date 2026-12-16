@@ -22,10 +22,24 @@ export function resetIn(reset, now) {
   return hours ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
 }
 
+// Persist just the last successful reading, never the raw client response.
+export function snapshot(report) {
+  if (!Number.isSafeInteger(report?.at) || report.at <= 0 || !Array.isArray(report.windows)) return null;
+  const rows = [];
+  for (const row of report.windows) {
+    if (typeof row?.label !== "string" || !row.label) continue;
+    const { label, group = "", remaining, reset = null } = row;
+    if (typeof group !== "string" || !Number.isFinite(remaining) || remaining < 0 || remaining > 100) continue;
+    if (reset !== null && (!Number.isSafeInteger(reset) || reset <= 0)) continue;
+    rows.push({ label, group, remaining, reset });
+  }
+  return rows.length ? { at: report.at, windows: rows } : null;
+}
+
 export function windows(report, now) {
-  if (!report || now - report.at >= 3600) return [];
   return (report?.windows ?? []).map(row => {
-    const expired = row.reset ? row.reset <= now : now - report.at >= 900;
+    // A short window can reset while a weekly reading is still useful.
+    const expired = row.reset != null && row.reset <= now;
     const value = expired || !Number.isFinite(row.remaining) ? null : row.remaining;
     const text = value == null ? "—" : value > 0 && value < 1 ? "<1%" : value > 99 && value < 100 ? ">99%" : Math.round(value) + "%";
     const tone = value == null ? "dim" : value <= 10 ? "ansi1" : value <= 30 ? "ansi3" : "ansi2";
