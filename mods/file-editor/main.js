@@ -1678,6 +1678,27 @@ export default class FileEditor extends View {
       .child(label);
   }
 
+  // There is one Herdr pane even when the editor has two groups of tabs.
+  paneControls(t, side) {
+    const topRight = this.split?.dir === "right" ? this.sides[1] : this.sides[0];
+    if (side !== topRight) return [];
+    const here = panes().filter(p => p.tab === this.tab);
+    const me = here.find(p => p.mod === MOD);
+    if (!me) return [];
+    const control = (action, icon, label) => h_flex().id(`fe-pane-${action}`)
+      .size(24).flex_none().items_center().justify_center().rounded(5).cursor_pointer()
+      .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+      .accessibility_label(label).tooltip(label)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); run(`pane.${action}`, { pane: me.pane }); })
+      .child(svg(`mods/pane/${icon}.svg`).size(14));
+    const out = [];
+    if (here.length > 1) out.push(control("zoom", me.zoomed ? "unzoom" : "zoom",
+      me.zoomed ? "Restore split panes" : "Maximize editor pane"));
+    out.push(control("close", "close", "Close editor pane"));
+    return out;
+  }
+
   // A side's row of tabs, with its buttons (acts()) beside them: `acts` is empty when they
   // have a row of their own. With two sides, the tab shown on the side the keyboard is not on
   // is drawn fainter.
@@ -1726,7 +1747,8 @@ export default class FileEditor extends View {
                 .on_click((_e, cx) => { cx.stop_propagation(); this.tabAction("close", o, cx); cx.notify(); }))
               .child(dirty ? "●" : "×")));
         })))
-      .children(acts);
+      .children(acts)
+      .children(this.paneControls(t, side));
   }
 
   // The buttons of the file `side` shows: beside its tabs, or under them when the side is narrow.
@@ -1735,11 +1757,9 @@ export default class FileEditor extends View {
     // A button's command is for its own side, which the keyboard may not be on yet.
     const does = name => cx => { this.enter(side); this.command(name, cx); };
     if (d?.state) {
-      if (!d.preview) out.push(this.button(t, `fe-wrap-${k}`, "Wrap", hint(d.wrap ? "Long lines wrap: scroll them sideways instead" : "Long lines scroll sideways: wrap them instead", "wrap"), does("wrap"), { on: d.wrap }));
       if (d.kind) out.push(this.button(t, `fe-preview-${k}`, d.preview ? "Edit" : "Preview", hint(d.preview ? "Back to the text" : "Show it rendered", "preview"), does("preview"), { on: d.preview }));
       if (d.diff.marks.length > 0 && !d.preview) out.push(this.button(t, `fe-changes-${k}`, `±${d.diff.marks.length}`,
         hint(`${d.diff.marks.length === 1 ? "1 change" : `${d.diff.marks.length} changes`} since the last commit: go to the next`, "next-change"), does("next-change")));
-      out.push(this.button(t, `fe-find-${k}`, "Find", hint("Find in this file", "find"), does("find"), { on: side.find.open }));
     }
     if (["document", "sheet", "pdf"].includes(d?.kind)) {
       out.push(this.button(t, `fe-external-${k}`, d.on ? "Open local copy" : "Open externally",

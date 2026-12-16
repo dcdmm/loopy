@@ -46,6 +46,7 @@ import ReviewNotes from "./notes.js";
 import GraphView from "./graph-view.js";
 import GitPanel from "./source-control.js";
 import Tabs from "./tabs.js";
+import PaneHeader from "./pane-header.js";
 import GitDialog from "./git-dialog.js";
 import MergeEditor from "./merge-editor.js";
 import Blame from "./blame.js";
@@ -137,7 +138,7 @@ export default class GitDiff extends View {
   init(_props, cx) {
     const p = props() ?? {};
     // Keep the installed mod ID so saved diff panes, history and editor links still work.
-    const Part = p.tabs ? Tabs : p.gitDialog ? GitDialog : p.mergeEditor ? MergeEditor : p.blame ? Blame
+    const Part = p.pane ? PaneHeader : p.tabs ? Tabs : p.gitDialog ? GitDialog : p.mergeEditor ? MergeEditor : p.blame ? Blame
       : p.scm || p.menu || p.confirm || p.naming || p.branchPicker || p.reviewBase || p.failure ? GitPanel : null;
     if (Part) {
       this.part = new Part();
@@ -911,9 +912,9 @@ export default class GitDiff extends View {
   diffWidth() { return this.width() - (this.listShown() ? LIST : 0); }
 
   command(name, cx) {
-    if (name === "zoom") {
+    if (name === "zoom" || name === "close-pane") {
       const pane = this.ownPane();
-      if (pane) run("pane.zoom", { pane: pane.pane });
+      if (pane) run(name === "zoom" ? "pane.zoom" : "pane.close", { pane: pane.pane });
       return;
     }
     if (name === "graph" || (this.graphOpen && name === "back")) {
@@ -1083,11 +1084,14 @@ export default class GitDiff extends View {
     return panes().find(p => p.mod === MOD && p.tab === this.tab);
   }
 
-  zoomButton(t) {
-    if (panes().filter(p => p.tab === this.tab).length < 2) return div();
-    const zoomed = this.ownPane()?.zoomed;
-    return this.button(t, "gd-zoom", CHROME(zoomed ? "panel-right" : "square"),
-      zoomed ? "Restore split panes" : "Maximize Git pane", "zoom");
+  paneControls(t) {
+    const here = panes().filter(p => p.tab === this.tab);
+    const me = here.find(p => p.mod === MOD);
+    if (!me) return div();
+    return h_flex().flex_none().items_center().gap(2)
+      .when(here.length > 1, el => el.child(this.button(t, "gd-zoom", me.zoomed ? "mods/pane/unzoom.svg" : "mods/pane/zoom.svg",
+        me.zoomed ? "Restore split panes" : "Maximize Git pane", "zoom")))
+      .child(this.button(t, "gd-close-pane", "mods/pane/close.svg", "Close Git pane", "close-pane"));
   }
 
   fileGlyph(t, path) {
@@ -1099,7 +1103,13 @@ export default class GitDiff extends View {
     return h_flex().id(id).flex_none().h(24).px(o.label ? 7 : 5).gap(4).items_center().rounded(6).text_size(11).tooltip(tip).cursor_pointer()
       .text_color(o.on ? t.foreground : t.muted).when(Boolean(o.on), (e) => e.bg(t.selected))
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .on_click((_e, cx) => { cx.stop_propagation(); this.command(name, cx); if (name !== "review-notes") this.handle.focus(); cx.notify(); })
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.command(name, cx);
+        if (name === "close-pane") return;
+        if (name !== "review-notes") this.handle.focus();
+        cx.notify();
+      })
       .when(Boolean(icon), (e) => e.child(svg(icon).size(13).flex_none()))
       .when(Boolean(o.label), (e) => e.child(div().child(o.label)));
   }
@@ -1130,7 +1140,7 @@ export default class GitDiff extends View {
             .when(this.canSlide(), (x) => x.child(this.button(t, "gd-slider", null, "Drag to compare the images (S)", "slider", { label: "Slider", on: mode === "slider" })))
             .when(this.mode !== "auto" || mode === "slider", (x) => x.child(this.button(t, "gd-auto", null, "Choose the layout to fit the pane", "auto", { label: "Auto" }))))
         .when(!this.doc?.pictures, (x) => x.child(this.button(t, "gd-whole", ICON("whole"), this.whole ? "Collapse unchanged regions (W)" : "Show the whole file (W)", "whole", { label: compact ? "" : "Whole file", on: this.whole }))))
-      .child(this.zoomButton(t));
+      .child(this.paneControls(t));
   }
 
   reviewBar(t) {
@@ -1234,9 +1244,7 @@ export default class GitDiff extends View {
       .when(rows.length > 1 && !compact, (e) => e
         .child(this.button(t, "gd-newer", CHROME("chevron-left"), "The newer commit (K)", "prev"))
         .child(this.button(t, "gd-older", CHROME("chevron-right"), "The older commit (J)", "next")))
-      .when(f.mark !== "D", (e) => e.child(this.button(t, "gd-edit", ICON("edit"), "Open the file as it is now in the editor (O)", "edit")))
-      .when(Boolean(this.doc?.hunks.length), (e) => e.child(this.button(t, "gd-wrap", null,
-        this.wrap ? "Turn off line wrapping" : "Wrap long lines to fit the pane", "wrap", { label: "Wrap", on: this.wrap })));
+      .when(f.mark !== "D", (e) => e.child(this.button(t, "gd-edit", ICON("edit"), "Open the file as it is now in the editor (O)", "edit")));
   }
 
   counts(t, file) {
@@ -1267,8 +1275,6 @@ export default class GitDiff extends View {
         .child(this.button(t, "gd-next", CHROME("chevron-right"), "The next file (J)", "next")))
       .when(f.mark !== "D", (e) => e.child(this.button(t, "gd-edit", ICON("edit"), "Open the file in the editor (O)", "edit")))
       .when(Boolean(this.historyOf(f)), (e) => e.child(this.button(t, "gd-history", CHROME("clock"), "Show the commits that changed this file (H)", "history")))
-      .when(Boolean(this.doc?.hunks.length), (e) => e.child(this.button(t, "gd-wrap", null,
-        this.wrap ? "Turn off line wrapping" : "Wrap long lines to fit the pane", "wrap", { label: "Wrap", on: this.wrap })))
       .child(this.button(t, "gd-viewed", CHROME("check"), viewed ? "Viewed: click to take the mark back (V)" : "Mark as viewed, and go to the next file (V)", "viewed", { label: "Viewed", on: viewed }));
   }
 

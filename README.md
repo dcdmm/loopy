@@ -24,6 +24,7 @@
 ## 使用
 
 - 单击预览，双击保留标签。停止输入 1 秒后自动保存，`Ctrl + S` 立即保存。`Alt + Shift + F` 切换项目搜索，`Ctrl + Shift + L` 切换布局。
+- `Ctrl + F` 在文件内查找。`Ctrl + Shift + P` 搜索 `Toggle Line Wrap` 切换换行。与编辑器或 Git 并排时，鼠标移到终端上边缘可显示分屏按钮。
 - 右上角 **Git** 或 `Ctrl + Shift + G` 打开[源代码管理](docs/source-control.png)。点 `+` 暂存，`−` 取消暂存，填好说明后按 `Ctrl + Enter` 提交。
 - 单击文件看[差异](docs/diff.png)，**Graph** 看[提交图](docs/git-workspace.png)，**Refs** 管理分支、标签和储藏。详见 [Git 使用说明](docs/git.md)。
 

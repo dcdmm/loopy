@@ -1,6 +1,7 @@
 // Loopy adapts the Herdr 0.1.21 sheet tab strip for Files and Git.
 import { div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { navigate } from "./navigation.js";
+import { paneFrame } from "./pane-header.js";
 import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings, nextCommand } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
@@ -273,6 +274,13 @@ export default class Tabs {
     // A full-screen program that paints its own background (black, say) fills the sheet under the
     // active tab: the tab takes that color too, so it still reads as part of the sheet.
     const onSheet = allPanes.filter(p => p.tab === selected);
+    // Herdr gives all panes in a tab the same frame. Terminal-only tabs keep the
+    // native header and drag grip. An editor or review draws its own controls.
+    const frames = findNode(root, "pane-frames");
+    if (frames && selected && !checking()) {
+      const child = paneFrame(onSheet);
+      if (frames.active !== child) run("layout.select", { stack: frames.id, child });
+    }
     const sheetColor = (onSheet.find(p => p.zoomed) ?? (onSheet.length === 1 ? onSheet[0] : null))?.program_background ?? null;
     const sheetInk = sheetColor && inkOn(sheetColor);
     const closeInk = sheetColor && mix(sheetColor, sheetInk, 0.78);

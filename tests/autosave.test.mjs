@@ -72,7 +72,7 @@ test("no toolbar Save button, and the save command flushes once without waiting"
   const d = open("one");
   ed.button = (_t, _id, label) => label;
   type(d, "new");
-  assert.deepEqual(Array.from(ed.acts({}, d.side, d)), ["Wrap", "Find"]);
+  assert.deepEqual(Array.from(ed.acts({}, d.side, d)), []);
   ed.command("save", cx);
   await settle();
   assert.equal(writes.length, 1);

@@ -168,7 +168,7 @@ export default class GraphView {
       .child(button("files", small ? "" : "Find", "search", "Find a commit by message, author, ref or SHA (F)"))
       .child(button("refresh", "↻", null, "Refresh history (R)"))
       .when(!slim, e => e.child(button("work", "Changes", "git-compare", "Show uncommitted changes")))
-      .child(viewer.zoomButton(t));
+      .child(viewer.paneControls(t));
     const rows = this.rows, selected = this.selected;
     const width = Math.max(36, Math.min(30 + (Math.min(DISPLAY_LANES, this.width) - 1) * STEP, Math.floor(w * 0.34)));
     const graph = v_flex().flex_1().min_h(0).min_w(0).child(top);

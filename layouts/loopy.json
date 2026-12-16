@@ -76,6 +76,27 @@
               "outside": "chrome"
             },
             "padding": 0
+          },
+          "integrated": {
+            "background": "chrome",
+            "content": {
+              "pane": {
+                "gap": 4,
+                "border": {
+                  "width": 1,
+                  "color": "border"
+                },
+                "corners": {
+                  "radii": [
+                    11,
+                    11,
+                    11,
+                    11
+                  ],
+                  "outside": "chrome"
+                }
+              }
+            }
           }
         },
         "8": {
@@ -118,6 +139,27 @@
               "outside": "chrome"
             },
             "padding": 0
+          },
+          "integrated": {
+            "background": "chrome",
+            "content": {
+              "pane": {
+                "gap": 8,
+                "border": {
+                  "width": 1,
+                  "color": "border"
+                },
+                "corners": {
+                  "radii": [
+                    11,
+                    11,
+                    11,
+                    11
+                  ],
+                  "outside": "chrome"
+                }
+              }
+            }
           }
         },
         "12": {
@@ -160,6 +202,27 @@
               "outside": "chrome"
             },
             "padding": 0
+          },
+          "integrated": {
+            "background": "chrome",
+            "content": {
+              "pane": {
+                "gap": 12,
+                "border": {
+                  "width": 1,
+                  "color": "border"
+                },
+                "corners": {
+                  "radii": [
+                    11,
+                    11,
+                    11,
+                    11
+                  ],
+                  "outside": "chrome"
+                }
+              }
+            }
           }
         }
       }
@@ -330,34 +393,72 @@
               "type": "row",
               "children": [
                 {
-                  "id": "main",
-                  "type": "block",
-                  "content": {
-                    "tab": "active",
-                    "pane": {
-                      "header": {
-                        "content": {
-                          "mod": "sheet-pane"
-                        },
-                        "height": 32,
-                        "program_background": true
+                  "id": "pane-frames",
+                  "type": "stack",
+                  "active": "main",
+                  "children": [
+                    {
+                      "id": "main",
+                      "type": "block",
+                      "content": {
+                        "tab": "active",
+                        "pane": {
+                          "header": {
+                            "content": {
+                              "mod": "git-diff"
+                            },
+                            "height": 32,
+                            "program_background": true
+                          },
+                          "background": "background",
+                          "border": {
+                            "width": 1,
+                            "color": "background"
+                          },
+                          "focus": {
+                            "width": 1,
+                            "color": "accent"
+                          },
+                          "focus_lone": false,
+                          "veil": 0.15000000596046448,
+                          "gap": 1,
+                          "lone": true
+                        }
                       },
-                      "background": "background",
-                      "border": {
-                        "width": 1,
-                        "color": "background"
+                      "background": "border"
+                    },
+                    {
+                      "id": "integrated",
+                      "type": "block",
+                      "content": {
+                        "tab": "active",
+                        "pane": {
+                          "header": {
+                            "content": {
+                              "mod": "git-diff"
+                            },
+                            "height": 32,
+                            "reveal": "hover"
+                          },
+                          "background": "background",
+                          "border": {
+                            "width": 1,
+                            "color": "background"
+                          },
+                          "focus": {
+                            "width": 1,
+                            "color": "accent"
+                          },
+                          "focus_lone": false,
+                          "veil": 0.15000000596046448,
+                          "gap": 1,
+                          "lone": true
+                        }
                       },
-                      "focus": {
-                        "width": 1,
-                        "color": "accent"
-                      },
-                      "focus_lone": false,
-                      "veil": 0.15000000596046448,
-                      "gap": 1,
-                      "lone": true
+                      "background": "border",
+                      "movable": false
                     }
-                  },
-                  "background": "border"
+                  ]
                 },
                 {
                   "id": "panel",
