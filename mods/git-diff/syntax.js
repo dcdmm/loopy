@@ -10,16 +10,21 @@ const NUMBER = String.raw`\b(?:0[xob][0-9a-f_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:e[+-]?
 const IDENTIFIER = "[a-z_][a-z0-9_]*";
 const COMMON = "as break case catch class const continue default do else enum export extends false finally for foreach from function if import in let new null private public return static super switch this throw true try type undefined var void while yield";
 
-function grammar(comments, keywords) {
+function grammar(comments, keywords, strings = STRING) {
   return {
-    pattern: new RegExp("(" + comments + ")|(" + STRING + ")|(" + NUMBER + ")|(" + IDENTIFIER + ")", "gi"),
+    pattern: new RegExp("(" + comments + ")|(" + strings + ")|(" + NUMBER + ")|(" + IDENTIFIER + ")", "gi"),
     words: new Set(keywords.split(" ")),
   };
 }
 
 const slash = grammar(SLASH, COMMON + " async await interface implements instanceof of readonly require use namespace struct fn func go defer mut pub use match impl self");
 const php = grammar(SLASH + "|#(?!\\[).*", COMMON + " abstract array echo endif final isset namespace null parent self unset use");
-const hash = grammar(HASH, COMMON + " and async await def elif end except fi lambda None not or pass print raise require then with");
+const HASH_WORDS = COMMON + " and async await def elif end except fi lambda None not or pass print raise require then with";
+const hash = grammar(HASH, HASH_WORDS);
+// A hunk has no parser state. Only recognize self-contained, standalone
+// triple-quoted Python strings, leaving assignments styled as ordinary strings.
+const DOC = String.raw`^\s*(?:""".*?"""|'''.*?''')(?=\s*(?:#|$))`;
+const python = grammar(HASH, HASH_WORDS + " True False", DOC + "|" + STRING);
 const css = grammar(String.raw`\/\*.*?(?:\*\/|$)`, "important inherit initial revert unset");
 const data = grammar(HASH, "true false null yes no");
 const json = grammar(SLASH, "true false null");
@@ -29,7 +34,7 @@ const sql = grammar(String.raw`--.*|\/\*.*?(?:\*\/|$)`, "alter and as by create 
 const suffixes = new Map();
 for (const [kind, endings] of [
   [slash, "js jsx ts tsx mjs cjs mts cts java kt cs go rs c cc cpp h hpp swift dart vue svelte"],
-  [php, "php phtml"], [hash, "py rb sh bash zsh fish pl"], [css, "css scss less"],
+  [php, "php phtml"], [python, "py pyi"], [hash, "rb sh bash zsh fish pl"], [css, "css scss less"],
   [data, "yml yaml toml ini"], [json, "json jsonc"], [markup, "html htm xml svg"], [sql, "sql"],
 ]) {
   for (const ending of endings.split(" ")) suffixes.set(ending, kind);
@@ -42,8 +47,15 @@ export function language(path) {
 export function spans(text, kind) {
   const result = [];
   for (const match of text.matchAll(kind.pattern)) {
-    const tone = match[1] ? "comment" : match[2] ? "string" : match[3] ? "number"
+    let tone = match[1] ? "comment" : match[2] ? "string" : match[3] ? "number"
       : kind.words.has(match[0]) || (kind === sql && kind.words.has(match[0].toLowerCase())) ? "keyword" : null;
+    if (tone === "string" && kind === python && /^\s*(?:"""|''')/.test(match[0])) tone = "docstring";
+    if (tone === "keyword" && /^(?:true|false|null|undefined|True|False|None)$/.test(match[0])) tone = "constant";
+    if (!tone && (kind === slash || kind === python || kind === php)) {
+      const before = text.slice(0, match.index);
+      if (/\b(?:class|interface|struct|enum|type)\s+$/.test(before)) tone = "type";
+      else if (/\b(?:function|def|fn|func)\s+$/.test(before)) tone = "function";
+    }
     if (tone) result.push({ start: match.index, end: match.index + match[0].length, tone });
   }
   return result;

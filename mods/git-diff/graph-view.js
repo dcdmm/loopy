@@ -8,7 +8,8 @@ import { tracks, source, parseLog, logArgs, PAGE, LIMIT, DISPLAY_LANES } from ".
 const ROW = 32, STEP = 16;
 const chrome = name => `mods/workspace-chrome/${name}.svg`;
 const ellipsis = text => div().min_w(0).truncate().child(text);
-const tint = (t, n) => [t.ansi4, t.ansi5, t.ansi2, t.ansi3, t.ansi6, t.ansi1][n % 6];
+// Loopy Monokai uses the five VS Code bracket colors for branch lanes.
+const tint = (t, n) => t[`branch${n % 5 + 1}`] ?? [t.ansi4, t.ansi5, t.ansi2, t.ansi3, t.ansi6, t.ansi1][n % 6];
 
 function lanes(row, t, width, selected) {
   const x = i => i * STEP + 15;
@@ -191,14 +192,14 @@ export default class GraphView {
         const active = selected?.sha === row.sha;
         const refs = row.refs.slice(0, small ? 1 : 2);
         out.push(h_flex().w_full().h(ROW).flex_none().pr(12).gap(8).items_center().cursor_pointer()
-          .when(active, e => e.bg(t.selected))
+          .when(active, e => e.bg(t.list_selection ?? t.selected))
           .child(lanes(row, t, width, active))
           .when(this.base === row.sha, e => e.child(div().flex_none().text_size(10).text_color(t.ansi3).child("BASE")))
           .children(refs.map(ref => badge(ref, t)))
           .when(row.refs.length > refs.length, e => e.child(div().text_size(10).text_color(t.muted).child("+" + (row.refs.length - refs.length))))
           .child(ellipsis(row.subject).flex_1().when(active, e => e.font_medium()))
           .when(!small, e => e.child(ellipsis(row.author).w(125).flex_none().text_size(11.5).text_color(t.muted))
-            .child(div().w(88).flex_none().text_size(11).text_color(t.dim).child(row.day)))
+            .child(div().w(88).flex_none().text_size(11).text_color(active ? t.muted : t.dim).child(row.day)))
           .child(div().w(66).flex_none().text_size(11.5).text_color(t.muted).child(row.sha.slice(0, 8))));
       }
       return out;

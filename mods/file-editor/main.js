@@ -80,12 +80,29 @@ const STASH_AFTER = 800;
 const MARK_AFTER = 200, HEAD_EVERY = 2000;
 // The strip of marks: its width, and the least height of a mark.
 const RULER = 8, MARK = 4;
-// The text's size: the terminals' (as Herdr's own Files preview has it since 0.1.17), else SIZE.
-// And how tall a row of it is for that size (GPUI's line height, the golden ratio, on whole
-// pixels of the zoomed window).
+// The Monokai editor is 17.4 px at the layout's 15.8 px terminal size. Keep
+// the same proportion if the user adjusts text size in Herdr.
 const SIZE = 13;
-const textSize = () => Number(settings()?.font_size) || SIZE;
+function textSize() {
+  const s = settings(), size = Number(s?.font_size) || SIZE;
+  return s?.theme === "loopy-monokai" ? Math.round(size * 17.4 / 15.8 * 10) / 10 : size;
+}
+// The editor and its change ruler use the same rounded row height.
 const rowHeight = (zoom, size) => Math.round(size * 1.618034 * zoom) / zoom;
+
+function editorSyntax(t) {
+  if (!t.syntax_keyword) return {
+    keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6,
+    heading: t.ansi5, list: t.ansi5, code: t.ansi2, quote: t.dim, link: t.ansi4, strong: t.ansi3, emphasis: t.ansi6,
+  };
+  return {
+    keyword: t.syntax_keyword, operator: t.syntax_keyword, string: t.syntax_string, comment: t.syntax_comment,
+    function: t.syntax_function, type: t.syntax_type, variable: t.foreground, punctuation: t.foreground,
+    number: t.syntax_number, constant: t.syntax_number, boolean: t.syntax_number, "string.escape": t.syntax_number,
+    heading: t.syntax_function, list: t.syntax_function, code: t.blocked, quote: t.dim,
+    link: t.syntax_string, strong: t.foreground, emphasis: t.foreground,
+  };
+}
 const NO_MARKS = { marks: [], lines: 1 };
 // Going to a change: how many lines around it are brought into sight with it, and how long
 // the editor is given to scroll between two moves of the cursor.
@@ -435,12 +452,7 @@ export default class FileEditor extends View {
         d.state = EditorState.new({
           language: LANG[ext] ?? ext, value: shown, readonly: Boolean(d.readonly), soft_wrap: d.wrap,
           font_family: settings().font_family, font_size: textSize(), tab_size: indent.size, hard_tabs: indent.hard,
-          // Markdown's own as code's: headings and list marks as keywords, code as strings,
-          // quotes as comments, links as functions; bold and italic as types and constants.
-          syntax: {
-            keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6,
-            heading: t.ansi5, list: t.ansi5, code: t.ansi2, quote: t.dim, link: t.ansi4, strong: t.ansi3, emphasis: t.ansi6,
-          },
+          syntax: editorSyntax(t),
         });
         d.state.on("change", (_e, cx) => this.changed(d, cx));
         d.state.on("submit", (e, cx) => this.entered(d, e, cx));
@@ -1609,7 +1621,7 @@ export default class FileEditor extends View {
     const light = isLight(t.background);
     const labels = this.labels ??= edit.tabLabels(this.docs.filter(o => !o.of));
     const k = side.k, here = side === this.cur;
-    return h_flex().id(`fe-strip-${k}`).h(STRIP).flex_none().pl(STRIP_PAD).pr(8).gap(2).items_center().border_b(1).border_color(t.border).bg(t.background)
+    return h_flex().id(`fe-strip-${k}`).h(STRIP).flex_none().pl(STRIP_PAD).pr(8).gap(2).items_center().border_b(1).border_color(t.border).bg(t.tab_strip ?? t.background)
       // On the click, not the press: the press gives the keyboard to the pane itself.
       .on_click(() => { this.enter(side); this.focus(); })
       // Where its tabs are, for a tab dropped between them (overStrip()): the row's scroll and
@@ -1623,7 +1635,8 @@ export default class FileEditor extends View {
           const src = o.of ?? o, label = labels.get(src.id) ?? src.name, where = o.on ? `${o.on}: ${o.path}` : o.path;
           return h_flex().id(`fe-tab-${o.n}`).h(TAB_HEIGHT).flex_none().max_w(220).pl(9).pr(4).gap(6).items_center().rounded(7).cursor_pointer()
             .text_size(12.5).text_color(on && here ? t.foreground : t.muted)
-            .when(on, el => el.bg(here ? t.selected : t.hover))
+            .when(Boolean(t.tab_strip), el => el.h(STRIP - 1).rounded(0).bg(t.tab_inactive))
+            .when(on, el => el.bg(here ? t.tab_active ?? t.selected : t.hover))
             .when(!on, el => el.hover(s => s.bg(t.hover)))
             .when(Boolean(this.drag?.moving && this.drag.doc === o), el => el.opacity(0.45))
             .on_size_change(size => { o.tabWidth = size.width / (settings().zoom || 1); })
@@ -1748,7 +1761,9 @@ export default class FileEditor extends View {
   // their lines (until a long line wraps above them), a long file's show where to scroll to.
   // A click goes to the lines.
   ruler(t, d) {
-    const lines = Math.max(1, d.diff.lines), color = { added: t.ansi2, changed: t.ansi4, deleted: t.ansi1 };
+    const lines = Math.max(1, d.diff.lines), color = {
+      added: t.git_added ?? t.ansi2, changed: t.git_modified ?? t.ansi4, deleted: t.git_deleted ?? t.ansi1,
+    };
     return div().w(RULER).flex_none().border_l(1).border_color(t.border)
       .child(div().id(`fe-ruler-${d.n}`).relative().w_full().h(lines * rowHeight(settings().zoom || 1, textSize())).max_h("100%").overflow_hidden()
         .children(d.diff.marks.map((m, i) => {
@@ -2240,7 +2255,7 @@ export default class FileEditor extends View {
     if (media?.clipped) items.push(["Partial preview", "Some content exceeded the preview limits"]);
     if (d.on) items.push(["SSH", "Remote file"]);
     return h_flex().id(`fe-status-${n}`).h(24).flex_none().min_w(0).px(10).gap(12).items_center().overflow_x_scroll()
-      .border_t(1).border_color(t.border).bg(t.surface).text_color(t.muted).text_size(11)
+      .border_t(1).border_color(t.border).bg(t.status_bar ?? t.surface).text_color(t.muted).text_size(11)
       .children(items.map(([label, description], i) => div().id(`fe-stat-${n}-${i}`).flex_none().whitespace_nowrap()
         .when(Boolean(description), el => el.tooltip(description)).child(label)));
   }

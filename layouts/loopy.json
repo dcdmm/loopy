@@ -1,5 +1,12 @@
 {
   "id": "root",
+  "theme": {
+    "light": "paper",
+    "dark": "loopy-monokai"
+  },
+  "font": "Inconsolata",
+  "font_size": 15.8,
+  "font_weight": 400,
   "cloned_from": {
     "name": "main",
     "version": "0.1.21"
@@ -58,7 +65,7 @@
             }
           },
           "panel": {
-            "background": "background",
+            "background": "chrome",
             "corners": {
               "radii": [
                 11,
@@ -100,7 +107,7 @@
             }
           },
           "panel": {
-            "background": "background",
+            "background": "chrome",
             "corners": {
               "radii": [
                 11,
@@ -142,7 +149,7 @@
             }
           },
           "panel": {
-            "background": "background",
+            "background": "chrome",
             "corners": {
               "radii": [
                 11,
@@ -352,6 +359,7 @@
                 {
                   "id": "panel",
                   "type": "column",
+                  "background": "chrome",
                   "children": [
                     {
                       "id": "panel-body",

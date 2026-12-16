@@ -82,7 +82,8 @@ function inSheet() {
 // What a folder shows for the changes inside it: the one kind they all are, a conflict if there
 // is one, else "M".
 const mix = (a, b) => (!a || a === b ? b : a === "U" || b === "U" ? "U" : "M");
-const markColor = (t, mark) => (mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked);
+const markColor = (t, mark) => mark === "A" ? t.git_added ?? t.ansi2
+  : mark === "D" || mark === "U" ? t.git_deleted ?? t.ansi1 : t.git_modified ?? t.blocked;
 
 // What went wrong, as a toast's title.
 function failed(r) {
@@ -1028,10 +1029,10 @@ export default class Files extends View {
       // Selected with Cmd, Ctrl or Shift: its own color, apart from the editor's file and the hover.
       const picked = sel.has(path);
       this.tree.push(path);
-      out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer()
+      out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * (s.indent ?? 18)).pr(8).gap(7).items_center().rounded(7).cursor_pointer()
         .when(target, el => el.bg(path === aim ? t.selected : t.hover))
         .when(!target && picked, el => el.bg(t.selection))
-        .when(!target && !picked && path === s.highlight, el => el.bg(t.selected))
+        .when(!target && !picked && path === s.highlight, el => el.bg(s.focused ? t.selected : t.list_selection ?? t.selected))
         .when(!target && !picked && path !== s.highlight, el => el.hover(st => st.bg(t.hover)))
         .when(dragged.has(path), el => el.opacity(0.5))
         // Herdr's file drag: the name follows the pointer, and a terminal takes it as a path:
@@ -1177,10 +1178,14 @@ export default class Files extends View {
           (this.on ?? null) === reveal.on) this.reveal(cx);
     });
     this.tree = [];
-    const highlight = this.handle.is_focused() ? this.cursor ?? shown ?? this.entries.get("")?.[0]?.name : shown;
+    const focusedTree = this.handle.is_focused();
+    const highlight = focusedTree ? this.cursor ?? shown ?? this.entries.get("")?.[0]?.name : shown;
     // What a drag from a row of several selected hands a terminal: all of their paths.
     const dragAll = this.root && this.selection.size > 1 ? outermost([...this.selection]).map(p => ops.under(this.root, p)) : null;
-    const list = this.rows("", 0, [], t, { light: isLight(t.background), ignored: this.inIgnored, git: this.git, highlight, dragAll });
+    const indent = settings().theme === "loopy-monokai" ? 10 : 18;
+    const list = this.rows("", 0, [], t, {
+      light: isLight(t.background), ignored: this.inIgnored, git: this.git, highlight, dragAll, indent, focused: focusedTree,
+    });
     // What is no longer drawn (moved, trashed, gone in a refresh, in a folder folded) is no
     // longer selected.
     this.selection = prune(this.selection, this.tree);

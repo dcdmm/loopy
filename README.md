@@ -2,7 +2,7 @@
 
 为 Windows 版 Herdr Desktop 添加彩色文件树、预览与编辑、项目搜索、[左右对比](docs/diff.png) 和 [Git Graph](docs/git-graph.png)。**原生 Windows 和 WSL 模式共用一套配置，只需安装一次。**
 
-![Files 面板中的文件图标和 Git 状态](preview.png)
+![Loopy Monokai 下的代码编辑器和文件树](preview.png)
 
 ## 安装
 
@@ -10,7 +10,9 @@
 2. 在仓库根目录运行 [安装脚本](install.py)。PowerShell 用 `py -3 install.py`，WSL 用 `python3 install.py`，任选一个。
 3. 重新打开 Herdr，在 PowerShell 运行 `herdr-app.exe do layout.switch --name loopy`，点击右上角 **Files**。
 
-脚本将 5 个模块和布局装入 `%USERPROFILE%\.config\herdr-app`，备份快捷键到 `keys.json.bak-loopy`，保留已有绑定。遇到同名模块、布局或备份时会停止。
+脚本把 5 个模块、布局和主题装入 `%USERPROFILE%\.config\herdr-app`，保留已有快捷键并备份到 `keys.json.bak-loopy`。遇到同名文件或模块会停止。
+
+深色模式默认使用 [Loopy Monokai](themes/loopy-monokai.json)。在 **Settings → Look** 中可切换主题，或运行 `herdr-app.exe do app.theme --name loopy-monokai`。字体优先使用 Inconsolata。
 
 ## Windows 和 WSL
 

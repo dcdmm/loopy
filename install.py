@@ -45,9 +45,10 @@ def install(app):
     keys = app / "keys.json"
     backup = app / "keys.json.bak-loopy"
     layout = app / "layouts/loopy.json"
+    theme = app / "themes/loopy-monokai.json"
     if not keys.is_file() or not layout.parent.is_dir():
         raise SystemExit(f"找不到 Herdr 配置，请先启动一次 Herdr 并确认路径 {app}")
-    for target in [backup, layout, *(app / "mods" / name for name in MODS)]:
+    for target in [backup, layout, theme, *(app / "mods" / name for name in MODS)]:
         if target.exists() or target.is_symlink():
             raise SystemExit(f"{target} 已存在，已停止安装，未覆盖任何文件。")
 
@@ -59,6 +60,7 @@ def install(app):
     with tempfile.TemporaryDirectory(dir=app, prefix=".loopy-") as tmp:
         stage = Path(tmp)
         (stage / "keys.json").write_text(merge_keys(keys), encoding="utf-8")
+        shutil.copyfile(ROOT / "themes" / theme.name, stage / theme.name)
         shutil.copyfile(ROOT / "layouts/loopy.json", stage / "loopy.json")
         for name in MODS:
             source = ROOT / "mods" / name
@@ -70,9 +72,11 @@ def install(app):
                 shutil.copyfile(ROOT / notice, dest / notice)
 
         (app / "mods").mkdir(exist_ok=True)
+        theme.parent.mkdir(exist_ok=True)
         shutil.copyfile(keys, backup)
         for name in MODS:
             (stage / name).rename(app / "mods" / name)
+        (stage / theme.name).rename(theme)
         (stage / "loopy.json").rename(layout)
         (stage / "keys.json").replace(keys)
     print(f"已安装到 {app}，打开 Herdr 后切换到 loopy 布局即可。")

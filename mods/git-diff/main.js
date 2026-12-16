@@ -77,8 +77,10 @@ const FRESH = 10000;
 const BASE = 12, SIGN = 16;
 let SIZE = BASE, CHAR = 7.23, ROW = 20, NUMBER = 44;
 function fit() {
-  SIZE = Number(settings()?.font_size) || BASE;
-  CHAR = SIZE * (7.23 / 12);
+  const s = settings();
+  SIZE = Number(s?.font_size) || BASE;
+  // Inconsolata's half-em cells fit more code in each side of a comparison.
+  CHAR = SIZE * (s?.font_family === "Inconsolata" ? 0.5 : 7.23 / 12);
   ROW = Math.round(SIZE * (20 / 12));
   NUMBER = Math.round(SIZE * (44 / 12));
 }
@@ -102,8 +104,24 @@ const VIEWED_MOST = 800;
 
 const base = (path) => path.slice(path.lastIndexOf("/") + 1);
 const parent = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
-const markColor = (t, mark) => (mark === "A" || mark === "U" ? t.ansi2 : mark === "D" || mark === "!" ? t.ansi1 : t.blocked);
-const toneColor = { keyword: "ansi5", string: "ansi2", number: "ansi6", comment: "muted" };
+// Resolve once per draw so changing themes recolors cached diff rows too.
+function reviewColors(t) {
+  return {
+    ...t,
+    added: t.git_added ?? t.ansi2, deleted: t.git_deleted ?? t.ansi1, modified: t.git_modified ?? t.blocked,
+    insertLine: t.diff_insert ? t.diff_insert + "40" : t.ansi2 + "24",
+    removeLine: t.diff_remove ? t.diff_remove + "38" : t.ansi1 + "24",
+    insertWord: t.diff_insert ? t.diff_insert + "80" : t.ansi2 + "55",
+    removeWord: t.diff_remove ? t.diff_remove + "70" : t.ansi1 + "55",
+    syntax: {
+      keyword: t.syntax_keyword ?? t.ansi5, string: t.syntax_string ?? t.ansi2,
+      comment: t.syntax_comment ?? t.muted, number: t.syntax_number ?? t.ansi6,
+      constant: t.syntax_number ?? t.ansi5, docstring: t.syntax_docstring ?? t.ansi2,
+      type: t.syntax_type ?? t.foreground, function: t.syntax_function ?? t.foreground,
+    },
+  };
+}
+const markColor = (t, mark) => (mark === "A" || mark === "U" ? t.added : mark === "D" || mark === "!" ? t.deleted : t.modified);
 const lineKey = (line) => line.pair == null ? line.text : `${line.text}\0${line.pair}`;
 // A space the text element can't drop at the start or the end of a piece of a line.
 const hard = (text) => text.replace(/ /g, " ");
@@ -1122,7 +1140,7 @@ export default class GitDiff extends View {
         if (++n > FILES) break;
         const file = { ...f, group: g.id }, on = this.cur?.path === f.path && this.cur?.group === g.id, viewed = this.isViewed(file);
         out.push(h_flex().id(`gd-f-${g.id}-${n}`).h(25).flex_none().px(8).gap(6).items_center().rounded(6).cursor_pointer().tooltip(f.path)
-          .when(on, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
+          .when(on, (e) => e.bg(t.list_selection ?? t.selected)).hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => { this.select(file, cx); this.handle.focus(); cx.notify(); })
           .child(viewed ? svg(CHROME("check")).size(11).flex_none().text_color(t.ansi2) : div().w(11).flex_none())
           .child(div().w(10).flex_none().text_size(11).text_color(markColor(t, f.mark)).child(f.mark))
@@ -1157,7 +1175,7 @@ export default class GitDiff extends View {
         }
         const on = r.id === this.stepId, changed = r.mark !== "M";
         out.push(v_flex().w(wide).h(STEP).flex_none().overflow_hidden().px(8).justify_center().gap(1).rounded(6).cursor_pointer()
-          .when(on, (e) => e.bg(t.selected))
+          .when(on, (e) => e.bg(t.list_selection ?? t.selected))
           .child(div().w_full().truncate().text_color(r.id === "work" ? t.muted : t.foreground).child(r.subject || "(no subject)"))
           .child(h_flex().w_full().gap(6).items_center().text_size(11).text_color(t.dim)
             .child(div().flex_1().min_w(0).truncate().child(r.line))
@@ -1204,8 +1222,8 @@ export default class GitDiff extends View {
 
   counts(t, file) {
     return h_flex().flex_none().gap(4).items_center().text_size(11)
-      .when(file.add > 0, (e) => e.child(div().text_color(t.ansi2).child(`+${file.add}`)))
-      .when(file.del > 0, (e) => e.child(div().text_color(t.ansi1).child(`−${file.del}`)));
+      .when(file.add > 0, (e) => e.child(div().text_color(t.added).child(`+${file.add}`)))
+      .when(file.del > 0, (e) => e.child(div().text_color(t.deleted).child(`−${file.del}`)));
   }
 
   // The bar over a file's diff: which file, how much changed, and what can be done with it.
@@ -1239,7 +1257,7 @@ export default class GitDiff extends View {
   revisions(t, f) {
     const names = diff.revisions(this.req.source, f, this.step(), this.range);
     const label = (name, right) => h_flex().min_w(0).flex_1().flex_basis(0).h_full().items_center().gap(6).px(10)
-      .child(div().size(7).rounded(2).flex_none().bg(right ? t.ansi2 : t.ansi1))
+      .child(div().size(7).rounded(2).flex_none().bg(right ? t.added : t.deleted))
       .child(div().truncate().child(name));
     return h_flex().h(26).flex_none().pr(RULER).items_center().bg(t.surface).text_size(11).text_color(t.muted)
       .border_b(1).border_color(t.border)
@@ -1292,7 +1310,7 @@ export default class GitDiff extends View {
         this.handle.focus(); cx.stop_propagation(); cx.notify();
       })
       .children([...markers.values()].map(({ i, e }) => {
-        const tint = e.add && e.del ? t.ansi4 : e.add ? t.ansi2 : t.ansi1;
+        const tint = e.add && e.del ? t.git_modified ?? t.ansi4 : e.add ? t.added : t.deleted;
         return div().absolute().top(`${100 * position(e.start)}%`).h(`${100 * (position(e.end + 1) - position(e.start))}%`)
           .min_h(4).left(i === doc.active ? 1 : 4).right(1).bg(tint);
       }));
@@ -1301,13 +1319,13 @@ export default class GitDiff extends View {
   // The text of one line: in pieces where words changed, so those are colored stronger.
   text(doc, line, t, part, ends) {
     if (part > 0 && (!ends || part >= ends.length)) return div();
-    const strong = line.kind === "+" ? t.ansi2 + "55" : t.ansi1 + "55";
+    const strong = line.kind === "+" ? t.insertWord : t.removeWord;
     let pieces = doc.styles.get(lineKey(line));
     const start = ends?.[part - 1] ?? 0, end = ends?.[part] ?? line.text.length;
     if (!pieces) return div().flex_none().whitespace_nowrap().child(hard(line.text.slice(start, end)) || " ");
     if (ends) pieces = wrap.clipPieces(pieces, start, end);
     return h_flex().flex_none().children(pieces.map((p) => div().flex_none().whitespace_nowrap()
-      .when(Boolean(p.tone), (e) => e.text_color(t[toneColor[p.tone]]))
+      .when(Boolean(p.tone), (e) => e.text_color(t.syntax[p.tone]))
       .when(p.marked, (e) => e.bg(strong).rounded(2)).child(hard(p.text))));
   }
 
@@ -1331,10 +1349,10 @@ export default class GitDiff extends View {
       .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(hard(row.note || "")));
   }
 
-  tint(kind, t) { return kind === "+" ? t.ansi2 + "24" : kind === "-" ? t.ansi1 + "24" : null; }
+  tint(kind, t) { return kind === "+" ? t.insertLine : kind === "-" ? t.removeLine : null; }
 
   number(n, t, kind, active) {
-    const c = kind === "+" ? t.ansi2 : kind === "-" ? t.ansi1 : null;
+    const c = kind === "+" ? t.added : kind === "-" ? t.deleted : null;
     return h_flex().w(NUMBER).h_full().flex_none().items_center()
       .child(div().w(active ? 5 : 3).h_full().flex_none().when(Boolean(c), e => e.bg(active ? t.accent : c)))
       .child(div().flex_1().pr(8).text_right().text_color(c || t.dim).child(n == null ? "" : String(n)));
@@ -1346,7 +1364,7 @@ export default class GitDiff extends View {
     const bg = this.tint(row.kind, t);
     return h_flex().w_full().h(ROW).flex_none().items_center().when(Boolean(bg), (e) => e.bg(bg))
       .child(this.number(part ? null : row.old, t, row.kind === "-" ? "-" : null, active)).child(this.number(part ? null : row.next, t, row.kind === "+" ? "+" : null, active))
-      .child(div().w(SIGN).flex_none().text_color(row.kind === "+" ? t.ansi2 : row.kind === "-" ? t.ansi1 : t.dim).child(part || row.kind === " " ? "" : row.kind === "-" ? "−" : "+"))
+      .child(div().w(SIGN).flex_none().text_color(row.kind === "+" ? t.added : row.kind === "-" ? t.deleted : t.dim).child(part || row.kind === " " ? "" : row.kind === "-" ? "−" : "+"))
       .child(this.text(doc, row, t, part, ends));
   }
 
@@ -1547,7 +1565,7 @@ export default class GitDiff extends View {
     this.requests(cx);
     this.filePicked(cx);
     this.arrived(cx);
-    const t = theme();
+    const t = reviewColors(theme());
     const root = v_flex().id("git-diff").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(12.5)
       .track_focus(this.handle)
       .on_size_change((size, cx) => { this.size = size; cx.notify(); })
