@@ -1,5 +1,6 @@
 {
   "layout:loopy": {
+    "ctrl-shift-g": "git-diff.source-control",
     "alt-shift-f": "project-search.toggle",
     "f4": "project-search.next",
     "shift-f4": "project-search.prev",

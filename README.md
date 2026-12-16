@@ -1,6 +1,6 @@
 # Loopy · Herdr 文件浏览器
 
-为 Windows 版 Herdr Desktop 添加彩色文件树、预览与编辑、项目搜索、[左右对比](docs/diff.png) 和 [Git Graph](docs/git-graph.png)。**原生 Windows 和 WSL 模式共用一套配置，只需安装一次。**
+为 Windows 版 Herdr Desktop 添加彩色文件树、预览与编辑、项目搜索和独立的 [Git 源代码管理](docs/git.md) 插件。**原生 Windows 和 WSL 模式共用一套配置，只需安装一次。**
 
 ![Loopy Monokai 下的代码编辑器和文件树](preview.png)
 
@@ -8,7 +8,7 @@
 
 1. 启动一次 Herdr Desktop 后退出。
 2. 在仓库根目录运行 [安装脚本](install.py)。PowerShell 用 `py -3 install.py`，WSL 用 `python3 install.py`，任选一个。
-3. 重新打开 Herdr，在 PowerShell 运行 `herdr-app.exe do layout.switch --name loopy`，点击右上角 **Files**。
+3. 重新打开 Herdr，在 PowerShell 运行 `herdr-app.exe do layout.switch --name loopy`，点击右上角 **Files** 或 **Git**。
 
 脚本把 5 个模块、布局和主题装入 `%USERPROFILE%\.config\herdr-app`，保留已有快捷键并备份到 `keys.json.bak-loopy`。遇到同名文件或模块会停止。
 
@@ -24,7 +24,7 @@
 ## 使用
 
 - 单击预览，双击保留标签，`Ctrl + S` 保存。`Alt + Shift + F` 切换项目搜索，`Ctrl + Shift + L` 切换布局。
-- 在 **Files / Changes** 底部点 **Open Diff**。`S` 切换左右和行内对比，`F7` / `Shift + F7` 跳到下一处或上一处改动。右键文件可查看历史。
-- 点 **Git Graph** 查看分支和合并。选中提交后点文件看差异，或点 **Set base** 再选另一条提交，点 **Compare**。`G` 切换图和对比，`F` 搜索当前列表。
+- 右上角 **Git** 或 `Ctrl + Shift + G` 打开[源代码管理](docs/source-control.png)。点 `+` 暂存，`−` 取消暂存，填好说明后按 `Ctrl + Enter` 提交。
+- 单击文件看[差异](docs/diff.png)，**Graph** 看[提交图](docs/git-workspace.png)，**Refs** 管理分支、标签和储藏。详见 [Git 使用说明](docs/git.md)。
 
-功能改编自 [Herdr Power Tools](https://github.com/stefanoginella/herdr-powertools/tree/4201bcab5af1dbbbf72fb979aa5b2feedab9f741/packages/file-explorer)，图标来自 [Better Icons](https://github.com/munza/herdr-mods/tree/35425e69d48523e8d90cfb7611524b0af8827e24/better-icons)。详见 [NOTICE](NOTICE) 和 [LICENSE](LICENSE)。
+功能改编自 [Herdr Power Tools](https://github.com/stefanoginella/herdr-powertools/tree/4201bcab5af1dbbbf72fb979aa5b2feedab9f741)，图标来自 [Better Icons](https://github.com/munza/herdr-mods/tree/35425e69d48523e8d90cfb7611524b0af8827e24/better-icons)。详见 [NOTICE](NOTICE) 和 [LICENSE](LICENSE)。

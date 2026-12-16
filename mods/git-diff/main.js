@@ -44,6 +44,12 @@ import { guard } from "./git-guard.js";
 import FilePicker, { FILE_PICK } from "./file-picker.js";
 import ReviewNotes from "./notes.js";
 import GraphView from "./graph-view.js";
+import GitPanel from "./source-control.js";
+import Tabs from "./tabs.js";
+import GitDialog from "./git-dialog.js";
+import MergeEditor from "./merge-editor.js";
+import Blame from "./blame.js";
+import { navigate } from "./navigation.js";
 import { needsGit, sh } from "./sh.js";
 
 const MOD = "git-diff";
@@ -67,7 +73,7 @@ const APPLY = 'patch=$1; shift; printf "%s" "$patch" | git -c apply.ignoreWhites
 // the hunk goes in a file of the app's, which git reads.
 const APPLY_FILE = 'f=$1; shift; git -c apply.ignoreWhitespace=no apply --cached --whitespace=nowarn "$@" - < "$f"';
 const READ_CONTEXT = `git cat-file blob "$1" | LC_ALL=C awk -v first="$2" -v last="$3" 'NR >= first {print substr($0, 1, 8004)} NR == last {exit}'`;
-const INDEX_CHANGED = "git-panel.index-changed";
+const INDEX_CHANGED = "loopy-git.index-changed";
 const staging = new Set();
 // A request older than this was left by a window that closed before taking it.
 const FRESH = 10000;
@@ -130,6 +136,14 @@ const sourceKey = review.sourceKey;
 export default class GitDiff extends View {
   init(_props, cx) {
     const p = props() ?? {};
+    // Keep the installed mod ID so saved diff panes, history and editor links still work.
+    const Part = p.tabs ? Tabs : p.gitDialog ? GitDialog : p.mergeEditor ? MergeEditor : p.blame ? Blame
+      : p.scm || p.menu || p.confirm || p.naming || p.branchPicker || p.reviewBase || p.failure ? GitPanel : null;
+    if (Part) {
+      this.part = new Part();
+      this.part.init(p, cx);
+      return;
+    }
     if (p.reviewNotes) {
       this.notes = new ReviewNotes();
       this.notes.init(p, (args) => this.gitOf(p.reviewNotes, args), cx);
@@ -172,6 +186,7 @@ export default class GitDiff extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
+        if (navigate(c)) continue;
         if (c === "focus") this.handle.focus();
         else this.command(c, cx);
         cx.notify();
@@ -184,6 +199,7 @@ export default class GitDiff extends View {
   remember(name, value) { this.pending[name] = value; }
 
   async close() {
+    if (this.part) return this.part.close?.();
     this.watched?.cancel?.();
     this.opening = (this.opening ?? 0) + 1;
     if (this.imageCache) await images.discard(this.imageCache);
@@ -711,8 +727,9 @@ export default class GitDiff extends View {
     });
   }
 
-  stageHunk(doc, index, cx) {
-    const req = this.req, cur = this.cur, stage = doc.stage, patch = stage?.patches[index];
+  stageHunk(doc, index, cx, selected = null) {
+    const req = this.req, cur = this.cur, stage = doc.stage, full = stage?.patches[index];
+    const patch = selected === null ? full : diff.changePatch(full, selected, stage?.staged);
     if (this.doc !== doc || this.whole || req?.source.kind !== "work" || !patch || this.hunkBusy) return;
     const key = JSON.stringify([req.on, req.root]);
     if (staging.has(key)) { this.actionError = "A hunk is already being staged in this checkout."; cx.notify(); return; }
@@ -915,9 +932,11 @@ export default class GitDiff extends View {
     if (name === "next-change" || name === "prev-change") {
       return this.gotoChange((this.doc?.active ?? 0) + (name === "next-change" ? 1 : -1));
     }
-    if (name === "stage-change" && this.doc) {
-      const change = this.changes()[this.doc.active];
-      if (change) this.stageHunk(this.doc, change.hunk, cx);
+    if ((name === "stage-change" || name === "stage-edit") && this.doc) {
+      const edits = this.changes(), change = edits[this.doc.active];
+      if (!change) return;
+      const selected = name === "stage-edit" ? this.doc.active - edits.findIndex(e => e.hunk === change.hunk) : null;
+      this.stageHunk(this.doc, change.hunk, cx, selected);
       return;
     }
     if (name === "review-refresh" || name === "review-scope") {
@@ -1282,6 +1301,8 @@ export default class GitDiff extends View {
       .child(div().flex_none().text_color(t.muted).child(`${doc.active + 1} / ${count}${this.diffWidth() >= 460 ? count === 1 ? " change" : " changes" : ""}`))
       .child(this.button(t, "gd-down", null, "Next change (F7)", "next-change", { label: "↓" }))
       .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(detail ?? ""))
+      .when(Boolean(!busy && together > 1 && stage?.patches[active.hunk]), e => e.child(this.button(t, "gd-stage-edit", null,
+        "Apply only the highlighted change", "stage-edit", { label: stage.staged ? "Unstage Change" : "Stage Change" })))
       .when(Boolean(stage?.patches[active.hunk]), e => e.child(this.button(t, "gd-stage", null,
         `${label} · applies to the entire Git hunk at line ${doc.hunks[active.hunk].next}`, "stage-change", { label })));
   }
@@ -1554,7 +1575,23 @@ export default class GitDiff extends View {
         .child(div().w(0).flex_none()).child(div().w(room + textWidth - codeRoom).h(1).flex_none())));
   }
 
+  refreshFromPanel(update, cx) {
+    // A graph can be the first view opened or show a different checkout from
+    // the saved diff. Only refresh the repository that is currently displayed.
+    const graph = this.graphOpen ? this.graph : null;
+    const target = graph ? graph.repo : this.req;
+    if (!update || !target || update.at === this.lastIndex || update.root !== target.root
+      || (update.on ?? null) !== (target.on ?? null)) return;
+    this.lastIndex = update.at;
+    if (!graph) { this.stale = true; return; }
+    cx.spawn(async cx => {
+      await cx.sleep(0);
+      if (this.graphOpen && this.graph === graph) graph.refresh(cx);
+    });
+  }
+
   render(cx) {
+    if (this.part) return this.part.render(cx);
     if (this.picker) return this.picker.render(cx);
     if (this.notes) return this.notes.render(cx);
     this.reviewState = this.reviewKey ? shared(this.reviewKey) : null;
@@ -1565,6 +1602,7 @@ export default class GitDiff extends View {
     this.requests(cx);
     this.filePicked(cx);
     this.arrived(cx);
+    this.refreshFromPanel(shared("loopy-git.status"), cx);
     const t = reviewColors(theme());
     const root = v_flex().id("git-diff").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(12.5)
       .track_focus(this.handle)

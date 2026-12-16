@@ -88,6 +88,9 @@ function rows(m, apps, diffInstalled, localCopy) {
     if (!m.dir && m.tab && m.history && diffInstalled) actions.unshift({
       label: "Open History", icon: "history",
       act: () => ops.openPane(DIFF, m.tab, { root: m.history.root, on: m.on ?? null, source: { kind: "history", path: m.history.path } }),
+    }, {
+      label: "Git Blame", icon: "history",
+      act: () => openOverlay({ mod: DIFF, kind: "dialog", width: 0.8, height: 0.78, props: { blame: { ...m.history, on: m.on ?? null, tab: m.tab } } }),
     });
     if (!m.dir && m.tab && m.diff && diffInstalled) actions.unshift({
       label: "Open Diff", icon: "diff",

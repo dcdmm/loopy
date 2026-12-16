@@ -1,11 +1,98 @@
 {
   "place": "none",
-  "title": "Diff",
+  "title": "Git",
   "focusable": true,
   "palette": [
-    { "title": "Git Diff: Next Change", "command": "git-diff.next-change", "words": "navigate diff next hunk" },
-    { "title": "Git Diff: Previous Change", "command": "git-diff.prev-change", "words": "navigate diff previous hunk" },
-    { "title": "Git Diff: Toggle Line Wrap", "command": "git-diff.wrap", "words": "wrap long lines diff" },
-    { "title": "Git Diff: Toggle File or Commit List", "command": "git-diff.toggle-list", "words": "show hide sidebar changed files history commits" }
+    {
+      "title": "Git: Show Source Control",
+      "command": "git-diff.source-control",
+      "words": "scm stage commit files"
+    },
+    {
+      "title": "Git: Review Changes",
+      "command": "git-diff.open-diff",
+      "words": "diff working tree staged"
+    },
+    {
+      "title": "Git: Open Git Graph",
+      "command": "git-diff.open-graph",
+      "words": "history compare"
+    },
+    {
+      "title": "Git: Branches, Remotes, Tags and Stashes",
+      "command": "git-diff.open-refs",
+      "words": "refs"
+    },
+    {
+      "title": "Git: Stage All Changes",
+      "command": "git-diff.stage-all",
+      "group": "Git"
+    },
+    {
+      "title": "Git: Unstage All Changes",
+      "command": "git-diff.unstage-all",
+      "group": "Git"
+    },
+    {
+      "title": "Git: Sync Changes",
+      "command": "git-diff.sync",
+      "words": "pull push"
+    },
+    {
+      "title": "Git: Switch Branch",
+      "command": "git-diff.branches",
+      "group": "Git",
+      "words": "checkout refs find"
+    },
+    {
+      "title": "Git: Fetch",
+      "command": "git-diff.fetch",
+      "group": "Git",
+      "words": "remote"
+    },
+    {
+      "title": "Git: Pull",
+      "command": "git-diff.pull",
+      "group": "Git",
+      "words": "remote fast-forward"
+    },
+    {
+      "title": "Git: Push",
+      "command": "git-diff.push",
+      "group": "Git",
+      "words": "remote"
+    },
+    {
+      "title": "Git: Refresh",
+      "command": "git-diff.refresh",
+      "group": "Git",
+      "words": "reload"
+    },
+    {
+      "title": "Git: Write Commit Message",
+      "command": "git-diff.write",
+      "group": "Git",
+      "words": "generate ai commit message"
+    },
+    {
+      "title": "Git Diff: Next Change",
+      "command": "git-diff.next-change",
+      "words": "navigate diff next hunk"
+    },
+    {
+      "title": "Git Diff: Previous Change",
+      "command": "git-diff.prev-change",
+      "words": "navigate diff previous hunk"
+    },
+    {
+      "title": "Git Diff: Toggle Line Wrap",
+      "command": "git-diff.wrap",
+      "words": "wrap long lines diff"
+    },
+    {
+      "title": "Git Diff: Toggle File or Commit List",
+      "command": "git-diff.toggle-list",
+      "words": "show hide sidebar changed files history commits"
+    }
   ]
 }

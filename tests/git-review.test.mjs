@@ -148,35 +148,52 @@ test("split mode follows available width, wraps long lines together and navigate
   assert.deepEqual(diff.revisions({ kind: "work" }, { group: "unstaged" }), ["Index", "Working Tree"]);
 });
 
-test("the Git footer targets the focused checkout and reuses the tab's pane, without replacing native Changes", async () => {
+test("Source Control opens the selected checkout, reusing one diff and graph pane per tab", () => {
   const layout = JSON.parse(readFileSync(new URL("../layouts/loopy.json", import.meta.url), "utf8"));
   const find = (root, id) => root.id === id ? root : root.children?.map(n => find(n, id)).find(Boolean);
   const panel = find(layout, "panel");
-  assert.equal(find(panel, "changes").content.mod, "changes");
-  assert.equal(find(panel, "git-tools").content.props.gitTools, true);
+  assert.equal(find(panel, "git").content.mod, "git-diff");
+  assert.equal(find(panel, "git-tools"), undefined);
   const requests = [], commands = [], panes = [{ tab: "t", pane: "shell", terminal: "term", cwd: "/repo/src" }];
   const host = {
     panes: () => panes, focused: () => ({ tab: "t", pane: "shell" }), spaces: () => [{ active: true, machine: "remote" }],
-    exec: async (_, args, options) => {
-      assert.equal(options.on, "remote");
-      assert.equal(options.cwd, "/repo/src");
-      return { code: 0, stdout: "/repo\n" };
-    },
     setShared: (name, o) => requests.push([name, o]), run: (name, o) => commands.push([name, o]),
   };
-  const ops = functionsFrom(src("file-explorer/ops"), host, ["openPane"]);
-  const toolbar = view(src("file-explorer/main"), { ...host, ops });
-  const { cx, settle } = events();
-  toolbar.gitView("graph", cx); await settle();
+  const toolbar = view(src("git-diff/source-control"), host);
+  Object.assign(toolbar, { root: "/repo", on: "remote" });
+  toolbar.review("graph");
   assert.equal(requests[0][0], "git-diff.open");
   assert.equal(requests[0][1].source.kind, "graph");
   assert.equal(requests[0][1].root, "/repo");
+  assert.equal(requests[0][1].on, "remote");
   assert.equal(requests[0][1].maximize, true);
   assert.equal(commands[0][0], "pane.split");
   panes.push({ tab: "t", pane: "git", mod: "git-diff" });
-  toolbar.gitView("work", cx); await settle();
+  toolbar.review("work", "a.txt", "staged");
+  assert.equal(requests[1][1].path, "a.txt");
+  assert.equal(requests[1][1].group, "staged");
   assert.equal(commands[1][0], "pane.focus");
   assert.equal(requests[1][1].maximize, undefined);
+});
+
+test("a graph opened before any diff observes only its own repository's updates", async () => {
+  const p = view(src("git-diff/main"), { review }), { cx, settle } = events();
+  let reads = 0;
+  p.graphOpen = true;
+  p.graph = { repo: { root: "/one", on: null }, refresh: () => reads++ };
+  const change = { root: "/one", at: 2 };
+  p.refreshFromPanel({ ...change, on: "elsewhere" }, cx);
+  p.refreshFromPanel(change, cx);
+  p.refreshFromPanel(change, cx);
+  await settle();
+  assert.equal(reads, 1);
+  p.refreshFromPanel({ ...change, at: 3 }, cx);
+  p.graphOpen = false;
+  await settle();
+  assert.equal(reads, 1);
+  p.req = p.graph.repo;
+  p.refreshFromPanel({ ...change, at: 4 }, cx);
+  assert.equal(p.stale, true);
 });
 
 test("a new Git pane consumes its request once and waits until after paint to zoom", async () => {

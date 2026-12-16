@@ -13,7 +13,7 @@ const table = json("mods/better-icons/icons.json");
 const icons = functionsFrom(src("file-explorer/file-icons"), {}, ["fileIcon", "isLight"]);
 const wsl = { window: () => ({ platform: "windows" }), settings: () => ({ wsl: "Ubuntu-22.04" }) };
 
-test("layout retains Changes, connects search in both directions and leaves global keys alone", () => {
+test("Loopy replaces built-in Changes with Git, keeps Search connected and leaves global keys alone", () => {
   const byID = new Map();
   function walk(node) {
     assert.ok(!byID.has(node.id), node.id);
@@ -22,7 +22,12 @@ test("layout retains Changes, connects search in both directions and leaves glob
   }
   walk(json("layouts/loopy.json"));
   assert.equal(byID.get("files").content.mod, "file-explorer");
-  assert.equal(byID.get("changes").content.mod, "changes");
+  assert.ok(!byID.has("changes") && !byID.has("git-tools"));
+  assert.deepEqual(byID.get("git").content, { mod: "git-diff", props: { scm: true, bare: true } });
+  assert.deepEqual(byID.get("tabs").content, { mod: "git-diff", props: { tabs: true } });
+  const { PANEL_BUTTONS } = functionsFrom(src("git-diff/tabs"), {}, ["PANEL_BUTTONS"]);
+  assert.deepEqual(Array.from(PANEL_BUTTONS, button => button.id), ["files", "git"]);
+  assert.ok(![...byID.values()].some(n => n.content?.mod === "changes"));
   assert.equal(byID.get("panel-body").active, "files");
   const { show } = byID.get("search-keys").content.props;
   assert.equal(show.panel, "panel");
@@ -30,6 +35,8 @@ test("layout retains Changes, connects search in both directions and leaves glob
   assert.equal(search.content.mod, "project-search");
   assert.deepEqual(search.content.props.back, { stack: "panel-body", child: "files" });
   const keys = json("keys.json");
+  assert.equal(keys["layout:loopy"]["alt-shift-f"], "project-search.toggle");
+  assert.equal(keys["layout:loopy"]["ctrl-shift-g"], "git-diff.source-control");
   assert.equal(keys["layout:loopy"]["alt-shift-z"], "file-explorer.undo");
   assert.equal(keys["mod:file-explorer"].delete, "file-explorer.delete");
   assert.ok(!keys.global && !keys.terminal);

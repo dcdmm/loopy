@@ -82,6 +82,38 @@ export function hunkPatch(parsed, index) {
   return patch.length <= 20000 && !/[\0\ufffd]/.test(patch) ? patch : null;
 }
 
+// A hunk can contain independent edits separated by unchanged lines. For a
+// partial patch use the index version as context for every unselected edit.
+// When unstaging, that is the '+' side and Git applies the patch in reverse.
+export function changePatch(patch, selected, reverse = false) {
+  if (!patch || !Number.isInteger(selected) || selected < 0) return null;
+  const lines = patch.split("\n");
+  const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(lines[3]);
+  if (!header || !lines[1].startsWith("--- ") || !lines[2].startsWith("+++ ")) return null;
+  const body = [];
+  let edit = -1, changing = false, kept = false, left = 0, right = 0;
+  for (const line of lines.slice(4, -1)) {
+    const kind = line[0];
+    if (kind === "\\") {
+      if (kept) body.push(line);
+      continue;
+    }
+    if (![" ", "+", "-"].includes(kind)) return null;
+    if (kind !== " " && !changing) edit++;
+    changing = kind !== " ";
+    const context = changing && edit !== selected;
+    kept = !context || kind === (reverse ? "+" : "-");
+    if (!kept) continue;
+    body.push(context ? " " + line.slice(1) : line);
+    if (context || kind !== "+") left++;
+    if (context || kind !== "-") right++;
+  }
+  if (selected > edit || edit < 1) return null;
+  if ((reverse ? right : left) !== Number((reverse ? header[4] : header[2]) ?? 1)) return null;
+  const start = reverse ? header[3] : header[1];
+  return [...lines.slice(0, 3), `@@ -${start},${left} +${start},${right} @@`, ...body, ""].join("\n");
+}
+
 // The lines of a hunk in groups: runs of unchanged lines, and changes as the lines taken out
 // with the lines put in their place.
 function groups(hunk) {
@@ -241,8 +273,7 @@ export function words(text, other) {
   return out.map(([a, b]) => [Math.max(a, first), Math.min(b, end)]).filter(([a, b]) => a < b);
 }
 
-// A Git hunk may contain several edits separated by context. F7 navigates
-// those edits, while a stage operation always targets the complete hunk.
+// F7 and the Stage Change button use the same runs of edited lines.
 export function changesIn(rows) {
   const changes = [];
   let active = null, hunk = -1;

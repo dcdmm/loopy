@@ -302,7 +302,10 @@
           "id": "tabs",
           "type": "block",
           "content": {
-            "mod": "sheet-tabs"
+            "mod": "git-diff",
+            "props": {
+              "tabs": true
+            }
           },
           "size": {
             "px": 46
@@ -376,16 +379,6 @@
                           }
                         },
                         {
-                          "id": "changes",
-                          "type": "block",
-                          "content": {
-                            "mod": "changes",
-                            "props": {
-                              "bare": true
-                            }
-                          }
-                        },
-                        {
                           "id": "search",
                           "type": "block",
                           "content": {
@@ -398,22 +391,20 @@
                               }
                             }
                           }
+                        },
+                        {
+                          "id": "git",
+                          "type": "block",
+                          "content": {
+                            "mod": "git-diff",
+                            "props": {
+                              "scm": true,
+                              "bare": true
+                            }
+                          }
                         }
                       ],
                       "active": "files"
-                    },
-                    {
-                      "id": "git-tools",
-                      "type": "block",
-                      "size": {
-                        "px": 36
-                      },
-                      "content": {
-                        "mod": "file-explorer",
-                        "props": {
-                          "gitTools": true
-                        }
-                      }
                     }
                   ],
                   "size": {

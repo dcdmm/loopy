@@ -3,6 +3,7 @@
 import { div, svg, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { parseNumstat } from "./diff.js";
+import { navigate } from "./navigation.js";
 import { tracks, source, parseLog, logArgs, PAGE, LIMIT, DISPLAY_LANES } from "./graph.js";
 
 const ROW = 32, STEP = 16;
@@ -211,6 +212,12 @@ export default class GraphView {
         if (row) this.select(row, cx);
       }
       cx.notify();
+    }).on_item_secondary_click(id => {
+      const row = rows.find(r => r.sha === id);
+      if (row) navigate("commit-menu", {
+        root: this.repo.root, on: this.repo.on ?? null, sha: row.sha, subject: row.subject,
+        branches: row.refs.filter(r => r.type !== "tag").map(r => r.name), selected: selected?.sha ?? null,
+      });
     });
     graph.child(summary).child(div().flex_1().min_h(0).relative()
       .child(list).child(Scrollbar.vertical("graph-list").viewport_from_layout().absolute().inset_0()));

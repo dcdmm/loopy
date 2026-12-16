@@ -1,6 +1,6 @@
 Loopy for Herdr Desktop
 
-File Explorer, File Editor, Project Search and Git Diff are adapted from
+File Explorer, File Editor, Project Search, Git Panel and Git Diff are adapted from
 Herdr Power Tools, Copyright 2026 Stefano Ginella.
 https://github.com/stefanoginella/herdr-powertools/tree/4201bcab5af1dbbbf72fb979aa5b2feedab9f741
 
@@ -9,7 +9,8 @@ Copyright 2026 Tawsif Aqib.
 https://github.com/munza/herdr-mods/tree/35425e69d48523e8d90cfb7611524b0af8827e24/better-icons
 
 The personal layout is a modified clone of the Herdr Desktop 0.1.21 main
-layout. File Explorer is based on Herdr's files mod. shortcut.js is derived
+layout. The Git plugin adapts its tab strip and sidebar controls from
+Herdr's sheet-tabs mod. File Explorer is based on Herdr's files mod. shortcut.js is derived
 from Herdr's sheet-side menu code. Herdr Desktop, Herdr Power Tools and
 Herdr Mods are licensed under the Apache License, Version 2.0 (see LICENSE).
 https://github.com/herdrdev/herdr-app
@@ -17,8 +18,9 @@ https://github.com/herdrdev/herdr-app
 Changes include integrating the shared Better Icons pack into file rows,
 editor tabs, search results and diffs, adapting Windows and WSL path handling,
 scoping key bindings, and adapting tests to the standalone modules.
-Loopy adds a repository commit graph, revision comparison, change navigation,
-line pairing, an overview ruler and a shared Git toolbar in the side panel.
+Loopy combines Git Panel, Git Diff and the commit graph in one Git plugin.
+Its changes include source control groups, conflict resolution, blame, worktrees,
+remote management, revision comparison, change navigation and line pairing.
 
 Loopy Monokai uses the Monokai palette from Visual Studio Code
 (Microsoft, MIT license) with personal syntax and bracket colors.
