@@ -3,6 +3,8 @@
   "title": "Diff",
   "focusable": true,
   "palette": [
+    { "title": "Git Diff: Next Change", "command": "git-diff.next-change", "words": "navigate diff next hunk" },
+    { "title": "Git Diff: Previous Change", "command": "git-diff.prev-change", "words": "navigate diff previous hunk" },
     { "title": "Git Diff: Toggle Line Wrap", "command": "git-diff.wrap", "words": "wrap long lines diff" },
     { "title": "Git Diff: Toggle File or Commit List", "command": "git-diff.toggle-list", "words": "show hide sidebar changed files history commits" }
   ]

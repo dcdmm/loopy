@@ -17,6 +17,8 @@ https://github.com/herdrdev/herdr-app
 Changes include integrating the shared Better Icons pack into file rows,
 editor tabs, search results and diffs, adapting Windows and WSL path handling,
 scoping key bindings, and adapting tests to the standalone modules.
+Loopy adds a repository commit graph, revision comparison, change navigation,
+line pairing, an overview ruler and a shared Git toolbar in the side panel.
 
 The bundled icons are unmodified Material Icon Theme 5.40.0 SVGs,
 Copyright (c) 2025 Material Extensions, licensed under the MIT License.

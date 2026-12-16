@@ -1,6 +1,6 @@
 # Loopy · Herdr 文件浏览器
 
-为 Windows 版 Herdr Desktop 添加彩色文件树、预览与编辑、项目搜索、Git 差异和提交历史。**原生 Windows 和 WSL 模式共用一套配置，只需安装一次。**
+为 Windows 版 Herdr Desktop 添加彩色文件树、预览与编辑、项目搜索、[左右对比](docs/diff.png) 和 [Git Graph](docs/git-graph.png)。**原生 Windows 和 WSL 模式共用一套配置，只需安装一次。**
 
 ![Files 面板中的文件图标和 Git 状态](preview.png)
 
@@ -21,7 +21,8 @@
 
 ## 使用
 
-- 单击预览，双击保留标签，`Ctrl + S` 保存。右键文件可查看 Git 差异和历史。
-- `Alt + Shift + F` 切换项目搜索，`Ctrl + Shift + L` 切换布局。
+- 单击预览，双击保留标签，`Ctrl + S` 保存。`Alt + Shift + F` 切换项目搜索，`Ctrl + Shift + L` 切换布局。
+- 在 **Files / Changes** 底部点 **Open Diff**。`S` 切换左右和行内对比，`F7` / `Shift + F7` 跳到下一处或上一处改动。右键文件可查看历史。
+- 点 **Git Graph** 查看分支和合并。选中提交后点文件看差异，或点 **Set base** 再选另一条提交，点 **Compare**。`G` 切换图和对比，`F` 搜索当前列表。
 
 功能改编自 [Herdr Power Tools](https://github.com/stefanoginella/herdr-powertools/tree/4201bcab5af1dbbbf72fb979aa5b2feedab9f741/packages/file-explorer)，图标来自 [Better Icons](https://github.com/munza/herdr-mods/tree/35425e69d48523e8d90cfb7611524b0af8827e24/better-icons)。详见 [NOTICE](NOTICE) 和 [LICENSE](LICENSE)。

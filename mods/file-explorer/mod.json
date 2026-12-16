@@ -5,5 +5,9 @@
     "name": "files",
     "version": "0.1.16"
   },
-  "focusable": true
+  "focusable": true,
+  "palette": [
+    { "title": "Git: Open Git Graph", "command": "file-explorer.git-graph", "words": "branches commits git log history" },
+    { "title": "Git: Review Changes", "command": "file-explorer.git-diff", "words": "open diff staged working tree" }
+  ]
 }

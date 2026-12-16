@@ -69,7 +69,10 @@ export function openPane(mod, tab, request) {
   const selected = focused()?.pane, here = panes().filter(p => p.tab === tab);
   const existing = here.find(p => p.mod === mod), beside = here.find(p => p.pane === selected) ?? here[0];
   if (!beside) return;
-  setShared(`${mod}.open`, { ...request, tab, at: Date.now() });
+  // A new comparison has the width of the workspace. When reusing it,
+  // respect a manual unzoom, and leave editor splits alone.
+  const maximize = mod === "git-diff" && !existing;
+  setShared(`${mod}.open`, { ...request, ...(maximize ? { maximize } : {}), tab, at: Date.now() });
   if (existing) run("pane.focus", { pane: existing.pane });
   else run("pane.split", { pane: beside.pane, direction: "right", mod, props: { tab } });
 }

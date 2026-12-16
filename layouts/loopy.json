@@ -393,6 +393,19 @@
                         }
                       ],
                       "active": "files"
+                    },
+                    {
+                      "id": "git-tools",
+                      "type": "block",
+                      "size": {
+                        "px": 36
+                      },
+                      "content": {
+                        "mod": "file-explorer",
+                        "props": {
+                          "gitTools": true
+                        }
+                      }
                     }
                   ],
                   "size": {

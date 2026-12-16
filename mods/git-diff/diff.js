@@ -97,9 +97,38 @@ function groups(hunk) {
     const del = [], add = [];
     while (i < lines.length && lines[i].kind === "-") del.push({ text: lines[i++].text, n: old++ });
     while (i < lines.length && lines[i].kind === "+") add.push({ text: lines[i++].text, n: next++ });
-    out.push({ del, add });
+    out.push({ del, add, pairs: align(del, add) });
   }
   return out;
+}
+
+// An inserted line above an edit should leave a blank on the left, not
+// misalign every subsequent pair. Bound the dynamic program for big rewrites.
+function align(del, add) {
+  const m = del.length, n = add.length;
+  if (!m || !n || m === n || m * n > 1600) {
+    return Array.from({ length: Math.max(m, n) }, (_, i) => [del[i], add[i]]);
+  }
+  const keys = line => new Set(line.text.slice(0, 400).match(/[\p{L}\p{N}_]+/gu));
+  const left = del.map(keys), right = add.map(keys);
+  const stride = n + 1, score = new Float64Array((m + 1) * stride);
+  const path = new Uint8Array(score.length);
+  for (let a = m - 1; a >= 0; a--) for (let b = n - 1; b >= 0; b--) {
+    const k = a * stride + b;
+    let common = 0;
+    for (const token of left[a]) if (right[b].has(token)) common++;
+    const together = 0.08 + 2 * common / Math.max(1, left[a].size + right[b].size) + score[k + stride + 1];
+    const remove = score[k + stride], insert = score[k + 1];
+    score[k] = Math.max(together, remove, insert);
+    path[k] = score[k] === together ? 0 : remove > insert ? 1 : 2;
+  }
+  let a = 0, b = 0;
+  const pairs = [];
+  while (a < m || b < n) {
+    const action = a === m ? 2 : b === n ? 1 : path[a * stride + b];
+    pairs.push([action === 2 ? null : del[a++], action === 1 ? null : add[b++]]);
+  }
+  return pairs;
 }
 
 // A range of unchanged lines immediately before a hunk, in both revisions.
@@ -136,8 +165,8 @@ export function unified(d, expanded) {
     heading(rows, d.hunks, i, expanded, unifiedSame);
     for (const g of groups(hunk)) {
       if (g.same) { rows.push(unifiedSame(g.same)); continue; }
-      g.del.forEach((l, k) => rows.push({ kind: "-", old: l.n, text: l.text, pair: g.add[k]?.text ?? null }));
-      g.add.forEach((l, k) => rows.push({ kind: "+", next: l.n, text: l.text, pair: g.del[k]?.text ?? null }));
+      for (const [a, b] of g.pairs) if (a) rows.push({ kind: "-", old: a.n, text: a.text, pair: b?.text ?? null });
+      for (const [a, b] of g.pairs) if (b) rows.push({ kind: "+", next: b.n, text: b.text, pair: a?.text ?? null });
     }
   });
   return rows;
@@ -151,8 +180,7 @@ export function split(d, expanded) {
     heading(rows, d.hunks, i, expanded, splitSame);
     for (const g of groups(hunk)) {
       if (g.same) { rows.push(splitSame(g.same)); continue; }
-      for (let k = 0; k < Math.max(g.del.length, g.add.length); k++) {
-        const a = g.del[k], b = g.add[k];
+      for (const [a, b] of g.pairs) {
         rows.push({
           left: a ? { n: a.n, text: a.text, kind: "-", pair: b?.text ?? null } : null,
           right: b ? { n: b.n, text: b.text, kind: "+", pair: a?.text ?? null } : null,
@@ -203,8 +231,49 @@ export function words(text, other) {
     at += len;
   }
   // Too little in common: the marks would be most of the line, and say nothing.
-  if (!total || kept / total < 0.3) return null;
-  return out;
+  // Trim identical prefixes and suffixes even within an identifier. Style
+  // boundaries are aligned to complete graphemes by syntax.colorPieces.
+  let first = 0, end = text.length, otherEnd = other.length;
+  while (first < end && text[first] === other[first]) first++;
+  while (end > first && otherEnd > first && text[end - 1] === other[otherEnd - 1]) { end--; otherEnd--; }
+  if (first === end) return null;
+  if (!total || kept / total < 0.3) return end - first < text.length * 0.7 ? [[first, end]] : null;
+  return out.map(([a, b]) => [Math.max(a, first), Math.min(b, end)]).filter(([a, b]) => a < b);
+}
+
+// A Git hunk may contain several edits separated by context. F7 navigates
+// those edits, while a stage operation always targets the complete hunk.
+export function changesIn(rows) {
+  const changes = [];
+  let active = null, hunk = -1;
+  rows.forEach((row, i) => {
+    if (row.kind === "hunk") hunk = row.hunk;
+    const add = row.kind === "+" || row.right?.kind === "+";
+    const del = row.kind === "-" || row.left?.kind === "-";
+    if (!add && !del) { active = null; return; }
+    if (!active) {
+      active = { start: i, end: i, hunk, add: 0, del: 0 };
+      changes.push(active);
+    }
+    active.end = i;
+    if (add) active.add++;
+    if (del) active.del++;
+  });
+  return changes;
+}
+
+export function revisions(source, file, step, range) {
+  const short = id => id?.slice(0, 8) || "Empty tree";
+  if (source.kind === "work") {
+    if (file.mark === "U") return ["New file", "Working Tree"];
+    return file.group === "staged" ? ["HEAD", "Index"] : ["Index", "Working Tree"];
+  }
+  if (source.kind === "history") return step?.sha
+    ? [short(step.parent), short(step.sha)] : ["HEAD", "Working Tree"];
+  if (source.kind === "compare") return [short(source.from), short(source.to)];
+  if (source.kind === "branch") return [short(range?.from), short(range?.tip)];
+  if (source.kind === "stash") return ["Base", "Stash"];
+  return [short(source.parent), short(source.sha)];
 }
 
 // A number made from the lines a diff adds and removes, and not from the unchanged ones
@@ -230,7 +299,7 @@ export function hash(text) {
 
 // `--numstat -z` (without renames): { path: { add, del, binary } }.
 export function parseNumstat(text) {
-  const out = {};
+  const out = Object.create(null);
   for (const entry of text.split("\0")) {
     const [add, del, ...parts] = entry.split("\t");
     if (!parts.length) continue;

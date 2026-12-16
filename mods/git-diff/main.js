@@ -29,7 +29,7 @@
 // what it makes (key bindings, a localStorage write) and release it when it reloads.
 
 // Loopy adaptation of Herdr Power Tools: use Better Icons in the file list and diff header.
-import { View, div, svg, image } from "gpui-kit";
+import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { fileIcon, followFileIcons, isLight } from "./file-icons.js";
 import { v_flex, h_flex, Scrollbar, ScrollHandle, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, props, openOverlay, run, shared, setShared, nextCommand, checking, appHome, window as app } from "herdr";
@@ -43,11 +43,12 @@ import * as wrap from "./wrap.js";
 import { guard } from "./git-guard.js";
 import FilePicker, { FILE_PICK } from "./file-picker.js";
 import ReviewNotes from "./notes.js";
+import GraphView from "./graph-view.js";
 import { needsGit, sh } from "./sh.js";
 
 const MOD = "git-diff";
 // The pane's name: a mod pane's own title is its folder's name.
-const TITLE = "Git Diff Viewer";
+const TITLE = "Git Review";
 const OPEN = `${MOD}.open`;
 const EDITOR = "file-editor";
 const ICON = (name) => `mods/${MOD}/${name}.svg`;
@@ -83,11 +84,11 @@ function fit() {
 }
 // The list of files: its width, the most files drawn, and the pane's width under which it
 // is left out.
-const LIST = 250, FILES = 500, NARROW = 700;
+const LIST = 250, FILES = 500, NARROW = 860;
 // A row of a file's history: the subject, and under it who and when.
 const STEP = 42;
 // Side by side by itself only in a pane at least this wide.
-const WIDE = 900;
+const WIDE = 540, RULER = 12, DIVIDER = 5;
 // Lines around a change, and "all of them" for the whole file.
 const CONTEXT = 3, WHOLE = 100000;
 const GAP_LINES = 80, EXPANDED_LINES = 640;
@@ -121,7 +122,7 @@ export default class GitDiff extends View {
       this.picker.init(p, cx);
       return;
     }
-    this.tab = p.tab ?? null;
+    this.tab = p.tab ?? (p.initial ? focused()?.tab : null);
     this.pending = {};
     this.handle = cx.focus_handle();
     this.scroll = VirtualListScrollHandle.new();
@@ -136,16 +137,19 @@ export default class GitDiff extends View {
     try { this.viewed = JSON.parse(localStorage.getItem("viewed") ?? "{}") ?? {}; } catch { this.viewed = {}; }
     if (checking()) return;
     followFileIcons(this, cx);
-    // What it showed before the app was closed.
-    try {
-      const last = JSON.parse(localStorage.getItem("last") ?? "null");
+    // Start the requested read immediately when Files created this pane.
+    // Don't briefly reopen yesterday's checkout while waiting for first paint.
+    if (!this.requests(cx, true)) {
+      let last = p.initial;
+      if (!last) {
+        try { last = JSON.parse(localStorage.getItem("last") ?? "null"); } catch { /* nothing to restore */ }
+      }
       if (last?.root && last?.source) {
-        // The way back first: take() keeps it with what to restore next time.
         const b = last.before;
         if (last.source.kind === "history" && typeof b?.root === "string" && b.source && b.source.kind !== "history") this.before = b;
         this.take(last, cx);
       }
-    } catch { /* nothing to restore */ }
+    }
     cx.timer.every(TICK, (cx) => this.tick(cx));
     cx.spawn(async (cx) => {
       for (;;) {
@@ -183,6 +187,8 @@ export default class GitDiff extends View {
 
   // A request from the Git panel, or the one kept from last time.
   take(o, cx) {
+    if (o.source.kind === "graph") return this.showGraph(o, cx);
+    this.graphOpen = false;
     const same = o.source.kind !== "branch" && this.req && this.req.root === o.root && (this.req.on ?? null) === (o.on ?? null) && sourceKey(this.req.source) === sourceKey(o.source);
     // The way back from a file's history is what the pane showed before it.
     const past = o.source.kind === "history";
@@ -202,6 +208,30 @@ export default class GitDiff extends View {
     this.watch(cx);
   }
 
+  showGraph(repo, cx) {
+    const { root, on = null } = repo;
+    if (this.graph?.repo.root !== root || this.graph?.repo.on !== on) {
+      const target = { root, on };
+      this.graph = new GraphView(target, args => this.gitOf(target, args));
+    }
+    this.graphOpen = true;
+    this.graph.refresh(cx);
+    this.remember("last", JSON.stringify({ root, on, source: { kind: "graph" } }));
+  }
+
+  findCommit(graph) {
+    const id = Date.now().toString(36) + Math.random().toString(36).slice(2);
+    const files = graph.rows.map(r => ({
+      path: r.subject, group: r.sha, label: `${r.author} · ${r.sha.slice(0, 8)}`,
+      words: [r.subject, r.author, r.sha, r.day, ...r.refs.map(ref => ref.name)].join(" "),
+    }));
+    this.fileChoice = { id, graph };
+    openOverlay({ mod: MOD, kind: "dialog", width: 560, height: 400, props: {
+      filePicker: { id, files, current: { group: graph.selected?.sha, path: graph.selected?.subject },
+        title: "Git Graph", placeholder: "Find by message, branch, tag, author or SHA", none: "No matching commits" },
+    } });
+  }
+
   watch(cx) {
     const root = ["work", "history"].includes(this.req?.source.kind) && !this.req.on ? this.req.root : null;
     if (this.watching === root) return;
@@ -219,6 +249,7 @@ export default class GitDiff extends View {
   }
 
   tick(cx) {
+    if (this.graphOpen) return;
     const kind = this.req?.source.kind;
     if ((kind !== "work" && kind !== "history") || !this.shown()) return;
     // While Herdr is not the active app the lists aren't read: a watch only marks them stale,
@@ -298,8 +329,8 @@ export default class GitDiff extends View {
       let tip;
       [from, tip] = review.sourceEnds(s);
       // A first commit is compared with nothing: git's empty tree.
-      if (!from) from = (await this.gitOf(req, ["hash-object", "-t", "tree", "/dev/null"])).stdout.trim();
-      groups = [await files("Files", "files", [from, tip])];
+      if (!from) from = await this.emptyTree(req);
+      groups = [await files("Files", "files", [from, tip, "--"])];
       if (s.kind === "stash") {
         // The files git didn't have yet are in a commit of their own, when there were any.
         const extra = await this.gitOf(req, ["rev-parse", "-q", "--verify", `${s.sha}^3`]);
@@ -332,7 +363,11 @@ export default class GitDiff extends View {
   // git's empty tree, which a first commit is compared with.
   async emptyTree(req) {
     const key = `${req.on ?? ""}|${req.root}`;
-    if (this.empty?.key !== key) this.empty = { key, tree: (await this.gitOf(req, ["hash-object", "-t", "tree", "/dev/null"])).stdout.trim() };
+    if (this.empty?.key !== key) {
+      const r = await this.gitOf(req, ["hash-object", "-t", "tree", "--stdin"]);
+      if (r.code || !review.oid(r.stdout.trim())) throw new Error("Cannot read Git's empty tree.");
+      this.empty = { key, tree: r.stdout.trim() };
+    }
     return this.empty.tree;
   }
 
@@ -555,9 +590,10 @@ export default class GitDiff extends View {
     if (seen && s.kind === "work" && seen.h !== sum) { delete this.viewed[key]; this.keep(); }
     const state = JSON.stringify(expect);
     if (!pictures && this.doc && !fresh && this.doc.text === text && this.doc.whole === whole && this.doc.state === state) return;
+    const previousChange = fresh ? 0 : this.doc?.active ?? 0;
     const hunks = parsed.hunks ?? [];
     const doc = { sum, text, whole, state, pictures, binary: Boolean(parsed.binary), cut: Boolean(parsed.cut), note: parsed.note ?? null,
-      hunks, oldBlob: parsed.oldBlob, expanded: new Map(), baseWidth: diff.widest({ hunks }), styles: new Map(),
+      hunks, active: previousChange, oldBlob: parsed.oldBlob, expanded: new Map(), baseWidth: diff.widest({ hunks }), styles: new Map(),
       oneSided: f.mark === "A" || f.mark === "D" || f.mark === "U",
       grammar: syntax.language(f.path), colorLeft: COLOR_CHARS };
     const patches = editable ? hunks.map((_, i) => diff.hunkPatch(parsed, i)) : [];
@@ -567,7 +603,9 @@ export default class GitDiff extends View {
     // drawing, and only as far as the budget goes. Past it a changed line is all one color.
     this.styleRows(doc);
     if (s.kind === "branch") doc.anchors = review.anchors({ hunks });
+    const switched = this.doc && this.doc.whole !== whole;
     this.doc = doc;
+    if (switched) this.gotoChange(doc.active);
     if (fresh) {
       this.reveal = 0.5;
       this.dragImage = null;
@@ -580,6 +618,8 @@ export default class GitDiff extends View {
   buildRows(doc) {
     doc.unified = diff.unified(doc, doc.expanded);
     doc.split = diff.split(doc, doc.expanded);
+    doc.edits = { unified: diff.changesIn(doc.unified), split: diff.changesIn(doc.split) };
+    doc.active = Math.max(0, Math.min(doc.active, doc.edits.unified.length - 1));
     doc.widest = doc.baseWidth;
     for (const lines of doc.expanded.values()) {
       for (const line of lines) doc.widest = wrap.widen(doc.widest, line);
@@ -601,6 +641,18 @@ export default class GitDiff extends View {
       }
       doc.styles.set(lineKey(row), syntax.colorPieces(row.text, marks, colors));
     }
+  }
+
+  changes() { return this.doc?.edits?.[this.layout()] ?? []; }
+
+  gotoChange(at) {
+    const doc = this.doc, edits = this.changes();
+    if (!edits.length) return;
+    doc.active = (at + edits.length) % edits.length;
+    const rows = doc[this.layout()], index = Math.max(0, edits[doc.active].start - 3);
+    const plan = this.wrap && this.wrapReady?.rows === rows ? this.wrapReady.plan : null;
+    this.scrollGoal = this.wrap && !plan ? { doc, rows, index } : null;
+    this.scroll.scroll_to_item(plan?.starts[index] ?? index, "top");
   }
 
   expand(doc, row, cx) {
@@ -805,12 +857,12 @@ export default class GitDiff extends View {
     return pictures?.length === 2 && pictures.every(p => p.asset);
   }
 
-  // Side by side when the pane is wide and the longest line fits in half of it, unless told.
+  // Long lines wrap together, so a single long line need not collapse both editors.
   layout() {
     if (this.imageSlider && this.canSlide()) return "slider";
     if (this.mode !== "auto") return this.mode;
     const room = this.diffWidth();
-    return room >= WIDE && this.doc && !this.doc.oneSided && (this.doc.widest + 1) * CHAR + NUMBER + 12 <= room / 2 ? "split" : "unified";
+    return room >= WIDE && this.doc && !this.doc.oneSided ? "split" : "unified";
   }
 
   // The pane's width in its own pixels: the size comes in the window's, which at a zoom are
@@ -824,6 +876,32 @@ export default class GitDiff extends View {
   diffWidth() { return this.width() - (this.listShown() ? LIST : 0); }
 
   command(name, cx) {
+    if (name === "zoom") {
+      const pane = this.ownPane();
+      if (pane) run("pane.zoom", { pane: pane.pane });
+      return;
+    }
+    if (name === "graph" || (this.graphOpen && name === "back")) {
+      if (this.graphOpen) {
+        const repo = this.graph.repo;
+        if (this.req?.root === repo.root && this.req.on === repo.on) {
+          this.graphOpen = false;
+          this.remember("last", JSON.stringify({ ...this.req, ...this.cur, pick: this.stepId, before: this.before }));
+          if (this.req.source.kind === "work") this.lists(cx);
+        } else this.take({ ...repo, source: { kind: "work" } }, cx);
+      } else if (this.req) this.showGraph(this.req, cx);
+      return;
+    }
+    if (this.graphOpen) return this.graph.command(name, cx, this);
+    if (name === "work" && this.req) return this.take({ ...this.req, source: { kind: "work" } }, cx);
+    if (name === "next-change" || name === "prev-change") {
+      return this.gotoChange((this.doc?.active ?? 0) + (name === "next-change" ? 1 : -1));
+    }
+    if (name === "stage-change" && this.doc) {
+      const change = this.changes()[this.doc.active];
+      if (change) this.stageHunk(this.doc, change.hunk, cx);
+      return;
+    }
     if (name === "review-refresh" || name === "review-scope") {
       if (!this.reviewKey) return;
       const scope = name === "review-refresh" ? "auto" : this.range?.incremental ? "full" : "since";
@@ -863,6 +941,7 @@ export default class GitDiff extends View {
       if (name !== "slider") {
         this.mode = name;
         this.remember("mode", name);
+        if (!pair) this.gotoChange(this.doc?.active ?? 0);
       }
     } else if (name === "whole") {
       if (!this.cur || this.doc?.pictures) return;
@@ -894,6 +973,11 @@ export default class GitDiff extends View {
     cx.spawn(async (cx) => {
       await cx.sleep(0);
       if (shared(FILE_PICK)?.target === choice.id) setShared(FILE_PICK, null);
+      if (choice.graph) {
+        const row = choice.graph.rows.find(r => r.sha === result.group);
+        if (row && this.graphOpen && this.graph === choice.graph) choice.graph.select(row, cx, true);
+        return;
+      }
       if (choice.req !== this.req) return;
       if (this.hist) await this.showStep(cx, result.group);
       else this.select(this.all().find((file) => file.path === result.path && file.group === result.group), cx);
@@ -908,8 +992,8 @@ export default class GitDiff extends View {
     const here = panes().filter((p) => p.tab === this.tab), editor = here.find((p) => p.mod === EDITOR);
     const me = here.find((p) => p.mod === MOD) ?? here[0];
     if (!editor && !me) return;
-    const first = this.doc?.unified.find((row) => row.kind === "+" || row.kind === "-");
-    const line = first?.next ?? null;
+    const first = this.doc?.edits.unified[this.doc.active];
+    const line = first ? this.doc.unified[first.start + first.del]?.next ?? this.doc.unified[first.start].old : null;
     // In a history, the file by the name it has now, whatever it was called in the commit shown.
     const path = r.source.kind === "history" ? r.source.path : f.path;
     setShared(`${EDITOR}.open`, { tab: this.tab, path: `${r.root}/${path}`, on: r.on ?? null, at: Date.now(), ...(line && r.source.kind === "work" ? { select: { line, start: 0, end: 0 } } : {}) });
@@ -928,16 +1012,23 @@ export default class GitDiff extends View {
   }
 
   // What the Git panel left in shared state, for this tab's pane.
-  requests(cx) {
+  requests(cx, starting = false) {
     const o = shared(OPEN);
-    if (!o || o.tab !== this.tab || o.at === this.seen || typeof o.root !== "string" || !o.source) return;
+    if (!o || o.tab !== this.tab || o.at === this.seen || typeof o.root !== "string" || !o.source) return false;
     this.seen = o.at;
+    const fresh = Date.now() - o.at < FRESH;
+    if (fresh && starting) this.take(o, cx);
     cx.spawn(async (cx) => {
       await cx.sleep(0);
       if (shared(OPEN)?.at === o.at) setShared(OPEN, null);
-      if (Date.now() - o.at < FRESH) this.take(o, cx);
+      if (fresh && this.seen === o.at) {
+        if (!starting) this.take(o, cx);
+        const pane = this.ownPane();
+        if (o.maximize && pane && !pane.zoomed) run("pane.zoom", { pane: pane.pane });
+      }
       cx.notify();
     });
+    return fresh;
   }
 
   // The pane became the focused one: Herdr gives a mod pane no keyboard by that, so it is
@@ -950,6 +1041,22 @@ export default class GitDiff extends View {
   }
 
   // ---- drawing
+
+  ownPane() {
+    return panes().find(p => p.mod === MOD && p.tab === this.tab);
+  }
+
+  zoomButton(t) {
+    if (panes().filter(p => p.tab === this.tab).length < 2) return div();
+    const zoomed = this.ownPane()?.zoomed;
+    return this.button(t, "gd-zoom", CHROME(zoomed ? "panel-right" : "square"),
+      zoomed ? "Restore split panes" : "Maximize Git pane", "zoom");
+  }
+
+  fileGlyph(t, path) {
+    return this.fileIcons ? image(fileIcon(this.fileIcons, path, { light: isLight(t.background) })).size(14).flex_none()
+      : svg(CHROME("file-text")).size(14).flex_none().text_color(t.muted);
+  }
 
   button(t, id, icon, tip, name, o = {}) {
     return h_flex().id(id).flex_none().h(24).px(o.label ? 7 : 5).gap(4).items_center().rounded(6).text_size(11).tooltip(tip).cursor_pointer()
@@ -965,14 +1072,16 @@ export default class GitDiff extends View {
     const past = s?.kind === "history", h = past ? this.hist : null, dir = past ? parent(String(s.path)) : "";
     const title = !s ? "Diff" : past ? base(String(s.path)) : s.kind === "work" ? "Uncommitted changes" : s.kind === "branch" ? review.branchName(s.branch) : s.title || (s.kind === "compare" ? `${String(s.from).slice(0, 7)} → ${String(s.to).slice(0, 7)}` : s.sha.slice(0, 7));
     const sub = !s ? "" : past ? `History${dir ? ` · ${dir}` : ""}` : s.kind === "work" ? base(this.req.root) : s.kind === "branch" ? "against " + review.branchName(s.base) : s.sub ?? "";
-    const mode = this.layout(), compact = this.width() < 490;
+    const mode = this.layout(), compact = this.width() < 780;
     // A history counts its commits where the other views count the files viewed.
     const count = h ? `${h.steps.length}${h.more || h.full ? "+" : ""} ${h.steps.length === 1 ? "commit" : "commits"}` : `${seen} / ${all.length} viewed`;
     return h_flex().flex_none().h(40).px(12).gap(8).items_center().border_b(1).border_color(t.border)
       .when(Boolean(past && this.before), (e) => e.child(this.button(t, "gd-back", CHROME("chevron-left"), "Back to what was shown before (B)", "back")))
+      .when(Boolean(s), e => e.child(this.button(t, "gd-graph", CHROME("git-branch"), "Git Graph (G)", "graph", { label: compact ? "" : "Graph" })))
+      .when(Boolean(s && s.kind !== "work" && !past), e => e.child(this.button(t, "gd-work", CHROME("git-compare"), "Show uncommitted changes", "work")))
       .when(!this.narrow() && all.length > 0, (e) => e.child(this.button(t, "gd-toggle-list", CHROME("panel-left"),
         `${this.listHidden ? "Show" : "Hide"} ${past ? "commit" : "file"} list`, "toggle-list", { label: past ? "Commits" : "Files", on: !this.listHidden })))
-      .child(div().id("gd-title").min_w(0).max_w("55%").truncate().font_semibold().when(past, (e) => e.tooltip(String(s.path))).child(title))
+      .child(div().id("gd-title").min_w(0).max_w("38%").truncate().font_semibold().tooltip(past ? String(s.path) : title).child(title))
       .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(sub))
       .when(all.length > 0, (e) => e
         .when(!compact, (x) => x.child(div().flex_none().text_size(11).text_color(!h && seen === all.length ? t.ansi2 : t.dim).child(count)))
@@ -983,7 +1092,8 @@ export default class GitDiff extends View {
             .child(this.button(t, "gd-split", ICON("split"), "Show side by side (S)", "split", { label: "Split", on: mode === "split" }))
             .when(this.canSlide(), (x) => x.child(this.button(t, "gd-slider", null, "Drag to compare the images (S)", "slider", { label: "Slider", on: mode === "slider" })))
             .when(this.mode !== "auto" || mode === "slider", (x) => x.child(this.button(t, "gd-auto", null, "Choose the layout to fit the pane", "auto", { label: "Auto" }))))
-        .when(!this.doc?.pictures, (x) => x.child(this.button(t, "gd-whole", compact ? null : ICON("whole"), this.whole ? "Show changes only (W)" : "Show the whole file (W)", "whole", { label: "Whole file", on: this.whole }))));
+        .when(!this.doc?.pictures, (x) => x.child(this.button(t, "gd-whole", ICON("whole"), this.whole ? "Collapse unchanged regions (W)" : "Show the whole file (W)", "whole", { label: compact ? "" : "Whole file", on: this.whole }))))
+      .child(this.zoomButton(t));
   }
 
   reviewBar(t) {
@@ -1125,10 +1235,73 @@ export default class GitDiff extends View {
       .child(this.button(t, "gd-viewed", CHROME("check"), viewed ? "Viewed: click to take the mark back (V)" : "Mark as viewed, and go to the next file (V)", "viewed", { label: "Viewed", on: viewed }));
   }
 
+  // Keep the endpoints visible even when the hunk header has scrolled away.
+  revisions(t, f) {
+    const names = diff.revisions(this.req.source, f, this.step(), this.range);
+    const label = (name, right) => h_flex().min_w(0).flex_1().flex_basis(0).h_full().items_center().gap(6).px(10)
+      .child(div().size(7).rounded(2).flex_none().bg(right ? t.ansi2 : t.ansi1))
+      .child(div().truncate().child(name));
+    return h_flex().h(26).flex_none().pr(RULER).items_center().bg(t.surface).text_size(11).text_color(t.muted)
+      .border_b(1).border_color(t.border)
+      .child(label(names[0], false))
+      .child(div().w(DIVIDER).h_full().flex_none().bg(t.border))
+      .child(label(names[1], true));
+  }
+
+  changeBar(t) {
+    const doc = this.doc, edits = this.changes(), active = edits[doc.active];
+    if (!active) return div();
+    const stage = doc.stage, busy = Boolean(this.hunkBusy);
+    const count = edits.length;
+    const together = edits.filter(e => e.hunk === active.hunk).length;
+    const label = busy ? "Updating…" : (stage?.staged ? "Unstage Hunk" : "Stage Hunk")
+      + (together > 1 && this.diffWidth() > 500 ? ` · ${together} changes` : "");
+    const names = diff.revisions(this.req.source, this.file(), this.step(), this.range);
+    const start = doc.unified[doc.edits.unified[doc.active].start];
+    const detail = this.layout() === "split" ? `Line ${start.old ?? start.next}  ${doc.hunks[active.hunk]?.note || ""}` : names.join("  →  ");
+    return h_flex().h(29).flex_none().px(8).gap(5).items_center().border_b(1).border_color(t.border).text_size(11)
+      .child(this.button(t, "gd-up", null, "Previous change (Shift+F7)", "prev-change", { label: "↑" }))
+      .child(div().flex_none().text_color(t.muted).child(`${doc.active + 1} / ${count}${this.diffWidth() >= 460 ? count === 1 ? " change" : " changes" : ""}`))
+      .child(this.button(t, "gd-down", null, "Next change (F7)", "next-change", { label: "↓" }))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(detail ?? ""))
+      .when(Boolean(stage?.patches[active.hunk]), e => e.child(this.button(t, "gd-stage", null,
+        `${label} · applies to the entire Git hunk at line ${doc.hunks[active.hunk].next}`, "stage-change", { label })));
+  }
+
+  // Match the markers to visual (wrapped) rows. Coalesce very dense changes
+  // so that a large patch does not generate thousands of native elements.
+  overview(t, doc, plan, count) {
+    const edits = this.changes(), markers = new Map();
+    const available = (this.size?.height ?? 0) / (Number(settings()?.zoom) || 1);
+    const visibleRows = Math.floor((available - (this.layout() === "split" ? 129 : 103)) / ROW);
+    const position = i => (plan?.starts[i] ?? i) / Math.max(count, visibleRows);
+    for (let i = 0; i < edits.length; i++) {
+      const e = edits[i], key = Math.floor(position(e.start) * 240);
+      if (markers.get(key)?.i !== doc.active) markers.set(key, { i, e });
+    }
+    return div().id("gd-overview").w(RULER).h_full().relative().flex_none().bg(t.surface).cursor_pointer()
+      .on_mouse_down("left", (event, cx) => {
+        if (this.doc !== doc || !event.bounds?.height || !event.local_position) return;
+        const y = event.local_position.y / event.bounds.height;
+        let distance = Infinity, nearest = 0;
+        edits.forEach((edit, i) => {
+          const d = Math.max(0, position(edit.start) - y, y - position(edit.end + 1));
+          if (d < distance) { distance = d; nearest = i; }
+        });
+        this.gotoChange(nearest);
+        this.handle.focus(); cx.stop_propagation(); cx.notify();
+      })
+      .children([...markers.values()].map(({ i, e }) => {
+        const tint = e.add && e.del ? t.ansi4 : e.add ? t.ansi2 : t.ansi1;
+        return div().absolute().top(`${100 * position(e.start)}%`).h(`${100 * (position(e.end + 1) - position(e.start))}%`)
+          .min_h(4).left(i === doc.active ? 1 : 4).right(1).bg(tint);
+      }));
+  }
+
   // The text of one line: in pieces where words changed, so those are colored stronger.
   text(doc, line, t, part, ends) {
     if (part > 0 && (!ends || part >= ends.length)) return div();
-    const strong = line.kind === "+" ? t.ansi2 + "50" : t.ansi1 + "50";
+    const strong = line.kind === "+" ? t.ansi2 + "55" : t.ansi1 + "55";
     let pieces = doc.styles.get(lineKey(line));
     const start = ends?.[part - 1] ?? 0, end = ends?.[part] ?? line.text.length;
     if (!pieces) return div().flex_none().whitespace_nowrap().child(hard(line.text.slice(start, end)) || " ");
@@ -1151,47 +1324,52 @@ export default class GitDiff extends View {
   }
 
   hunk(doc, row, t) {
-    const action = doc.stage?.patches[row.hunk];
-    const busy = this.hunkBusy?.doc === doc && this.hunkBusy.index === row.hunk;
-    return h_flex().w_full().h(ROW).flex_none().px(10).gap(8).items_center().bg(t.raised).border_t(1).border_color(t.border)
-      .text_size(11).when(Boolean(action && !this.hunkBusy), (e) => e.cursor_pointer())
-      .when(Boolean(action), (e) => e.child(div().flex_none().px(7).rounded(4).bg(t.surface).font_family(".SystemUIFont")
-        .text_color(busy ? t.muted : t.foreground).child(busy ? "Updating index…" : doc.stage.staged ? "Unstage hunk" : "Stage hunk")))
-      .child(div().flex_none().text_color(t.dim).child(`@@ ${row.old} → ${row.next}`))
+    const active = doc.edits.unified[doc.active]?.hunk === row.hunk;
+    return h_flex().w_full().h(ROW).flex_none().px(10).gap(8).items_center().bg(active ? t.accent + "16" : t.surface)
+      .text_size(11).cursor_pointer()
+      .child(div().flex_none().text_color(active ? t.accent : t.dim).child(`@@ −${row.old}  +${row.next} @@`))
       .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(hard(row.note || "")));
   }
 
-  tint(kind, t) { return kind === "+" ? t.ansi2 + "40" : kind === "-" ? t.ansi1 + "40" : null; }
+  tint(kind, t) { return kind === "+" ? t.ansi2 + "24" : kind === "-" ? t.ansi1 + "24" : null; }
 
-  number(n, t) {
-    return div().w(NUMBER).flex_none().pr(8).text_right().text_color(t.dim).child(n === undefined || n === null ? "" : String(n));
+  number(n, t, kind, active) {
+    const c = kind === "+" ? t.ansi2 : kind === "-" ? t.ansi1 : null;
+    return h_flex().w(NUMBER).h_full().flex_none().items_center()
+      .child(div().w(active ? 5 : 3).h_full().flex_none().when(Boolean(c), e => e.bg(active ? t.accent : c)))
+      .child(div().flex_1().pr(8).text_right().text_color(c || t.dim).child(n == null ? "" : String(n)));
   }
 
-  unifiedRow(doc, row, t, part, ends) {
+  unifiedRow(doc, row, t, part, ends, active) {
     if (row.kind === "gap") return this.gap(doc, row, t);
     if (row.kind === "hunk") return this.hunk(doc, row, t);
     const bg = this.tint(row.kind, t);
     return h_flex().w_full().h(ROW).flex_none().items_center().when(Boolean(bg), (e) => e.bg(bg))
-      .child(this.number(part ? null : row.old, t)).child(this.number(part ? null : row.next, t))
+      .child(this.number(part ? null : row.old, t, row.kind === "-" ? "-" : null, active)).child(this.number(part ? null : row.next, t, row.kind === "+" ? "+" : null, active))
       .child(div().w(SIGN).flex_none().text_color(row.kind === "+" ? t.ansi2 : row.kind === "-" ? t.ansi1 : t.dim).child(part || row.kind === " " ? "" : row.kind === "-" ? "−" : "+"))
       .child(this.text(doc, row, t, part, ends));
   }
 
-  splitRow(doc, row, t, part, ends, scrollWidth) {
+  splitRow(doc, row, t, part, ends, scrollWidth, active) {
     if (row.kind === "gap") return this.gap(doc, row, t);
     if (row.kind === "hunk") return this.hunk(doc, row, t);
     const half = (side, cuts) => {
       const el = h_flex().flex_1().flex_basis(0).min_w(0).h_full().overflow_hidden().items_center();
-      if (!side) return el.bg(t.raised + "70");
+      if (!side) {
+        const width = Math.max(1, Math.ceil(this.diffWidth() / 2));
+        const hatch = PathBuilder.stroke(1);
+        for (let x = 0; x < width + ROW; x += 8) hatch.move_to(x, 0).line_to(x - ROW, ROW);
+        return el.bg(t.surface).child(globalThis.window.paint_path(hatch.build(), t.border).size_full());
+      }
       const bg = this.tint(side.kind, t);
       const text = this.text(doc, side, t, part, cuts);
       // Every visible code cell has the same scroll range, even on a short line.
       // Keep the number outside the viewport. The zero-width child marks the start for a new file.
       const code = scrollWidth ? h_flex().flex_1().min_w(0).h_full().items_center().overflow_scroll().track_scroll(this.splitScroll)
         .child(div().w(0).flex_none()).child(text.w(scrollWidth)) : text;
-      return el.when(Boolean(bg), (e) => e.bg(bg)).child(this.number(part ? null : side.n, t)).child(code);
+      return el.when(Boolean(bg), (e) => e.bg(bg)).child(this.number(part ? null : side.n, t, side.kind, active)).child(code);
     };
-    return h_flex().w_full().h(ROW).flex_none().child(half(row.left, ends?.[0])).child(div().w(1).h_full().flex_none().bg(t.border)).child(half(row.right, ends?.[1]));
+    return h_flex().w_full().h(ROW).flex_none().child(half(row.left, ends?.[0])).child(div().w(DIVIDER).h_full().flex_none().bg(t.border)).child(half(row.right, ends?.[1]));
   }
 
   // Keep the logical row at the top when reflow changes its visual index.
@@ -1211,13 +1389,23 @@ export default class GitDiff extends View {
 
   wrapPlan(rows, side, cx) {
     if (!this.wrap || !this.size) return null;
-    const room = this.diffWidth();
-    const code = side ? (room - 1) / 2 - NUMBER : room - NUMBER * 2 - SIGN;
+    const room = this.diffWidth() - RULER;
+    const code = side ? (room - DIVIDER) / 2 - NUMBER : room - NUMBER * 2 - SIGN;
     const columns = Math.max(2, Math.floor((code - 10) / CHAR));
     const matches = (entry) => entry?.rows === rows && entry.columns === columns;
     if (matches(this.wrapReady)) {
       this.wrapJob = null;
       return this.wrapReady.plan;
+    }
+    // A short patch should fit from the very first frame, even if the host
+    // suspends background tasks when its window isn't the foreground app.
+    if (rows.length <= 240 && rows.length * this.doc.widest <= 80000) {
+      const plan = { starts: [0], ends: [] };
+      for (const row of rows) wrap.appendRow(plan, row, side, columns);
+      this.wrapJob = null;
+      this.wrapReady = { rows, columns, plan };
+      this.reflow(rows, plan);
+      return plan;
     }
     if (!matches(this.wrapJob) && !checking()) {
       const doc = this.doc, job = this.wrapJob = { rows, columns };
@@ -1282,7 +1470,7 @@ export default class GitDiff extends View {
   table(t, cx) {
     const doc = this.doc, f = this.file();
     const say = (text) => div().p(16).text_color(t.dim).child(text);
-    if (!doc) return say(this.error ?? (!this.req ? "Click a file in the Git panel to see its diff here" : this.cur || !this.loaded ? "Reading…"
+    if (!doc) return say(this.error ?? (!this.req ? "Choose Open Diff or Git Graph below Files or Changes" : this.cur || !this.loaded ? "Reading…"
       : this.req.source.kind === "history" ? "No commit changed this file: Git doesn't have it yet, or it is not in this repository" : "Nothing changed here"));
     if (doc.note) return say(doc.note);
     if (doc.pictures) {
@@ -1305,32 +1493,44 @@ export default class GitDiff extends View {
     const plan = this.wrapPlan(rows, side, cx);
     this.drawn = { rows, plan, height: ROW };
     const textWidth = (doc.widest + 2) * CHAR;
-    const room = this.diffWidth(), codeRoom = (room - 1) / 2 - NUMBER;
+    const room = this.diffWidth() - RULER, codeRoom = (room - DIVIDER) / 2 - NUMBER;
     const scrollSplit = side && !this.wrap && codeRoom > 0 && textWidth > codeRoom;
     const index = (i) => plan ? wrap.logicalRow(plan.starts, i) : i;
     const count = plan?.starts[rows.length] ?? rows.length;
+    const current = this.changes()[doc.active];
     const lines = v_virtual_list("gd-rows", count, ROW, (i) => `${index(i)}:${i}`, (range) => {
       const out = [];
       for (let i = range.start; i < range.end; i++) {
         const n = index(i), part = plan ? i - plan.starts[n] : 0, ends = plan?.ends[n];
-        out.push(side ? this.splitRow(doc, rows[n], t, part, ends, scrollSplit ? textWidth : 0) : this.unifiedRow(doc, rows[n], t, part, ends?.[0]));
+        const active = current && n >= current.start && n <= current.end;
+        out.push(side ? this.splitRow(doc, rows[n], t, part, ends, scrollSplit ? textWidth : 0, active)
+          : this.unifiedRow(doc, rows[n], t, part, ends?.[0], active));
       }
       return out;
     }).track_scroll(this.scroll).size_full()
       .on_item_click((key, cx) => {
         if (doc !== this.doc) return;
-        const row = rows[parseInt(key, 10)];
+        const index = parseInt(key, 10), row = rows[index];
+        this.handle.focus();
         if (row?.kind === "gap") this.expand(doc, row, cx);
-        else if (row?.kind === "hunk") this.stageHunk(doc, row.hunk, cx);
-        else this.noteLine(row, side);
+        else {
+          const active = this.changes().findIndex(e => row?.kind === "hunk"
+            ? e.hunk === row.hunk : e.start <= index && index <= e.end);
+          if (active >= 0) doc.active = active;
+          if (row?.kind !== "hunk") this.noteLine(row, side);
+          cx.notify();
+        }
       });
-    const body = div().flex_1().min_h(0).relative()
-      .child(side || this.wrap ? lines : div().id("gd-x").size_full().overflow_x_scrollbar()
-        .child(div().w_full().min_w(NUMBER * 2 + SIGN + textWidth).h_full().child(lines)))
+    const body = div().absolute().inset_0().right(RULER)
+      .child(div().absolute().inset_0().child(side || this.wrap ? lines : div().id("gd-x").size_full().overflow_x_scrollbar()
+        .child(div().w_full().min_w(NUMBER * 2 + SIGN + textWidth).h_full().child(lines))))
       .child(Scrollbar.vertical("gd-rows").viewport_from_layout().absolute().inset_0())
       .when(doc.cut, (e) => e.child(div().absolute().bottom(8).right(16).px(8).py(3).rounded(6).bg(t.raised).text_size(11).text_color(t.muted).child(`Only the first ${diff.MOST} lines are shown`)));
-    return v_flex().size_full().font_family(settings().font_family ?? "JetBrains Mono").text_size(SIZE)
-      .child(body)
+    return v_flex().size_full()
+      .child(this.changeBar(t))
+      .when(side && !!this.req, e => e.child(this.revisions(t, f)))
+      .child(div().flex_1().relative().min_h(0).font_family(settings().font_family ?? "JetBrains Mono").text_size(SIZE)
+        .child(body).child(this.overview(t, doc, plan, count).absolute().top(0).right(0)))
       .when(scrollSplit, (e) => e.child(h_flex().id("gd-split-x").w_full().h(12).flex_none()
         .overflow_x_scrollbar().mode("always").track_scroll(this.splitScroll)
         .child(div().w(0).flex_none()).child(div().w(room + textWidth - codeRoom).h(1).flex_none())));
@@ -1348,7 +1548,7 @@ export default class GitDiff extends View {
     this.filePicked(cx);
     this.arrived(cx);
     const t = theme();
-    return v_flex().id("git-diff").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(12.5)
+    const root = v_flex().id("git-diff").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(12.5)
       .track_focus(this.handle)
       .on_size_change((size, cx) => { this.size = size; cx.notify(); })
       // The mouse's side buttons: back to the file before, forward to the next one.
@@ -1357,13 +1557,16 @@ export default class GitDiff extends View {
       .on_key_down((e, cx) => {
         const m = e.modifiers ?? {};
         if (m.control || m.alt || m.platform) return;
-        const name = { j: "next", down: "next", k: "prev", up: "prev", v: "viewed", s: "mode", w: "whole", o: "edit", f: "files", h: "history", b: "back" }[e.key];
+        const name = this.graphOpen
+          ? { j: "next", down: "next", k: "prev", up: "prev", f: "files", enter: "open", r: "refresh", g: "graph", escape: "back", b: "back" }[e.key]
+          : { j: "next", down: "next", k: "prev", up: "prev", v: "viewed", s: "mode", w: "whole", o: "edit", f: "files", h: "history", b: "back", g: "graph", f7: m.shift ? "prev-change" : "next-change" }[e.key];
         if (!name) return;
         this.command(name, cx);
         cx.stop_propagation();
         cx.notify();
-      })
-      .child(this.head(t))
+      });
+    if (this.graphOpen) return root.child(this.graph.render(t, this));
+    return root.child(this.head(t))
       .when(Boolean(this.reviewKey), (e) => e.child(this.reviewBar(t)))
       .child(h_flex().flex_1().min_h(0).items_stretch()
         .when(this.listShown(), (e) => e.child(this.hist ? this.timeline(t) : this.list(t)))

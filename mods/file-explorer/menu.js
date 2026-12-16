@@ -24,6 +24,7 @@ const ICON = {
   file: `mods/${MOD}/file-plus.svg`, folder: "mods/workspace-chrome/folder-plus.svg",
   rename: "mods/workspace-chrome/square-pen.svg", duplicate: "mods/workspace-chrome/layers.svg", reveal: "mods/workspace-chrome/folder.svg",
   find: "mods/workspace-chrome/search.svg", history: "mods/workspace-chrome/clock.svg", add: "mods/workspace-chrome/files.svg", diff: "mods/workspace-chrome/git-compare.svg",
+  graph: "mods/workspace-chrome/git-branch.svg",
 };
 
 // Rows: { label, icon, act(cx), rule? (a line above) } and { section, rule? } (a heading, not a choice).
@@ -115,6 +116,11 @@ function rows(m, apps, diffInstalled, localCopy) {
     }
   }
   const project = m.project ? opening({ path: m.project, dir: true }) : [];
+  const checkout = m.diff?.root ?? m.history?.root ?? m.repo;
+  if (checkout && m.tab && diffInstalled) out.push({
+    label: "Git Graph", icon: "graph", rule: true,
+    act: () => ops.openPane(DIFF, m.tab, { root: checkout, on: m.on ?? null, source: { kind: "graph" } }),
+  });
   if (project.length) out.push({ section: `Project · ${ops.base(m.project)}`, rule: Boolean(m.path) }, ...project);
   // Nothing clicked (the header, the room under the list): the folder shown takes what is new,
   // and the paste. Its path can be copied; a relative one would be empty.
@@ -138,7 +144,7 @@ export default class Menu {
     this.handle = cx.focus_handle();
     this.handle.focus();
     const menu = props()?.menu;
-    if (menu?.tab && (menu.diff || menu.history)) cx.spawn(async (cx) => {
+    if (menu?.tab && (menu.diff || menu.history || menu.repo)) cx.spawn(async (cx) => {
       this.diffInstalled = await readTextFile(`${appHome()}/mods/${DIFF}/mod.json`).then(text => text != null, () => false);
       this.at = 0;
       cx.notify();

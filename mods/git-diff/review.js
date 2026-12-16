@@ -7,7 +7,14 @@ export const oid = (s) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(s || "");
 // comes again. A comparison of two commits is named by both: by the newer one alone it would
 // share the marks of that commit against its parent. A file's history is named by the file,
 // whichever of its commits is shown.
-export const sourceKey = (s) => (s.kind === "work" ? "work" : s.kind === "compare" ? `${s.from}..${s.to}` : s.kind === "history" ? `history:${s.path}` : s.sha);
+export function sourceKey(s) {
+  if (s.kind === "work") return "work";
+  if (s.kind === "history") return `history:${s.path}`;
+  if (s.kind === "compare") return `${s.from}..${s.to}`;
+  // A merge can be inspected against any parent in the graph.
+  if (s.kind === "commit" && s.parent) return `${s.parent}^${s.sha}`;
+  return s.sha;
+}
 // The two revisions a commit, a stash or a comparison is read between: [older, newer]. The
 // older one is null for a first commit. Each is a full commit ID and nothing else: a request
 // comes from shared state, and what it names is an argument of git, where `--output=…` in the

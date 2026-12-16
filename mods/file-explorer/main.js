@@ -274,6 +274,16 @@ export default class Files extends View {
   init(_props, cx) {
     // Opened by itself as a popup or a dialog: the menu, the name prompt, the delete question.
     const p = props();
+    if (p?.gitTools) {
+      this.tools = true;
+      if (!checking()) cx.spawn(async cx => {
+        for (;;) {
+          const command = await nextCommand();
+          if (command === "git-graph" || command === "git-diff") this.gitView(command === "git-graph" ? "graph" : "work", cx);
+        }
+      });
+      return;
+    }
     const Other = p?.menu ? Menu : p?.naming ? Naming : p?.confirm ? Confirm : null;
     if (Other) {
       this.other = new Other();
@@ -1116,7 +1126,36 @@ export default class Files extends View {
     if (!d.moving && Math.hypot(e.position.x - d.x, e.position.y - d.y) > DRAG_FROM) { d.moving = true; cx.notify(); }
   }
 
+  // The same footer stays available under the native Changes panel, Files,
+  // and Search. Resolve the checkout at click time, including worktrees.
+  gitView(kind, cx) {
+    const { cwd, on } = location(), tab = focused()?.tab;
+    if (!tab || !cwd) return;
+    cx.spawn(async () => {
+      const root = await gitRoot(cwd, on);
+      if (focused()?.tab !== tab) return;
+      if (!root) return notify({ title: "Git", body: "Open a folder in a Git repository first." });
+      ops.openPane("git-diff", tab, { root, on, source: { kind } });
+    });
+  }
+
+  gitTools(t) {
+    const { cwd } = location(), active = focused(), all = panes();
+    const branch = all.find(p => p.pane === active?.pane)?.branch
+      ?? all.find(p => p.tab === active?.tab && p.cwd === cwd)?.branch;
+    const action = (kind, label, icon) => h_flex().id("loopy-git-" + kind).items_center().flex_none().h(25).gap(5).px(7)
+      .rounded(5).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
+      .on_click((_e, cx) => this.gitView(kind, cx))
+      .child(svg(`mods/workspace-chrome/${icon}.svg`).size(14)).child(label);
+    return h_flex().size_full().items_center().px(8).gap(3).border_t(1).border_color(t.border)
+      .text_size(12).text_color(t.muted)
+      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(branch || cwd?.split(/[\\/]/).pop() || "Git"))
+      .child(action("work", "Open Diff", "git-compare"))
+      .child(action("graph", "Git Graph", "git-branch"));
+  }
+
   render(cx) {
+    if (this.tools) return this.gitTools(theme());
     if (this.other) return this.other.render(cx);
     if (key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);
