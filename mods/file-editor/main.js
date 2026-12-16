@@ -21,8 +21,8 @@
 //   file-editor.shown  { [tab]: { path, on } }  no entry: the tab's editor shows no file
 //
 // Only whole files are edited: one cut short for its size is shown read-only. A file on another
-// machine is saved through a shell script there (remote.js). Nothing is saved until asked
-// (`save`), and a save is refused when the file changed since it was read: the editor then asks.
+// machine is saved through a shell script there (remote.js). A pause in typing saves the file.
+// The save command writes immediately. Both check for changes on disk before writing.
 // What is open, and every unsaved text, is kept in this copy's localStorage as it is typed, so
 // closing the pane, a reload of the mod or a restart loses nothing.
 //
@@ -75,6 +75,7 @@ const MOST = 400000;
 const LOOK_EVERY = 5000, LOOK_TICK = 1000;
 // How long after the last key the unsaved text is put in localStorage.
 const STASH_AFTER = 800;
+const AUTO_SAVE_AFTER = 1000;
 // How long after a key the marks of what changed are worked out again, and the least time
 // between two looks at what the last commit has.
 const MARK_AFTER = 200, HEAD_EVERY = 2000;
@@ -231,12 +232,17 @@ export default class FileEditor extends View {
     }
   }
 
-  // The pane is going (or the app): what was typed is kept for the next time.
+  // Keep drafts first in case the host quits before the last writes finish.
   async close() {
     if (this.menu) return;
+    this.closed = true;
     this.store();
     if (this.tab) this.say(null);
-    await Promise.all(this.docs.map(d => this.clearMarkdown(d)));
+    const writes = [];
+    for (const d of this.docs) {
+      if (d.autosave) writes.push(this.flush(d));
+    }
+    await Promise.all([...writes, ...this.docs.map(d => this.clearMarkdown(d))]);
     await Promise.all(this.docs.map(d => previews.discard(d.media?.dir)));
   }
 
@@ -441,12 +447,13 @@ export default class FileEditor extends View {
         d.readonly = long ? "Read-only: the file is too large to edit here"
           : d.on && text?.includes("\ufffd") ? "Read-only: the file is not plain UTF-8 text" : null;
         const shown = draft ?? (long ? text.slice(0, MOST) + "\n… (cut short)" : text);
-        d.base = draft !== null ? o.base ?? null : text;
+        // A final save may have completed after the recovery snapshot was taken.
+        d.base = draft !== null && draft !== text ? o.base ?? null : text;
         d.text = d.prev = shown;
         if (!long || draft !== null) this.textStats(d, draft ?? text);
         d.dirty = draft !== null && draft !== d.base;
         // The file moved on while the unsaved text waited.
-        if (draft !== null && text !== d.base) { if (text === null) { d.base = null; d.notice = "gone"; } else { d.notice = "changed"; d.disk = text; } }
+        if (draft !== null && (text === null || text !== d.base)) { if (text === null) { d.base = null; d.notice = "gone"; } else { d.notice = "changed"; d.disk = text; } }
         const t = theme(), ext = d.name.includes(".") ? d.name.split(".").pop().toLowerCase() : "txt";
         const indent = indentOf(d);
         d.state = EditorState.new({
@@ -490,7 +497,8 @@ export default class FileEditor extends View {
     if (text === d.text) return;
     d.prev = d.text;
     d.text = text;
-    const dirty = !d.readonly && text !== d.base;
+    // Even undoing to the old base needs a write if a newer version is on its way to disk.
+    const dirty = !d.readonly && (d.saving || text !== d.base);
     if (dirty) d.temporary = false;
     const searching = d.side.find.open && this.shown(d);
     if (searching) this.search(false, d.side);
@@ -506,7 +514,10 @@ export default class FileEditor extends View {
         cx.notify();
       });
     }
-    if (!d.readonly) this.stash(cx);
+    if (!d.readonly) {
+      this.stash(cx);
+      this.scheduleSave(d, cx);
+    }
     this.remark(d, cx);
   }
 
@@ -538,18 +549,22 @@ export default class FileEditor extends View {
     const page = d.markdown && this.pageBeside(d);
     if ((d.preview && this.shown(d)) || (page && this.shown(page))) this.refreshPreview(d, cx);
     if (!d.state || d.looking || d.saving || d.csvEdit || d.notice === "changed") return;
-    const path = d.path;
+    const { path, base } = d;
     d.looking = true;
     cx.spawn(async cx => {
       try {
         const text = await readTextFile(path, { on: d.on });
-        if (!this.docs.includes(d) || d.path !== path || d.saving || d.csvEdit) return;
+        if (!this.docs.includes(d) || d.path !== path || d.saving || d.base !== base || d.csvEdit) return;
         if (text === null) {
-          if (d.base !== null && !d.readonly) { d.base = null; d.dirty = true; d.temporary = false; d.notice = "gone"; this.store(); cx.notify(); }
+          if (d.base !== null && !d.readonly) {
+            this.cancelSave(d);
+            d.base = null; d.dirty = true; d.temporary = false; d.notice = "gone";
+            this.store(); cx.notify();
+          }
           return;
         }
         if (text === d.base || text.includes("\0") || text.length > MOST) return;
-        if (d.dirty && d.text !== text) { d.notice = "changed"; d.disk = text; }
+        if (d.dirty && d.text !== text) { this.cancelSave(d); d.notice = "changed"; d.disk = text; }
         else {
           this.take(d, text, cx);
           // The place just asked for is another one in the new text.
@@ -791,6 +806,7 @@ export default class FileEditor extends View {
 
   // The file's text, as it is on disk, becomes the editor's.
   take(d, text, cx) {
+    this.cancelSave(d);
     const sel = d.state.selected_range();
     d.base = d.text = d.prev = text;
     this.textStats(d);
@@ -916,31 +932,74 @@ export default class FileEditor extends View {
     this.travel(d, [at(line + AROUND), at(line - AROUND), sel], cx);
   }
 
-  save(d, cx) {
-    this.finishCsv(d, cx);
-    if (!d?.state || d.readonly || d.saving || !d.dirty) return;
-    const text = d.state.value();
-    d.saving = true;
-    cx.spawn(async cx => {
-      try {
-        if (d.on) await remote.write(d.path, d.on, text, d.base); else await writeTextFile(d.path, text, d.base);
-        d.base = text;
-        d.dirty = d.state.value() !== text;
-        d.notice = null; d.disk = null;
-        this.measure(d, cx);
-        this.store();
-      } catch (e) {
-        // Refused: the file is not what was read. See what it is now, and ask.
-        const disk = await readTextFile(d.path, { on: d.on }).catch(() => undefined);
-        if (disk === null) { d.base = null; d.notice = "gone"; }
-        else if (typeof disk === "string" && disk !== d.base) { d.notice = "changed"; d.disk = disk; }
-        else notify({ title: `Couldn't save “${d.name}”`, body: String(e?.message ?? e), level: "error" });
-      } finally {
-        d.saving = false;
-        if (!d.dirty && this.closing?.files.includes(d)) this.advanceClose();
-        cx.notify();
-      }
+  cancelSave(d) {
+    d.autosave?.cancel();
+    d.autosave = null;
+    d.saveAgain = false;
+  }
+
+  scheduleSave(d, cx) {
+    this.cancelSave(d);
+    if (!d.dirty || d.notice || d.base === null || this.closed || checking()) return;
+    d.autosave = cx.timer.after(AUTO_SAVE_AFTER, cx => {
+      d.autosave = null;
+      this.flush(d, cx);
     });
+  }
+
+  // Only the explicit command accepts a CSV cell still being edited.
+  save(d, cx) {
+    if (!d?.state || d.readonly) return;
+    this.finishCsv(d, cx);
+    this.changed(d, cx);
+    this.flush(d, cx, true);
+  }
+
+  // Keep one writer per document. A second save waits for the new disk snapshot.
+  flush(d, cx, explicit = false) {
+    this.cancelSave(d);
+    if (!this.docs.includes(d) || !d.dirty || d.readonly || checking() || d.notice === "changed") return;
+    if (!explicit && (d.notice || d.base === null)) return;
+    if (d.saving) { d.saveAgain = true; return; }
+    d.saving = true;
+    if (!cx) return this.writeDoc(d);
+    cx.notify();
+    cx.spawn(async cx => {
+      await this.writeDoc(d);
+      if (this.closed || !this.docs.includes(d)) return;
+      this.store();
+      if (!d.dirty && this.closing?.files.includes(d)) this.advanceClose();
+      else this.measure(d, cx);
+      cx.notify();
+    });
+  }
+
+  async writeDoc(d) {
+    try {
+      do {
+        d.saveAgain = false;
+        const { path, on, text, base } = d;
+        try {
+          if (on) await remote.write(path, on, text, base);
+          else await writeTextFile(path, text, base);
+        } catch (e) {
+          const disk = await readTextFile(path, { on }).catch(() => undefined);
+          if (path !== d.path) { d.saveAgain = true; continue; }
+          this.cancelSave(d);
+          if (disk === null) { d.base = null; d.notice = "gone"; }
+          else if (typeof disk === "string" && disk !== base) { d.notice = "changed"; d.disk = disk; }
+          else notify({ title: `Couldn't save “${d.name}”`, body: String(e?.message ?? e), level: "error" });
+          return;
+        }
+        if (path !== d.path) { d.saveAgain = true; continue; }
+        d.base = text;
+        d.dirty = d.text !== text;
+        d.notice = null; d.disk = null;
+        if (!d.dirty) this.cancelSave(d);
+      } while (d.dirty && d.saveAgain);
+    } finally {
+      d.saving = false;
+    }
   }
 
   // Clean tabs close together. Ask about each remaining file before closing it. The files
@@ -1128,6 +1187,7 @@ export default class FileEditor extends View {
   }
 
   releaseDoc(d) {
+    this.cancelSave(d);
     if (this.mediaDrag?.doc === d) this.mediaDrag = null;
     const source = d.of ?? d;
     if (!d.of || !source.preview) this.clearMarkdown(source);
@@ -1178,6 +1238,10 @@ export default class FileEditor extends View {
       return;
     }
     this.finishCsv(this.doc(d.side), cx);
+    for (const file of files) {
+      if (file.state && !file.readonly) this.changed(file, cx);
+      if (file.autosave) this.flush(file, cx);
+    }
     this.closeFiles(files, action === "close-others" || action === "close-right" ? d : null);
   }
 
@@ -1676,10 +1740,6 @@ export default class FileEditor extends View {
       if (d.diff.marks.length > 0 && !d.preview) out.push(this.button(t, `fe-changes-${k}`, `±${d.diff.marks.length}`,
         hint(`${d.diff.marks.length === 1 ? "1 change" : `${d.diff.marks.length} changes`} since the last commit: go to the next`, "next-change"), does("next-change")));
       out.push(this.button(t, `fe-find-${k}`, "Find", hint("Find in this file", "find"), does("find"), { on: side.find.open }));
-      if (!d.readonly) {
-        const dirty = d.dirty || d.csvEdit?.changed;
-        out.push(this.button(t, `fe-save-${k}`, d.saving ? "Saving…" : "Save", hint(dirty ? "Save" : "Nothing to save", "save"), does("save"), { off: !dirty }));
-      }
     }
     if (["document", "sheet", "pdf"].includes(d?.kind)) {
       out.push(this.button(t, `fe-external-${k}`, d.on ? "Open local copy" : "Open externally",
@@ -1954,7 +2014,7 @@ export default class FileEditor extends View {
         .child(div().flex_1().min_w(0).truncate().child(sheet ? "Read-only · drag a column edge to resize" : editing ? "Editing cell · changes are saved with the file" : "Double-click a cell to edit · drag a column edge to resize"))
         .when(Boolean(editing), el => el
           .child(this.button(t, `fe-csv-cancel-${d.n}`, "Cancel", "Discard typing in this cell", cx => this.finishCsv(d, cx, true)))
-          .child(this.button(t, `fe-csv-apply-${d.n}`, "Apply cell", "Apply to the unsaved CSV draft", cx => this.finishCsv(d, cx), { on: true }))));
+          .child(this.button(t, `fe-csv-apply-${d.n}`, "Apply cell", "Apply this cell and save automatically", cx => this.finishCsv(d, cx), { on: true }))));
   }
 
   zoomCommand(d, name) {
@@ -2250,7 +2310,8 @@ export default class FileEditor extends View {
     if (media?.pages && media.width && media.height)
       items.push([`Preview ${media.width} × ${media.height} px`, "Rendered PDF page (1800 px on its long edge)"]);
     if ((d.kind === "csv" || d.kind === "sheet") && d.csv) items.push([`${d.csv.rowCount.toLocaleString()} rows × ${d.csv.columns.toLocaleString()} cols`]);
-    if (d.dirty || d.csvEdit?.changed) items.push(["Unsaved"]);
+    if (d.saving) items.push(["Saving…"]);
+    else if (d.dirty || d.csvEdit?.changed) items.push(["Unsaved"]);
     else if (d.readonly || ["pdf", "document", "sheet"].includes(d.kind)) items.push(["Read-only"]);
     if (media?.clipped) items.push(["Partial preview", "Some content exceeded the preview limits"]);
     if (d.on) items.push(["SSH", "Remote file"]);
@@ -2273,7 +2334,7 @@ export default class FileEditor extends View {
       if (!d.dirty) return row(`Close “${d.name}”?`, cancel, act(`fe-n-close-${d.n}`, "Close", () => this.advanceClose(), true));
       const discard = act(`fe-n-discard-${d.n}`, "Discard", () => this.advanceClose(d));
       if (!d.state || d.readonly || d.notice === "changed") return row(`“${d.name}” has unsaved changes.`, cancel, discard);
-      return row(`“${d.name}” has unsaved changes.`, cancel, discard, act(`fe-n-save-${d.n}`, "Save", cx => this.save(d, cx), true));
+      return row(`“${d.name}” has unsaved changes.`, cancel, discard, act(`fe-n-write-${d.n}`, d.base === null ? "Recreate file" : "Save changes", cx => this.save(d, cx), true));
     }
     if (d.notice === "changed") return row("This file changed on disk while it was being edited here.",
       act(`fe-n-theirs-${d.n}`, "Load the file", cx => {
@@ -2281,7 +2342,10 @@ export default class FileEditor extends View {
         if (!d.dirty && this.closing?.files.includes(d)) this.advanceClose();
       }),
       // What is on disk now is what a save may replace.
-      act(`fe-n-mine-${d.n}`, "Keep my text", () => { d.base = d.disk; d.disk = null; d.notice = null; d.dirty = d.text !== d.base; this.store(); this.focus(); }, true));
+      act(`fe-n-mine-${d.n}`, "Overwrite file", cx => {
+        d.base = d.disk; d.disk = null; d.notice = null; d.dirty = d.text !== d.base;
+        this.save(d, cx); this.focus();
+      }, true));
     if (d.notice === "gone") return row("This file is no longer on disk: it was moved or deleted. Saving writes it again.",
       act(`fe-n-ok-${d.n}`, "OK", () => { d.notice = null; this.focus(); }));
     return null;
