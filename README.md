@@ -1,6 +1,6 @@
 # Loopy · Herdr 文件浏览器
 
-为 Windows 版 Herdr Desktop 添加彩色文件树、预览与编辑、项目搜索和独立的 [Git 源代码管理](docs/git.md) 插件。**原生 Windows 和 WSL 模式共用一套配置，只需安装一次。**
+为 Windows 版 Herdr Desktop 添加彩色文件树、预览与编辑、项目搜索、[Git 源代码管理](docs/git.md) 和 AI 额度栏。**原生 Windows 和 WSL 模式共用一套配置，只需安装一次。**
 
 ![Loopy Monokai 下的代码编辑器和文件树](preview.png)
 
@@ -10,7 +10,7 @@
 2. 在仓库根目录运行 [安装脚本](install.py)。PowerShell 用 `py -3 install.py`，WSL 用 `python3 install.py`，任选一个。
 3. 重新打开 Herdr，在 PowerShell 运行 `herdr-app.exe do layout.switch --name loopy`，点击右上角 **Files** 或 **Git**。
 
-脚本把 5 个模块、布局和主题装入 `%USERPROFILE%\.config\herdr-app`，保留已有快捷键并备份到 `keys.json.bak-loopy`。遇到同名文件或模块会停止。
+脚本把 6 个模块、布局和主题装入 `%USERPROFILE%\.config\herdr-app`，保留已有快捷键并备份到 `keys.json.bak-loopy`。遇到同名文件或模块会停止。
 
 深色模式默认使用 [Loopy Monokai](themes/loopy-monokai.json)。在 **Settings → Look** 中可切换主题，或运行 `herdr-app.exe do app.theme --name loopy-monokai`。字体优先使用 Inconsolata。
 
@@ -28,4 +28,14 @@
 - 右上角 **Git** 或 `Ctrl + Shift + G` 打开[源代码管理](docs/source-control.png)。点 `+` 暂存，`−` 取消暂存，填好说明后按 `Ctrl + Enter` 提交。
 - 单击文件看[差异](docs/diff.png)，**Graph** 看[提交图](docs/git-workspace.png)，**Refs** 管理分支、标签和储藏。详见 [Git 使用说明](docs/git.md)。
 
-功能改编自 [Herdr Power Tools](https://github.com/stefanoginella/herdr-powertools/tree/4201bcab5af1dbbbf72fb979aa5b2feedab9f741)，图标来自 [Better Icons](https://github.com/munza/herdr-mods/tree/35425e69d48523e8d90cfb7611524b0af8827e24/better-icons)。详见 [NOTICE](NOTICE) 和 [LICENSE](LICENSE)。
+## AI 额度
+
+点击底栏的 Codex、Gemini（Antigravity `agy`）或 Claude Code，选择 **Check online → Check once** 查看剩余额度和重置时间。当前环境需要 Python 3.9+ 和对应 CLI。
+
+插件只在确认后检查所选客户端的登录状态，已登录才查一次额度。不会自动联网或读取会话记录。额度快照最多显示 1 小时。
+
+额度栏参考 [Over9k Usage](https://github.com/herunan/herdr-over9k/tree/main/over9k-usage) 和 [Usage Limits](https://github.com/VladTemp27/herdr-mods/tree/main/usage-limits)。
+
+---
+
+文件浏览功能改编自 [Herdr Power Tools](https://github.com/stefanoginella/herdr-powertools/tree/4201bcab5af1dbbbf72fb979aa5b2feedab9f741)，图标来自 [Better Icons](https://github.com/munza/herdr-mods/tree/35425e69d48523e8d90cfb7611524b0af8827e24/better-icons)。详见 [NOTICE](NOTICE) 和 [LICENSE](LICENSE)。

@@ -547,11 +547,13 @@
           "resizable": false
         },
         {
-          "id": "work-bottom",
-          "type": "row",
-          "children": [],
+          "id": "usage",
+          "type": "block",
+          "content": {
+            "mod": "loopy-usage"
+          },
           "size": {
-            "px": 8
+            "px": 30
           }
         },
         {

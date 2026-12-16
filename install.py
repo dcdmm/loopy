@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent
-MODS = ("better-icons", "file-editor", "project-search", "git-diff", "file-explorer")
+MODS = ("better-icons", "file-editor", "project-search", "git-diff", "file-explorer", "loopy-usage")
 
 
 def herdr_home():
@@ -67,7 +67,7 @@ def install(app):
             if not all((source / f).is_file() for f in ("mod.json", "main.js")):
                 raise SystemExit(f"模块 {name} 不完整，请下载完整仓库。")
             dest = stage / name
-            shutil.copytree(source, dest)
+            shutil.copytree(source, dest, ignore=shutil.ignore_patterns("__pycache__", "gpui-kit.d.ts", "jsconfig.json"))
             for notice in ("LICENSE", "NOTICE"):
                 shutil.copyfile(ROOT / notice, dest / notice)
 

@@ -22,6 +22,7 @@ test("Loopy replaces built-in Changes with Git, keeps Search connected and leave
   }
   walk(json("layouts/loopy.json"));
   assert.equal(byID.get("files").content.mod, "file-explorer");
+  assert.deepEqual([...byID.values()].filter(n => n.content?.mod === "loopy-usage").map(n => n.id), ["usage"]);
   assert.ok(!byID.has("changes") && !byID.has("git-tools"));
   assert.deepEqual(byID.get("git").content, { mod: "git-diff", props: { scm: true, bare: true } });
   assert.deepEqual(byID.get("tabs").content, { mod: "git-diff", props: { tabs: true } });

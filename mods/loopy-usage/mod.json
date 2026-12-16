@@ -1,0 +1,7 @@
+{
+  "place": "none",
+  "title": "Agent Quotas",
+  "palette": [
+    { "title": "Usage: Show Agent Quotas", "command": "loopy-usage.show", "words": "codex claude gemini agy limits quota" }
+  ]
+}
