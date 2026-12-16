@@ -20,7 +20,7 @@
 // Modified from Herdr's `files` mod (version 0.1.16, Apache-2.0): see NOTICE at the repository root.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, focused, exec, watchFolder, pickFiles, theme, settings, window, props, layout, openOverlay, notify, nextCommand, keys, checking, run, shared, setShared } from "herdr";
+import { spaces, panes, focused, exec, appHome, readTextFile, watchFolder, pickFiles, theme, settings, window, props, layout, openOverlay, notify, nextCommand, keys, checking, run, shared, setShared } from "herdr";
 import Menu, { any } from "./menu.js";
 import Naming from "./naming.js";
 import Confirm, { askToDelete } from "./confirm.js";
@@ -146,6 +146,37 @@ function location() {
 }
 const key = () => JSON.stringify(location());
 const PER_FOLDER = 500, TOTAL = 5000;
+
+// Each Windows → WSL process launch is expensive. Read the open tree and a
+// small look-ahead in one call. Keep the single-directory path for remote
+// machines, drag/drop conflict checks and machines without Python.
+let scanner, retryScannerAt = 0;
+async function scanTree(root, paths, on) {
+  if (on || window()?.platform !== "windows" || Date.now() < retryScannerAt) return null;
+  const wsl = settings()?.wsl;
+  try {
+    scanner ??= await readTextFile(appHome() + "/mods/" + MOD + "/scan.py");
+    if (!scanner) return null;
+    const args = ["-I", "-B", "-S", "-c", scanner, root, JSON.stringify(paths)];
+    const r = await exec(wsl ? "python3" : "py", wsl ? args : ["-3", ...args], { timeout: 10000 });
+    if (r.code === 127) retryScannerAt = Date.now() + 60000;
+    if (r.code !== 0) return null;
+    const { listing, ahead } = JSON.parse(r.stdout);
+    const decode = ([path, rows]) => [path, rows.map(([name, kind]) => ({ name, dir: kind !== "f", gitMarker: kind === "g" }))];
+    return { listing: listing.map(decode), ahead: ahead.map(decode) };
+  } catch {
+    retryScannerAt = Date.now() + 60000;
+    return null;
+  }
+}
+
+// Keep raw listings separate from the visible tree's 5,000 entry limit.
+function remember(context, path, entries) {
+  const cache = context.cache;
+  cache.delete(path);
+  cache.set(path, { entries, at: Date.now() });
+  while (cache.size > 48) cache.delete(cache.keys().next().value);
+}
 
 async function directory(path, on) {
   const windowsDirectory = async () => {
@@ -347,6 +378,7 @@ export default class Files extends View {
           const paths = await watch.pending;
           // A cancelled watch answers with nothing.
           if (paths.length && context.watch === watch && this.current(context)) {
+            context.cache.clear();
             context.dirtyAt = Date.now() + 1;
             this.refreshIfDue(cx);
           }
@@ -361,19 +393,63 @@ export default class Files extends View {
     return this.context === context && key() === context.key;
   }
 
-  async loadFolder(path, context) {
-    const { on, cwd: root } = context;
-    const cwd = path ? ops.under(root, path) : root;
-    const entries = await directory(cwd, on);
-    for (const entry of entries) {
-      if (!entry.gitMarker) continue;
-      if (!this.current(context) || (path && !this.folders.has(path))) return;
-      entry.repo = await gitRoot(ops.under(cwd, entry.name), on, true);
-    }
-    if (!this.current(context) || (path && !this.folders.has(path))) return;
+  publish(path, entries) {
     const used = [...this.entries.entries()].filter(([p]) => p !== path).reduce((n, [, e]) => n + e.length, 0);
-    this.entries.set(path, entries.slice(0, Math.max(0, Math.min(PER_FOLDER, TOTAL - used))).sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name)));
+    const rows = entries.slice(0, Math.max(0, Math.min(PER_FOLDER, TOTAL - used)));
+    // Keep existing repo badges while their markers are being checked again.
+    const previous = this.entries.get(path);
+    if (previous) {
+      const repos = new Map(previous.filter(e => e.repo).map(e => [e.name, e.repo]));
+      for (const row of rows) if (row.gitMarker && repos.has(row.name)) row.repo = repos.get(row.name);
+    }
+    this.entries.set(path, rows.sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name)));
     if (entries.length > PER_FOLDER || used + entries.length > TOTAL) this.limited = true;
+  }
+
+  async loadFolders(paths, context, cx) {
+    const { on, cwd: root, generation, dirtyAt } = context;
+    const current = () => context.generation === generation && this.current(context);
+    const batch = await scanTree(root, paths, on);
+    if (!current()) return;
+    const markers = [];
+    const show = (path, entries) => {
+      if (path && !this.folders.has(path)) return;
+      this.publish(path, entries);
+      const rows = this.entries.get(path);
+      // A batch can stop part way through a directory at the overall tree limit.
+      // Only reuse full listings or those with the 501st truncation marker.
+      if (path && context.dirtyAt === dirtyAt && (entries.length === rows.length || entries.length > PER_FOLDER)) {
+        remember(context, path, entries);
+      }
+      for (const entry of rows) {
+        if (entry.gitMarker) markers.push([path, entry]);
+      }
+    };
+    if (batch) {
+      for (const [path, entries] of batch.ahead) {
+        if (context.dirtyAt === dirtyAt && !this.folders.has(path)) remember(context, path, entries);
+      }
+      for (const [path, entries] of batch.listing) show(path, entries);
+      cx.notify();
+    } else {
+      for (const path of paths) {
+        if (path && !this.folders.has(path)) continue;
+        const entries = await this.listFolder(path ? ops.under(root, path) : root, on);
+        if (!current()) return;
+        show(path, entries);
+        cx.notify();
+      }
+    }
+    // Paint file names first. A slow nested checkout must not hold up its siblings.
+    const verify = async () => {
+      while (markers.length && current()) {
+        const [path, entry] = markers.pop();
+        if (path && !this.folders.has(path)) continue;
+        const folder = path ? ops.under(root, path) : root;
+        entry.repo = await gitRoot(ops.under(folder, entry.name), on, true);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, markers.length) }, verify));
   }
 
   // A folder's entries as they are on disk, uncut (drop()).
@@ -399,7 +475,8 @@ export default class Files extends View {
       }
       this.cursor = this.scrollTo = null;
       const saved = this.saved.get(next);
-      this.context = { key: next, cwd, on, dirtyAt: 0 }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
+      this.context = { key: next, cwd, on, dirtyAt: 0, cache: new Map(), generation: 0 };
+      this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
       this.pending = new Set(); this.git = EMPTY_GIT; this.nestedGit = new Map(); this.error = null; this.limited = false;
       this.inIgnored = false; this.top = null; this.drag = null; this.over = null;
       // What undo takes back, and what was selected, are of the folder that was shown.
@@ -409,6 +486,10 @@ export default class Files extends View {
     }
     const context = this.context;
     const now = Date.now();
+    if (force) {
+      context.cache.clear();
+      if (this.loading) context.generation++; // Discard any reads that predate a queued move or rename.
+    }
     if (!cwd) {
       context.catchUp = false;
       context.dirtyAt = 0;
@@ -430,19 +511,16 @@ export default class Files extends View {
     // The scan, the watch and the git calls run for real: not in a check.
     if (checking()) return;
     this.loading = true;
+    const generation = ++context.generation;
     this.limited = false;
     cx.spawn(async cx => {
       try {
         this.watchRoot(cwd, context, cx);
         const dirtyAtListing = context.dirtyAt;
-        for (const path of ["", ...this.folders]) {
-          if (!this.current(context)) return;
-          // Moved or put in the Trash since the load began: there is nothing to list.
-          if (path && !this.folders.has(path)) continue;
-          await this.loadFolder(path, context);
-        }
-        const root = await gitRoot(cwd, on);
-        if (!this.current(context)) return;
+        const top = gitRoot(cwd, on);
+        await this.loadFolders(["", ...this.folders], context, cx);
+        const root = await top;
+        if (generation !== context.generation || !this.current(context)) return;
         const repos = new Map();
         if (root) repos.set("", root);
         for (const path of this.folders) {
@@ -869,6 +947,7 @@ export default class Files extends View {
   }
 
   toggle(path, cx) {
+    const context = this.context;
     if (this.folders.has(path)) {
       for (const folder of [...this.folders]) if (folder === path || folder.startsWith(path + "/")) {
         this.folders.delete(folder);
@@ -876,12 +955,18 @@ export default class Files extends View {
       }
     } else {
       this.folders.add(path);
-      if (this.entry(path)?.repo) this.refresh(cx);
-      else if (!this.entries.has(path) && !this.pending.has(path)) {
-        const context = this.context;
+      const cached = context.cache.get(path);
+      if (cached) this.publish(path, cached.entries);
+      const needsRead = !cached || context.on || Date.now() - cached.at >= 10000 || cached.entries.some(e =>
+        (e.gitMarker && e.repo === undefined) || (e.dir && !context.cache.has(path + "/" + e.name)));
+      // A refresh already waiting on Git cannot list a newly opened checkout yet.
+      const checkout = this.entry(path)?.gitMarker;
+      const queued = this.loading;
+      if (checkout) this.refresh(cx);
+      if (needsRead && (!checkout || queued) && !this.pending.has(path)) {
         this.pending.add(path);
         cx.spawn(async cx => {
-          try { await this.loadFolder(path, context); }
+          try { await this.loadFolders([path], context, cx); }
           catch (e) { if (this.current(context)) this.error = String(e); }
           finally { if (this.context === context) this.pending.delete(path); cx.notify(); }
         });

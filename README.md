@@ -21,6 +21,8 @@
 - **原生 Windows** 安装 Git for Windows，再运行 `winget install BurntSushi.ripgrep.MSVC`。
 - **WSL Ubuntu** 运行 `sudo apt install git ripgrep`。**WSL 下删除文件无法撤销，不进 Windows 回收站。**
 
+当前环境有 Python 3 时，Files 会批量读取目录并预读部分子目录的文件名。没有 Python 也能使用。
+
 ## 使用
 
 - 单击预览，双击保留标签。停止输入 1 秒后自动保存，`Ctrl + S` 立即保存。`Alt + Shift + F` 切换项目搜索，`Ctrl + Shift + L` 切换布局。

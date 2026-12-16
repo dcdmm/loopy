@@ -1,0 +1,88 @@
+"""Exercise the same helper that Files sends to Python on Windows and in WSL."""
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "mods" / "file-explorer" / "scan.py"
+spec = importlib.util.spec_from_file_location("explorer_scan", SCRIPT)
+scan = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(scan)
+
+
+class DirectoryScan(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def test_open_folders_and_git_markers(self):
+        folder = self.root / "代码 and 'quotes'"
+        (folder / "worktree").mkdir(parents=True)
+        (folder / "worktree" / ".git").touch()
+        (folder / ".git").mkdir()
+        (folder / "a file.ts").touch()
+        paths = ["", folder.name, "removed"]
+        raw = subprocess.check_output([sys.executable, "-I", "-B", "-S", "-c", SCRIPT.read_text(encoding="utf8"),
+                                       str(self.root), json.dumps(paths)])
+        result = json.loads(raw)
+        listing = dict(result["listing"])
+        self.assertEqual(listing[""], [[folder.name, "g"]])
+        self.assertEqual(dict(listing[folder.name]), {"worktree": "g", "a file.ts": "f"})
+        self.assertEqual(listing["removed"], [])
+        self.assertNotIn(folder.name, dict(result["ahead"]))
+
+    def test_only_prefetch_nearby_project_folders(self):
+        (self.root / "src" / "lib" / "deep").mkdir(parents=True)
+        (self.root / ".private").mkdir()
+        large = self.root / "node_modules"
+        large.mkdir()
+        (large / "package.json").touch()
+        with patch.object(scan.time, "monotonic", return_value=0):
+            result = scan.scan(self.root, [""])
+            self.assertEqual(set(dict(result["ahead"])), {"src", "src/lib"})
+            explicit = scan.scan(self.root, ["", "node_modules"])
+            self.assertEqual(dict(explicit["listing"])["node_modules"], [("package.json", "f")])
+            with patch.object(scan.os.path, "expanduser", return_value=str(self.root)):
+                self.assertFalse(scan.scan(str(self.root) + os.sep, [""])["ahead"])
+
+    def test_no_prefetch_through_directory_links(self):
+        try:
+            (self.root / "loop").symlink_to(self.root, target_is_directory=True)
+        except OSError:
+            self.skipTest("symlinks are not available")
+        result = scan.scan(self.root, [""])
+        self.assertEqual(dict(result["listing"])[""], [("loop", "d")])
+        self.assertFalse(result["ahead"])
+
+    def test_a_slow_neighbor_never_produces_a_partial_cached_listing(self):
+        folder = self.root / "slow"
+        folder.mkdir()
+        (folder / "a").touch()
+        (folder / "b").touch()
+        with patch.object(scan.time, "monotonic", side_effect=[0, 0, 0.01, 0.05]):
+            result = scan.scan(self.root, [""])
+        self.assertEqual(dict(result["listing"])[""], [("slow", "d")])
+        self.assertFalse(result["ahead"])
+
+    def test_read_limits_keep_one_truncation_marker_per_directory(self):
+        for name in ("a", "b"):
+            (self.root / name).mkdir()
+            for i in range(5):
+                (self.root / name / str(i)).touch()
+        with patch.object(scan, "PER_FOLDER", 2), patch.object(scan, "TOTAL", 4):
+            listing = dict(scan.scan(self.root, ["a", "b"])["listing"])
+        self.assertEqual([len(rows) for rows in listing.values()], [3, 3])
+
+    def test_look_ahead_is_bounded(self):
+        for i in range(45):
+            (self.root / str(i)).mkdir()
+        with patch.object(scan.time, "monotonic", return_value=0):
+            self.assertEqual(len(scan.scan(self.root, [""])["ahead"]), 32)
