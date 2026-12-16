@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -86,3 +87,55 @@ class DirectoryScan(unittest.TestCase):
             (self.root / str(i)).mkdir()
         with patch.object(scan.time, "monotonic", return_value=0):
             self.assertEqual(len(scan.scan(self.root, [""])["ahead"]), 32)
+
+    def test_worker_reuses_one_process_for_independent_requests_and_stops(self):
+        channel = self.root / "scan-test"
+        channel.mkdir()
+        project = self.root / "demo project"
+        folder = project / "组件"
+        folder.mkdir(parents=True)
+        (folder / "old.txt").touch()
+
+        def receive(n):
+            reply = channel / f"{n}.json"
+            until = time.monotonic() + 4
+            while not reply.exists() and time.monotonic() < until:
+                self.assertIsNone(proc.poll())
+                time.sleep(0.01)
+            return json.loads(reply.read_bytes())
+
+        with subprocess.Popen([sys.executable, "-I", "-B", "-S", "-c", SCRIPT.read_text(encoding="utf8"),
+                               "--serve", str(project), str(channel)]) as proc:
+            try:
+                # A partial write must neither block later requests nor get a partial answer.
+                (channel / "1.req").write_bytes(b'[""]')
+                (channel / "2.req").write_bytes('["组件"]\n'.encode())
+                self.assertEqual(receive(2)["listing"], [["组件", [["old.txt", "f"]]]])
+                self.assertFalse((channel / "1.json").exists())
+                (folder / "old.txt").rename(folder / "new.txt")
+                with (channel / "1.req").open("ab") as part:
+                    part.write(b"\n")
+                self.assertEqual(receive(1)["listing"], [["", [["组件", "d"]]]])
+                (channel / "3.req").write_bytes('["组件"]\n'.encode())
+                self.assertEqual(receive(3)["listing"], [["组件", [["new.txt", "f"]]]])
+                (channel / "4.req").write_bytes(b'["../"]\n')
+                self.assertIsNone(receive(4))
+            finally:
+                if proc.poll() is None:
+                    (channel / "stop").touch()
+                self.assertEqual(proc.wait(timeout=4), 0)
+        self.assertFalse(channel.exists())
+
+    def test_worker_releases_the_channel_when_idle(self):
+        channel = self.root / "scan-idle"
+        channel.mkdir()
+        scan.serve(self.root, channel, idle=0.01)
+        self.assertFalse(channel.exists())
+
+    def test_worker_rejects_non_tree_paths(self):
+        for paths in [[], "src", [None], ["/etc"], [".."], ["a/../b"], ["./dir"], ["a\0b"]]:
+            self.assertFalse(scan.valid_request(paths))
+        self.assertTrue(scan.valid_request(["", "a b/中文", ".config"]))
+        if os.name == "nt":
+            self.assertFalse(scan.valid_request(["C:/other"]))
+            self.assertFalse(scan.valid_request([r"folder\..\other"]))

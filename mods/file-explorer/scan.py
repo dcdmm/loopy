@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import stat
 import sys
 import time
@@ -85,5 +86,72 @@ def scan(root, paths):
     return {"listing": listing, "ahead": ahead}
 
 
+def valid_request(paths):
+    # Only tree-relative names are accepted. The root comes from the launch
+    # arguments, never from a request. Backslash is a legal name on Linux.
+    if not isinstance(paths, list) or not 0 < len(paths) <= TOTAL + 1:
+        return False
+    for path in paths:
+        if not isinstance(path, str) or "\0" in path:
+            return False
+        if path and any(part in ("", ".", "..") for part in path.split("/")):
+            return False
+        if os.name == "nt" and (":" in path or "\\" in path):
+            return False
+    return True
+
+
+def answer(root, channel, name):
+    request = os.path.join(channel, name)
+    if os.path.islink(request):
+        return False
+    with open(request, "rb") as stream:
+        raw = stream.read(1024 * 1024 + 1)
+    if not raw.endswith(b"\n") and len(raw) <= 1024 * 1024:
+        return False  # The writer is still working.
+    result = None
+    try:
+        paths = json.loads(raw) if len(raw) <= 1024 * 1024 else None
+        if valid_request(paths):
+            result = scan(root, paths)
+    except (OSError, ValueError):
+        pass  # The caller can retry with the regular directory reader.
+    reply = request[:-4] + ".json"
+    with open(reply + ".tmp", "xb") as stream:
+        stream.write(json.dumps(result, separators=(",", ":")).encode("ascii"))
+    os.replace(reply + ".tmp", reply)
+    os.unlink(request)
+    return True
+
+
+def serve(root, channel, idle=45, lifetime=540):
+    # Herdr's exec has no streaming stdin and a ten-minute ceiling. Share a
+    # private directory with this view only. No network listener or daemon.
+    if not re.fullmatch(r"scan-[a-z0-9-]+", os.path.basename(channel)) or os.path.islink(channel):
+        return
+    start = last = time.monotonic()
+    try:
+        while time.monotonic() - start < lifetime and time.monotonic() - last < idle:
+            names = os.listdir(channel)
+            if "stop" in names:
+                break
+            for name in names:
+                if re.fullmatch(r"[0-9]+\.req", name) and answer(root, channel, name):
+                    last = time.monotonic()
+            # A short burst while navigating, then back off while idle.
+            time.sleep(0.004 if time.monotonic() - last < 1 else 0.03)
+    finally:
+        for name in os.listdir(channel):
+            if name == "stop" or re.fullmatch(r"[0-9]+\.(req|json(\.tmp)?)", name):
+                try:
+                    os.unlink(os.path.join(channel, name))
+                except OSError:
+                    pass
+        os.rmdir(channel)
+
+
 if __name__ == "__main__":
-    print(json.dumps(scan(sys.argv[1], json.loads(sys.argv[2])), separators=(",", ":")))
+    if sys.argv[1] == "--serve":
+        serve(sys.argv[2], sys.argv[3])
+    else:
+        print(json.dumps(scan(sys.argv[1], json.loads(sys.argv[2])), separators=(",", ":")))

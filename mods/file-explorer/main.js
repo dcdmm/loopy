@@ -29,6 +29,7 @@ import { fileIcon, followFileIcons, isLight } from "./file-icons.js";
 import * as ops from "./ops.js";
 import { formatShortcut } from "./shortcut.js";
 import { sh } from "./sh.js";
+import { FolderWorker } from "./worker.js";
 
 const MOD = "file-explorer";
 // The mod that shows a file, one pane a tab, and what it reads in shared state (its header).
@@ -146,22 +147,45 @@ function location() {
 }
 const key = () => JSON.stringify(location());
 const PER_FOLDER = 500, TOTAL = 5000;
+const ROW = 28, BUFFER = 8, TREE_PAD = 5;
+
+// Virtualize the ordinary scroll area. A native virtual list forbids handlers
+// on its rows, including the folder-specific external drop targets we need.
+function rowWindow(count, scroll, reveal = -1) {
+  const height = scroll?.viewport_size()?.height || 36 * ROW;
+  const visible = Math.ceil(height / ROW) + 1;
+  const top = Math.floor(((scroll?.offset()?.y || 0) - TREE_PAD) / ROW);
+  let first = Math.max(0, Math.min(count - visible, top));
+  // A reveal can jump to a row that is currently represented by a spacer.
+  if (reveal >= 0) first = Math.max(reveal - visible + 1, Math.min(reveal, first));
+  const start = Math.max(0, Math.floor(first / BUFFER) * BUFFER - BUFFER);
+  const end = Math.min(count, Math.ceil((first + visible) / BUFFER) * BUFFER + BUFFER);
+  return { start, end };
+}
 
 // Each Windows → WSL process launch is expensive. Read the open tree and a
 // small look-ahead in one call. Keep the single-directory path for remote
 // machines, drag/drop conflict checks and machines without Python.
 let scanner, retryScannerAt = 0;
-async function scanTree(root, paths, on) {
+async function scanTree(context, paths, worker, cx, current) {
+  const { cwd: root, on } = context;
   if (on || window()?.platform !== "windows" || Date.now() < retryScannerAt) return null;
   const wsl = settings()?.wsl;
   try {
     scanner ??= await readTextFile(appHome() + "/mods/" + MOD + "/scan.py");
-    if (!scanner) return null;
-    const args = ["-I", "-B", "-S", "-c", scanner, root, JSON.stringify(paths)];
-    const r = await exec(wsl ? "python3" : "py", wsl ? args : ["-3", ...args], { timeout: 10000 });
-    if (r.code === 127) retryScannerAt = Date.now() + 60000;
-    if (r.code !== 0) return null;
-    const { listing, ahead } = JSON.parse(r.stdout);
+    if (!scanner || !current()) return null;
+    const command = wsl ? "python3" : "py";
+    const args = ["-I", "-B", "-S", "-c", scanner];
+    if (!wsl) args.unshift("-3");
+    let batch = await worker?.read(command, args, root, paths, cx);
+    if (!batch) {
+      if (!current()) return null;
+      const r = await exec(command, [...args, root, JSON.stringify(paths)], { timeout: 10000 });
+      if (r.code === 127) retryScannerAt = Date.now() + 60000;
+      if (r.code !== 0) return null;
+      batch = JSON.parse(r.stdout);
+    }
+    const { listing, ahead } = batch;
     const decode = ([path, rows]) => [path, rows.map(([name, kind]) => ({ name, dir: kind !== "f", gitMarker: kind === "g" }))];
     return { listing: listing.map(decode), ahead: ahead.map(decode) };
   } catch {
@@ -313,6 +337,7 @@ export default class Files extends View {
       return;
     }
     this.handle = cx.focus_handle();
+    this.worker = new FolderWorker();
     this.scroll = ScrollHandle.new();
     this.tree = [];
     this.cursor = null;
@@ -338,6 +363,10 @@ export default class Files extends View {
     if (checking()) return;
     followFileIcons(this, cx);
     cx.timer.every(500, cx => this.refreshIfDue(cx));
+    // Native scrollbar jumps can bypass wheel and mouse events.
+    cx.timer.every(60, cx => {
+      if (this.virtual && window()?.visible !== false) this.syncWindow(cx);
+    });
     cx.spawn(async cx => {
       for (;;) {
         const command = await nextCommand();
@@ -394,6 +423,7 @@ export default class Files extends View {
   }
 
   publish(path, entries) {
+    this.rowIndex = null;
     const used = [...this.entries.entries()].filter(([p]) => p !== path).reduce((n, [, e]) => n + e.length, 0);
     const rows = entries.slice(0, Math.max(0, Math.min(PER_FOLDER, TOTAL - used)));
     // Keep existing repo badges while their markers are being checked again.
@@ -409,7 +439,7 @@ export default class Files extends View {
   async loadFolders(paths, context, cx) {
     const { on, cwd: root, generation, dirtyAt } = context;
     const current = () => context.generation === generation && this.current(context);
-    const batch = await scanTree(root, paths, on);
+    const batch = await scanTree(context, paths, this.worker, cx, current);
     if (!current()) return;
     const markers = [];
     const show = (path, entries) => {
@@ -447,6 +477,7 @@ export default class Files extends View {
         if (path && !this.folders.has(path)) continue;
         const folder = path ? ops.under(root, path) : root;
         entry.repo = await gitRoot(ops.under(folder, entry.name), on, true);
+        this.rowIndex = null;
       }
     };
     await Promise.all(Array.from({ length: Math.min(4, markers.length) }, verify));
@@ -467,9 +498,11 @@ export default class Files extends View {
   refresh(cx, force = false) {
     const { cwd, on } = location(), next = key();
     const visiting = next !== this.context?.key;
+    if (visiting || force) this.rowIndex = null;
     if (visiting) {
       if (this.context) {
         this.saved.set(this.context.key, { folders: this.folders });
+        this.worker?.stop();
         // At most 64 folders can have a watch waiting: the one no longer shown lets go.
         this.context.watch?.pending?.cancel();
       }
@@ -548,6 +581,7 @@ export default class Files extends View {
         context.pollAt = Number.isFinite(pollAt) ? pollAt : Date.now() + 10000;
         if (context.dirtyAt <= covered) context.dirtyAt = 0;
         this.git = git; this.nestedGit = nestedGit; this.top = root; this.error = null;
+        this.rowIndex = null;
         this.inIgnored = [...git.ignored].some(path => ops.within(cwd, path));
       } catch (e) { if (this.current(context)) this.error = String(e); }
       finally {
@@ -777,6 +811,7 @@ export default class Files extends View {
   // An entry has a new path: what was open in it stays open, and it shows in its new place
   // at once (the reload that follows only confirms it).
   moved(from, to) {
+    this.rowIndex = null;
     const swap = path => path === from ? to : path.startsWith(from + "/") ? to + path.slice(from.length) : path;
     if (this.cursor) this.cursor = swap(this.cursor);
     if (this.anchor) this.anchor = swap(this.anchor);
@@ -793,6 +828,7 @@ export default class Files extends View {
 
   // A new entry: the folder it is in opens, so it is seen, and it shows there at once.
   made(path, dir) {
+    this.rowIndex = null;
     const into = ops.parent(path), list = this.entries.get(into);
     if (into) this.folders.add(into);
     if (list && !list.some(e => e.name === ops.base(path))) {
@@ -802,6 +838,7 @@ export default class Files extends View {
   }
 
   gone(path) {
+    this.rowIndex = null;
     if (this.cursor && ops.within(this.cursor, path)) this.cursor = ops.parent(path);
     if (this.selection?.size) this.selection = new Set([...this.selection].filter(p => !ops.within(p, path)));
     this.take(path);
@@ -947,6 +984,7 @@ export default class Files extends View {
   }
 
   toggle(path, cx) {
+    this.rowIndex = null;
     const context = this.context;
     if (this.folders.has(path)) {
       for (const folder of [...this.folders]) if (folder === path || folder.startsWith(path + "/")) {
@@ -1045,7 +1083,7 @@ export default class Files extends View {
       this.anchor = from;
       this.selection = range(this.tree, from, next);
       this.cursor = next;
-      this.scroll.scroll_to_item(this.tree.indexOf(next));
+      this.showRow(next);
       cx.stop_propagation();
       cx.notify();
       return;
@@ -1072,39 +1110,85 @@ export default class Files extends View {
         else if (ops.parent(this.tree[at + 1] ?? "") === path) next = this.tree[at + 1];
       } else if (path && e.key === "enter") this.open(path);
     } else return;
-    if (next) { this.cursor = next; this.scroll.scroll_to_item(this.tree.indexOf(next)); }
+    if (next) { this.cursor = next; this.showRow(next); }
     // A plain arrow leaves the keyboard's row alone selected (none drawn as selected), as a click.
     if (e.key !== "enter" && e.key !== "escape") { this.selection = new Set(); this.anchor = this.cursor; }
     cx.stop_propagation();
     cx.notify();
   }
 
-  // Share the theme and Git state between rows. Use the absolute path even at the tree root
-  // so Better Icons can match .github/workflows when .github is the current directory.
-  rows(prefix, depth, out, t, s) {
+  showRow(path) {
+    // The next frame may have different spacers. Keep the path until its
+    // actual child index is known, even if the row happens to be drawn now.
+    if (this.virtual) this.scrollTo = path;
+    else this.scroll.scroll_to_item(this.tree.indexOf(path));
+  }
+
+  scrollToRow(index) {
+    const start = this.visibleRows.start;
+    this.scroll.scroll_to_item(index - start + Number(start > 0));
+  }
+
+  syncWindow(cx) {
+    if (!this.visibleRows) return;
+    const next = rowWindow(this.tree.length, this.scroll);
+    if (next.start !== this.visibleRows.start || next.end !== this.visibleRows.end) cx.notify();
+  }
+
+  scrolled(cx) {
+    if (!this.virtual || this.framePending) return;
+    // The scroll handle reports the previous layout during the wheel event.
+    this.framePending = true;
+    cx.timer.after(12, cx => { this.framePending = false; this.syncWindow(cx); });
+  }
+
+  // Keep all paths for arrow keys, selection ranges and reveal, but no UI
+  // elements or handlers for rows outside the viewport and its buffer.
+  indexRows(prefix, depth, out, git, ignored) {
     if (out.length >= TOTAL || depth > 40) return out;
-    const d = this.drag, aim = this.over?.dir ?? null, sel = this.selection ?? NONE;
-    // Faded while dragged: the entry pressed, or all those a drag of several takes.
-    const dragged = d?.moving && !d.out ? new Set((d.items ?? [d]).map(i => i.path)) : NONE;
     for (const entry of this.entries.get(prefix) ?? []) {
       if (out.length >= TOTAL) break;
       const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path);
+      out.push({ path, prefix, entry, depth, open, git, ignored });
+      if (entry.dir && open) {
+        const childGit = entry.repo ? this.nestedGit.get(path) ?? EMPTY_GIT : git;
+        const childIgnored = !entry.repo && (ignored || git.ignored.has(ops.under(this.root, path)));
+        this.indexRows(path, depth + 1, out, childGit, childIgnored);
+      }
+    }
+    return out;
+  }
+
+  rows(prefix, depth, out, t, s) {
+    // Scrolling and changing selection only rebuild the small visible slice.
+    if (!this.rowIndex) {
+      this.rowIndex = this.indexRows(prefix, depth, [], s.git, s.ignored);
+      this.tree = this.rowIndex.map(row => row.path);
+    }
+    const rows = this.rowIndex;
+    const target = this.scrollTo ? this.tree.indexOf(this.scrollTo) : -1;
+    const { start, end } = this.visibleRows = rowWindow(rows.length, this.scroll, target);
+    this.virtual = start > 0 || end < rows.length;
+    const d = this.drag, aim = this.over?.dir ?? null, sel = this.selection ?? NONE;
+    const dragged = d?.moving && !d.out ? new Set((d.items ?? [d]).map(i => i.path)) : NONE;
+    if (start) out.push(div().h(start * ROW).flex_none());
+    for (let i = start; i < end; i++) {
+      const { entry, path, open, depth, git } = rows[i];
       const absolute = ops.under(this.root, path);
-      const git = s.git, nested = entry.repo && open ? this.nestedGit.get(path) : null;
+      const nested = entry.repo && open ? this.nestedGit.get(path) : null;
       const change = git.marks[absolute];
       // A folder's own mark (a submodule) counts as a change inside it.
       let mark = (entry.dir ? git.changed[absolute] : null) ?? change?.mark;
       if (nested?.rootMark) mark = mix(mark, nested.rootMark);
-      const ignored = s.ignored || git.ignored.has(absolute);
+      const ignored = rows[i].ignored || git.ignored.has(absolute);
       const icon = fileIcon(this.fileIcons, absolute, { dir: entry.dir, open, light: s.light });
       const picture = icon ? image(icon) : svg(entry.dir ? "mods/files/folder.svg" : "mods/files/file.svg").text_color(t.muted);
       // A drop goes into the folder the pointer is on, or the one the file under it is in.
-      const into = entry.dir ? path : prefix;
+      const into = entry.dir ? path : rows[i].prefix;
       const target = aim !== null && aim !== "" && ops.within(path, aim);
       // Selected with Cmd, Ctrl or Shift: its own color, apart from the editor's file and the hover.
       const picked = sel.has(path);
-      this.tree.push(path);
-      out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * (s.indent ?? 18)).pr(8).gap(7).items_center().rounded(7).cursor_pointer()
+      out.push(h_flex().id(`file-${path}`).h(ROW).flex_none().pl(8 + depth * (s.indent ?? 18)).pr(8).gap(7).items_center().rounded(7).cursor_pointer()
         .when(target, el => el.bg(path === aim ? t.selected : t.hover))
         .when(!target && picked, el => el.bg(t.selection))
         .when(!target && !picked && path === s.highlight, el => el.bg(s.focused ? t.selected : t.list_selection ?? t.selected))
@@ -1147,8 +1231,8 @@ export default class Files extends View {
             : svg("mods/workspace-chrome/git-branch.svg").size(14).text_color(t.accent))))
         // A file says what happened to it; a folder only that something inside changed.
         .when(Boolean(mark), el => el.child(entry.dir ? div().size(7).mx(1).flex_none().rounded(4).bg(markColor(t, mark)) : div().text_size(11).text_color(markColor(t, mark)).child(mark))));
-      if (entry.dir && open) this.rows(path, depth + 1, out, t, { ...s, ignored: !entry.repo && ignored, git: entry.repo ? nested ?? EMPTY_GIT : git });
     }
+    if (end < rows.length) out.push(div().h((rows.length - end) * ROW).flex_none());
     return out;
   }
 
@@ -1223,7 +1307,6 @@ export default class Files extends View {
           shared("file-editor.shown")?.[reveal.tab]?.path === reveal.path &&
           (this.on ?? null) === reveal.on) this.reveal(cx);
     });
-    this.tree = [];
     const focusedTree = this.handle.is_focused();
     const highlight = focusedTree ? this.cursor ?? shown ?? this.entries.get("")?.[0]?.name : shown;
     // What a drag from a row of several selected hands a terminal: all of their paths.
@@ -1237,7 +1320,7 @@ export default class Files extends View {
     this.selection = prune(this.selection, this.tree);
     if (this.scrollTo) {
       const index = this.tree.indexOf(this.scrollTo);
-      if (index >= 0) { this.scroll.scroll_to_item(index); this.scrollTo = null; }
+      if (index >= 0) { this.scrollToRow(index); this.scrollTo = null; }
       else if (!this.loading) {
         this.scrollTo = null;
         cx.spawn(async cx => { await cx.sleep(0); notify({ title: "File is outside the visible tree", body: this.error || "The file is missing or the folder listing reached its limit." }); });
@@ -1275,7 +1358,10 @@ export default class Files extends View {
           .tooltip(keyOf(`${SEARCH}.open`) ? `Search in the project (${keyOf(`${SEARCH}.open`)})` : "Search in the project")
           .on_click(() => run(`${SEARCH}.open`))
           .child(svg("mods/workspace-chrome/search.svg").size(15).flex_none().text_color(t.muted))))
-      .child(v_flex().id("files-tree").track_scroll(this.scroll).flex_1().min_h(0).overflow_y_scrollbar().p(5).border_1().border_color(this.over?.dir === "" ? t.accent : CLEAR).rounded_b(10)
+      .child(v_flex().id("files-tree").track_scroll(this.scroll).flex_1().min_h(0).overflow_y_scrollbar().p(TREE_PAD).border_1().border_color(this.over?.dir === "" ? t.accent : CLEAR).rounded_b(10)
+        .on_size_change((_size, cx) => this.syncWindow(cx))
+        .on_scroll_wheel((_e, cx) => this.scrolled(cx))
+        .on_mouse_move((e, cx) => { if (e.pressed_button === "left") this.scrolled(cx); })
         // A release here that no row took (the padding) ends the drag at once; ended() would a
         // step later, once it watches the window (the draw after the press).
         .on_mouse_up("left", (_e, cx) => this.still(cx))
