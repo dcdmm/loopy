@@ -569,19 +569,12 @@ function hoverFixture(extra = {}) {
     queue.add(entry);
     return { cancel() { queue.delete(entry); } };
   };
-  function fire() {
-    assert.equal(queue.size, 1);
-    const [entry] = queue;
-    queue.delete(entry);
-    entry.fn(cx);
-    return entry.ms;
-  }
   function element() {
     const handlers = {};
     const el = new Proxy({}, { get: (_, k) => (a, b) => {
       if (k === "id") ids.set(a, handlers);
       if (k === "when" && a) b(el);
-      if (k.startsWith("on_")) handlers[k] = a;
+      if (k.startsWith("on_")) handlers[k] = k === "on_mouse_down" ? b : a;
       return el;
     } });
     return el;
@@ -610,73 +603,65 @@ function hoverFixture(extra = {}) {
   timeline.items = items;
   timeline.cache = { total: 200, items };
   timeline.render();
-  const move = (id, y, pressed_button) => ids.get(id).on_mouse_move({
-    pressed_button, local_position: { x: 5, y }, bounds: { height: 112, width: 560 },
-  }, cx);
-  const rail = (index, pressed) => move("timeline-rail", 56 + (index - 2) * 16, pressed);
-  const leave = id => ids.get(id).on_hover(false, cx);
-  return { timeline, fire, queue, actions, centers, move, rail, leave, settle, cx };
+  cx.stop_propagation = () => {};
+  const event = (index, pressed_button) => ({
+    pressed_button, local_position: { x: 5, y: 56 + (index - 2) * 16 }, bounds: { height: 112, width: 16 },
+  });
+  const move = (index, pressed) => ids.get("timeline-rail").on_mouse_move(event(index, pressed), cx);
+  const down = index => ids.get("timeline-rail").on_mouse_down(event(index, "left"), cx);
+  const click = (id = "timeline-rail") => ids.get(id).on_click({}, cx);
+  return { timeline, queue, actions, centers, move, down, click, ids, settle, cx };
 }
 
-test("hover navigates without clicks and ignores fast crossings, drags, idle motion and stale targets", () => {
-  const { timeline, fire, queue, actions, centers, move, rail, leave } = hoverFixture();
-  rail(1);
-  leave("timeline-rail");
-  rail(3, "left");
+test("hover previews the prompt list only, and a completed click navigates", () => {
+  const { timeline, queue, actions, centers, move, down, click, ids, cx } = hoverFixture();
+  move(1);
+  move(1);
+  move(4);
+  assert.deepEqual(centers, [1, 4]);
   assert.equal(queue.size, 0);
-  rail(1);
-  rail(2);
-  rail(2);
-  const first = fire();
-  rail(2);
-  assert.equal(queue.size, 0);
-  rail(4);
-  const next = fire();
-  assert.ok(next < first);
-  assert.deepEqual(centers, [2, 4]);
-  assert.equal(timeline.dismissed, false);
-  leave("timeline-rail");
-  move("timeline-choices", 65);
-  fire();
-  assert.deepEqual(centers, [2, 4]); // list stays under the pointer
-  move("timeline-latest", 10);
-  leave("timeline-latest");
-  assert.equal(queue.size, 0);
-  move("timeline-latest", 10);
-  assert.ok(fire() > first);
-  rail(1);
-  timeline.reset("other");
-  assert.equal(queue.size, 0);
-  assert.deepEqual(actions, [
-    ["terminal.scroll", -31], ["terminal.scroll", 61], ["terminal.scroll", 24], ["terminal.scroll", "bottom"],
-  ]);
+  assert.equal(ids.get("timeline-choices").on_mouse_move, undefined);
+  assert.equal(ids.get("timeline-latest").on_mouse_move, undefined);
+  down(4);
+  move(2, "left");
+  click();
+  down(3);
+  ids.get("timeline-rail").on_hover(false, cx);
+  click();
+  down(2);
+  assert.deepEqual(actions, []);
+  click();
+  assert.deepEqual(actions, [["terminal.scroll", -31]]);
+  assert.equal(timeline.dismissed, true);
+  click("timeline-latest");
+  assert.deepEqual(actions[1], ["terminal.scroll", "bottom"]);
 });
 
-test("scrubbing older prompts shares one lookup and an abandoned hover never opens history", async () => {
-  for (const leaveEarly of [true, false]) {
-    let resolve, reads = 0;
-    const { timeline, actions, fire, rail, leave, settle } = hoverFixture({
-      codexTranscript: () => { reads++; return new Promise(done => { resolve = done; }); },
-    });
-    const prompts = timeline.items.map(({ text }, ordinal) => ({ text, ordinal }));
-    timeline.items = turns.codexItems(prompts, []);
-    timeline.history = { thread, prompts };
-    timeline.render();
-    rail(0);
-    fire();
-    rail(3);
-    fire();
-    if (leaveEarly) leave("timeline-rail");
-    resolve(prompts);
-    await settle();
-    assert.equal(reads, 1);
-    assert.deepEqual(actions, leaveEarly ? [] : [["layout.select", "codex-transcript"]]);
-  }
+test("hovering over older prompts never loads replies or opens history before a click", async () => {
+  let reads = 0;
+  const { timeline, actions, move, down, click, settle, queue } = hoverFixture({
+    codexTranscript: async () => { reads++; return prompts; },
+  });
+  const prompts = timeline.items.map(({ text }, ordinal) => ({ text, ordinal }));
+  timeline.items = turns.codexItems(prompts, []);
+  timeline.history = { thread, prompts };
+  timeline.render();
+  move(0);
+  move(3);
+  await settle();
+  assert.equal(queue.size, 0);
+  assert.equal(reads, 0);
+  assert.deepEqual(actions, []);
+  down(3);
+  click();
+  await settle();
+  assert.equal(reads, 1);
+  assert.deepEqual(actions, [["layout.select", "codex-transcript"]]);
 });
 
-test("a stationary Pi hover follows the initial asynchronous scan without a second mouse event", async () => {
-  const tui = fullscreen(), requests = [];
-  const { timeline, fire, rail, settle, cx } = hoverFixture({
+test("a stationary Pi hover loads previews without changing its viewport", async () => {
+  const tui = fullscreen(), requests = [], before = tui.viewportTop;
+  const { timeline, move, settle, cx } = hoverFixture({
     panes: () => [piPane], appHome: () => "/app", readTextFile: async () => "client",
     async exec(_name, args) {
       const request = JSON.parse(args.at(-1));
@@ -684,14 +669,10 @@ test("a stationary Pi hover follows the initial asynchronous scan without a seco
       return { code: 0, stdout: JSON.stringify(piTimeline(tui, "A", request)) };
     },
   });
-  const p = turns.target(focus, [piPane], []);
-  rail(2);
-  fire();
-  assert.equal(requests.length, 0);
-  timeline.refresh(p, cx);
+  move(2);
+  timeline.refresh(turns.target(focus, [piPane], []), cx);
   await settle();
-  assert.equal(requests.length, 2);
-  assert.deepEqual(Object.keys(requests[1]).sort(), ["row", "version"]);
-  assert.equal(tui.viewportTop, 7);
+  assert.deepEqual(requests, [{}]);
+  assert.equal(tui.viewportTop, before);
   assert.equal(timeline.dismissed, false);
 });
