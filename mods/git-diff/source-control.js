@@ -1964,8 +1964,10 @@ export default class GitPanel {
     const enabled = canCommit || (sync && !this.busy);
     const action = sync ? to.track ? "Publish Branch" : "Sync Changes   ↓ " + st.behind + "   ↑ " + st.ahead
       : st.staged.length ? "Commit Staged (" + st.staged.length + ")" : total ? "Commit All…" : "Commit";
-    const bg = enabled ? t.accent : t.raised;
-    const ink = enabled ? t.accent_foreground : t.dim;
+    const isSync = sync && !to.track;
+    const bg = !enabled ? t.raised : isSync ? t.accent + "24" : t.accent;
+    const ink = !enabled ? t.dim : isSync ? t.muted : t.accent_foreground;
+    const hoverEnabled = s => isSync ? s.bg(t.accent + "38").text_color(t.foreground) : s.opacity(0.88);
     return v_flex().id("scm-composer").px(10).py(9).gap(7).flex_none().border_t(1).border_color(t.border)
       .child(h_flex().id("git-message").min_w(0).min_h(40).pl(9).pr(5).py(5).items_start().rounded(5).border_1()
         .bg(t.background).border_color(this.typing ? t.accent : t.border).cursor_text()
@@ -1984,13 +1986,14 @@ export default class GitPanel {
       .child(h_flex().h(28).items_stretch().gap(1)
         .child(h_flex().id("git-commit").flex_1().min_w(0).items_center().justify_center().gap(6).rounded_l(5)
           .bg(bg).text_color(ink).text_size(12.5).font_medium()
-          .when(Boolean(enabled), el => el.cursor_pointer().hover(s => s.opacity(0.88)))
+          .when(Boolean(enabled), el => el.cursor_pointer().hover(hoverEnabled))
           .tooltip(sync ? action : "Commit (Ctrl+Enter)")
           .on_click((_, cx) => { if (enabled) { if (sync) this.sync(cx); else this.commit(cx); cx.notify(); } })
           .child(svg(sync ? ICON("sync") : CHROME("check")).size(14))
           .child(div().truncate().child(this.busy === "commit" ? "Committing…" : action)))
         .child(h_flex().id("commit-choices").w(29).items_center().justify_center().rounded_r(5).cursor_pointer()
-          .bg(bg).text_color(enabled ? ink : t.muted).hover(s => enabled ? s.opacity(0.88) : s.bg(t.hover)).tooltip("More commit actions")
+          .bg(bg).text_color(enabled ? ink : t.muted)
+          .hover(enabled ? hoverEnabled : s => s.bg(t.hover)).tooltip("More commit actions")
           .on_click(() => this.menu({ kind: "commit-actions" })).child(svg(CHROME("chevron-down")).size(13))));
   }
 
