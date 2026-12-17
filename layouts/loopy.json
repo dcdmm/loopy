@@ -543,6 +543,7 @@
     }
   ],
   "background": "chrome",
+  "terminal_menu": "loopy-projects",
   "terminal_padding": [
     6,
     18

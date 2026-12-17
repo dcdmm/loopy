@@ -9,26 +9,27 @@ import { Details } from "./details.js";
 import { editNote, icon, Note, withCard } from "./card.js";
 import { iconKey, validIcon } from "./catalog.js";
 import { customMark, IconPicker, openIcons } from "./icons.js";
-import { ProjectMenu, openMenu, iconTarget } from "./menu.js";
+import { ProjectMenu, TerminalColorMenu, openMenu, iconTarget } from "./menu.js";
+import { openTerminalColors, terminalColors } from "./terminal-colors.js";
 
 const stop = (_e, cx) => cx.stop_propagation();
 const label = value => div().flex_1().min_w(0).truncate().child(value);
 
-function programIcon(t, node) {
+function programIcon(t, node, color) {
   const p = node.program;
   // Tinting the multicolor Codex SVG also tints its white background.
   if (p?.icon && !p.shell && p.key !== "program" && p.key !== "agent") {
     const tint = p.tint && p.icon !== "icons/codex.svg";
-    return (tint ? svg(p.icon).text_color(t.foreground) : image(p.icon)).size(15).flex_none();
+    return (tint ? svg(p.icon).text_color(color ?? t.foreground) : image(p.icon)).size(15).flex_none();
   }
   if (node.isAgent) {
     const name = { agy: "antigravity", antigravity: "antigravity", "claude-code": "claude",
       claude: "claude", codex: "codex", gemini: "gemini" }[node.app?.toLowerCase()];
     if (name) return name === "gemini" ? svg("icons/gemini.svg").size(15).text_color(t.accent)
       : image("icons/" + name + ".svg").size(15).flex_none();
-    return svg("icons/agent.svg").size(15).flex_none().text_color(t.muted);
+    return svg("icons/agent.svg").size(15).flex_none().text_color(color ?? t.muted);
   }
-  return icon("terminal", 14).text_color(t.muted);
+  return icon("terminal", 14).text_color(color ?? t.muted);
 }
 
 function indicator(t, state, count) {
@@ -46,6 +47,7 @@ export default class Projects extends View {
     const options = props();
     if (options?.note) { this.overlay = new Note(options); return; }
     if (options?.projectMenu) { this.overlay = new ProjectMenu(options, cx); return; }
+    if (options?.target?.terminal) { this.overlay = new TerminalColorMenu(options, cx); return; }
     if (options?.iconPicker) { this.overlay = new IconPicker(options); return; }
     this.list = new SpaceList(cx, !checking());
     this.details = new Details();
@@ -59,6 +61,7 @@ export default class Projects extends View {
         const command = await nextCommand();
         if (command === "note" && this.active) editNote(this.active);
         if (command === "icon" && this.active) openIcons(iconTarget(this.active));
+        if (command === "terminal-color" && this.focus) openTerminalColors(this.focus.address, this.focus.pane, true);
         if (command === "reveal") this.reveal(this.focus || this.active, cx);
       }
     });
@@ -217,7 +220,7 @@ export default class Projects extends View {
     cx.notify();
   }
 
-  session(t, node, depth, closed) {
+  session(t, node, depth, closed, color) {
     const active = node.active || (closed && node.containsFocus);
     const state = closed ? node.urgent : node.status;
     const subtitle = [node.program?.name, node.label, titles[state]].filter(Boolean);
@@ -234,8 +237,8 @@ export default class Projects extends View {
         cx.notify();
       })
       .child(h_flex().h_full().border_l(1).border_color(t.border).items_center().child(this.chevron(t, node, closed)))
-      .child(programIcon(t, node))
-      .child(label(node.label).text_size(12.5).text_color(active || node.isAgent ? t.foreground : t.muted))
+      .child(programIcon(t, node, color))
+      .child(label(node.label).text_size(12.5).text_color(color ?? (active || node.isAgent ? t.foreground : t.muted)))
       .when(node.reported && pin, el => el.child(
         div().id("pin-" + node.key).p(2).rounded(4).flex_none().text_color(node.pinned ? t.accent : t.dim)
           .hover(s => s.bg(t.hover).text_color(t.foreground))
@@ -290,13 +293,15 @@ export default class Projects extends View {
     });
     setAgentOrder(this.sessions.filter(n => n.reported).map(n => n.address));
     const colors = this.list.colors(all);
+    const sessions = terminalColors(t);
     this.activeAt = -1;
     const rows = this.list.grouped(t, this.rail, roots, (projects, offset) => {
       const output = [];
       walk(projects, (node, depth) => {
         const closed = this.rail || this.folded(node);
         if (node.active || (closed && node.containsFocus)) this.activeAt = offset + output.length;
-        output.push(node.space ? this.project(t, node, depth, closed, colors) : this.session(t, node, depth, closed));
+        output.push(node.space ? this.project(t, node, depth, closed, colors)
+          : this.session(t, node, depth, closed, sessions.color(node.address)));
         return !closed;
       });
       return output;

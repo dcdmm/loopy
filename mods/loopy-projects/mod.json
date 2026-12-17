@@ -1,8 +1,10 @@
 {
   "place": "none",
+  "overlay": { "width": 250, "height": 306 },
   "title": "Projects",
   "palette": [
     { "title": "Projects: Change Project Icon", "command": "loopy-projects.icon", "words": "project icon emoji" },
+    { "title": "Projects: Change Terminal Color", "command": "loopy-projects.terminal-color", "words": "terminal agent color" },
     { "title": "Projects: Edit Project Note", "command": "loopy-projects.note", "words": "project notes memo" },
     { "title": "Projects: Reveal Active Terminal", "command": "loopy-projects.reveal", "words": "focus agent project" }
   ]

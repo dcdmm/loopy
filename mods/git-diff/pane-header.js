@@ -3,6 +3,7 @@
 import { div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, run, theme, home } from "herdr";
+import { openTerminalColors, terminalColors } from "./terminal-colors.js";
 
 const integrated = p => p.mod === "file-editor" || p.mod === "git-diff";
 
@@ -57,12 +58,15 @@ export default class PaneHeader {
     if (!this.hovered && paneFrame(here) === "integrated") return edge.h(6);
 
     const base = theme();
+    const color = terminalColors(base).color(p.terminal);
     const background = p.program_background;
     const t = background ? programInk(base, background) : base;
     // A program that sets no title leaves the terminal's address ("t16"): that isn't a name.
     const title = p.title && p.title !== p.terminal && !/^t\d+$/.test(p.title) ? p.title : null;
     const name = p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal";
-    const pic = icon(p.program, 14, p.focused ? t.foreground : t.dim);
+    // Keep the contrast chosen for a full-screen program's own background.
+    const tint = background ? null : color;
+    const pic = icon(p.program, 14, tint ?? (p.focused ? t.foreground : t.dim));
     const st = p.status;
     const action = (icon, label, command, extra = {}) =>
       h_flex().id(`loopy-${icon}-${pane}`).size(24).flex_none().items_center().justify_center().rounded(5)
@@ -72,9 +76,14 @@ export default class PaneHeader {
         .child(svg(`mods/pane/${icon}.svg`).size(14));
     const row = edge.h_full().px(12).gap(7).items_center().text_size(12.5)
       .when(!background, el => el.bg(t.background))
+      .when(Boolean(background && color), el => el.relative()
+        .child(div().absolute().left(3).top(6).bottom(6).w(3).rounded(2).bg(color)))
+      .when(Boolean(p.terminal), el => el.on_mouse_down("right", (_e, cx) => {
+        cx.stop_propagation(); openTerminalColors(p.terminal, pane);
+      }))
       .on_click(() => run("pane.focus", { pane }))
       .when(Boolean(pic), (el) => el.child(div().flex_none().opacity(p.focused || background ? 1 : 0.6).child(pic)))
-      .child(div().flex_none().truncate().max_w(260).font_medium().text_color(p.focused ? t.foreground : t.muted).child(name))
+      .child(div().flex_none().truncate().max_w(260).font_medium().text_color(tint ?? (p.focused ? t.foreground : t.muted)).child(name))
       .when(p.zoomed, el => el.child(h_flex().id(`ph-zoomed-${pane}`).flex_none().h(20).px(7).gap(5).items_center().rounded(6)
         .bg(t.accent + "24").text_size(11).font_medium().text_color(t.accent).cursor_pointer()
         .hover(s => s.bg(t.accent + "38")).tooltip("Show all panes")

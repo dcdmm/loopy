@@ -43,6 +43,9 @@ function host(panes) {
     return el;
   }
   return {
+    ...functionsFrom(source("git-diff/terminal-colors"), {
+      settings: () => ({}), shared: () => null,
+    }, ["terminalColors"]),
     controls, commands, panes: () => panes, theme: () => ({}), svg: element, div: element, h_flex: element,
     run(name, args) { commands.push([name, args.pane, args.direction]); },
     click(id) { controls.get(id).on_click({}, { stop_propagation() {}, notify() {} }); },

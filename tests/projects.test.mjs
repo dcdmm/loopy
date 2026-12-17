@@ -209,8 +209,9 @@ test("folding hides descendants, retains the blocked badge, and keeps keyboard o
     },
   };
   const card = functionsFrom(src("card"), host, ["icon", "withCard"]);
+  const colors = functionsFrom(src("terminal-colors"), host, ["terminalColors"]);
   const makeView = () => {
-    const panel = view(src("main"), { ...host, ...card });
+    const panel = view(src("main"), { ...host, ...card, ...colors });
     panel.init({}, {});
     return panel;
   };

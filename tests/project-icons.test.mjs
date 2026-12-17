@@ -173,6 +173,7 @@ test("icon selection survives rename, searches both emoji sections and resets wi
 test("context menu retains worktree, color, rename and close actions for the clicked space", async () => {
   const actions = [], opened = [], { cx, settle } = events();
   const { ProjectMenu } = functionsFrom(src("menu"), {
+    ...functionsFrom(src("spaces"), {}, ["PALETTE"]),
     formatShortcut() {}, keys: () => [], window: () => ({}), checkout: async () => ({ top: "/repo", linked: true }),
     spaces: () => [space], openIcons: target => opened.push(target), openOverlay: spec => opened.push(spec),
     closeOverlay() {}, run: (...args) => actions.push(args),

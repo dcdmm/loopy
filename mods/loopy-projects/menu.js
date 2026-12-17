@@ -1,11 +1,12 @@
-// Adapted from Herdr's sheet-side/menus.js (Apache-2.0, see NOTICE).
+// Adapted from Herdr's sheet-side/menus.js and menu/main.js (Apache-2.0, see NOTICE).
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { closeOverlay, keys, openOverlay, run, setShared, shared, spaces, window } from "herdr";
+import { agents, closeOverlay, keys, openOverlay, panes, run, setShared, shared, spaces, terminals, window } from "herdr";
 import { checkout, markFill, PALETTE } from "./spaces.js";
 import { icon } from "./card.js";
 import { formatShortcut } from "./shortcut.js";
 import { openIcons } from "./icons.js";
+import { terminalColors } from "./terminal-colors.js";
 
 export const iconTarget = node => ({ id: node.space.id, name: node.space.name, key: node.iconKey });
 
@@ -14,14 +15,171 @@ export function openMenu(node) {
     props: { projectMenu: iconTarget(node), cwd: node.place.cwd, machine: node.place.machine } });
 }
 
-export class ProjectMenu {
-  constructor({ projectMenu, overlay, cwd, machine }, cx) {
-    this.project = projectMenu;
+const terminalOptions = [...PALETTE, [null, "Reset color"]];
+
+function swatches(t, menu, options, selected, fill) {
+  return h_flex().h(33).gap(3).items_center().justify_center().children(options.map(([token, name], i) =>
+    h_flex().id(token ?? "reset-color").size(28).items_center().justify_center().rounded(5)
+      .tooltip(name).accessibility_label(name).cursor_pointer()
+      .when(i === menu.colorAt, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
+      .on_click(() => menu.chooseColor(token))
+      .child(token === null ? icon("x", 14).text_color(t.muted)
+        : h_flex().size(16).rounded(4).bg(fill(token)).items_center().justify_center()
+          .when(token === selected, el => el.child(icon("check", 11).text_color(t.chrome))))));
+}
+
+function nextColor(index, key, count) {
+  if (index < 0) return key === "left" ? count - 1 : 0;
+  return (index + (key === "right" ? 1 : -1) + count) % count;
+}
+
+class ColorMenu {
+  constructor(overlay, cx, options) {
     this.overlay = overlay;
+    this.options = options;
     this.at = 0;
+    this.colors = false;
     this.colorAt = -1;
     this.focus = cx.focus_handle();
     this.focus.focus();
+  }
+
+  command(label, glyph, action, args) {
+    const value = Object.values(args)[0];
+    const binding = keys().find(b => b.section === "global" &&
+      (b.action === action || b.action === action + ":" + value));
+    return {
+      label, glyph, separated: action.endsWith(".close"),
+      hint: formatShortcut(binding?.keys, window()?.platform === "macos"),
+      click: () => this.finish(() => run(action, args)),
+    };
+  }
+
+  colorItem() {
+    return { label: "Color", glyph: "circle-check", colors: true,
+      click: () => { this.colors = !this.colors; this.colorAt = -1; } };
+  }
+
+  key(key, items, cx) {
+    if (key === "escape") {
+      if (!this.colors) return closeOverlay(this.overlay);
+      this.colors = false; this.colorAt = -1;
+    } else if (key === "up" || key === "down") {
+      this.at = (this.at + (key === "down" ? 1 : -1) + items.length) % items.length;
+      this.colorAt = -1;
+    } else if (this.colors && (key === "left" || key === "right")) {
+      this.colorAt = nextColor(this.colorAt, key, this.options.length);
+    } else if (key === "enter") {
+      if (this.colors && this.colorAt >= 0) this.chooseColor(this.options[this.colorAt][0]);
+      else items[this.at]?.click();
+    } else return;
+    cx.stop_propagation(); cx.notify();
+  }
+
+  renderMenu(t, id, selected, fill) {
+    const items = this.items();
+    return v_flex().id(id).track_focus(this.focus).w_full().p(5).bg(t.popover).text_size(12.8)
+      .on_key_down((e, cx) => this.key(e.key, items, cx))
+      .children(items.flatMap((item, i) => {
+        const row = h_flex().id("item-" + i).h(31).px(8).gap(9).rounded(7).items_center().flex_none()
+          .text_color(t.foreground).when(i === this.at, el => el.bg(t.selected))
+          .hover(s => s.bg(t.hover)).cursor_pointer()
+          .on_click((_e, cx) => { this.at = i; item.click(); cx.notify(); })
+          .child(icon(item.glyph, 14).text_color(t.muted)).child(div().flex_1().min_w(0).truncate().child(item.label))
+          .when(Boolean(item.hint), el => el.child(div().text_size(11).text_color(t.dim).child(item.hint)))
+          .when(item.colors, el => el.child(icon(this.colors ? "chevron-down" : "chevron-right", 11).text_color(t.dim)));
+        if (item.separated) return [div().h(1).mx(7).my(4).bg(t.border), row];
+        if (!item.colors || !this.colors) return [row];
+        return [row, swatches(t, this, this.options, selected, fill)];
+      }));
+  }
+}
+
+export class TerminalColorMenu extends ColorMenu {
+  constructor({ tab, target, overlay, expanded }, cx) {
+    super(overlay, cx, terminalOptions);
+    this.tab = tab;
+    this.target = target;
+    this.address = target.terminal;
+    // A helper, a layout block or a window need not have a pane of its own.
+    this.pane = panes().find(p => p.pane === target.pane && p.terminal === this.address)?.pane;
+    this.colors = tab === "session" && (expanded || !this.pane);
+    if (this.colors && this.pane) this.at = 1;
+  }
+
+  finish(action) {
+    closeOverlay(this.overlay);
+    if (this.pane && !panes().some(p => p.pane === this.pane && p.terminal === this.address)) return;
+    if (this.tab === "tab" && !panes().some(p => p.tab === this.target.id && p.terminal === this.address)) return;
+    action();
+  }
+
+  items() {
+    if (this.tab === "tab") {
+      const { id, space } = this.target;
+      return [
+        this.command("Rename", "square-pen", "tab.rename", { id }),
+        this.colorItem(),
+        this.command("New tab", "plus", "tab.new", { space }),
+        this.command("Close", "x", "tab.close", { id }),
+      ];
+    }
+    const pane = this.pane, terminal = this.address;
+    const rows = [];
+    if (pane) rows.push(this.command("Rename", "square-pen", "pane.rename", { pane }));
+    rows.push(this.colorItem());
+    if (this.tab !== "pane") return rows;
+
+    // Keep Herdr's terminal-body actions, including Shift+right-click and
+    // returning a kept sub-agent to its parent.
+    if (pane) rows.push(
+      this.command("Split right", "panel-right", "pane.split", { direction: "right", pane }),
+      this.command("Split down", "panel-bottom", "pane.split", { direction: "down", pane }),
+      this.command("Zoom", "square", "pane.zoom", { pane }),
+    );
+    const all = terminals(), term = all.find(t => t.address === terminal);
+    if (term) {
+      const toProgram = term.labels?.["herdr.right-click"] === "program";
+      rows.push(this.command(toProgram ? "Use Herdr right-click menu" : "Send right-clicks to pane",
+        "terminal", "terminal.right_click", { terminal, to: toProgram ? "menu" : "program" }));
+      const parent = term.parent && all.find(t => t.address === term.parent);
+      if (parent) rows.push(this.command("Send back to " + (parent.name || parent.address),
+        "terminal", "terminal.park", { terminal }));
+    }
+    if (pane) rows.push(this.command("Close pane", "x", "pane.close", { pane }));
+    return rows;
+  }
+
+  chooseColor(token) {
+    closeOverlay(this.overlay);
+    const live = new Set([
+      ...panes().map(p => p.terminal), ...agents().map(a => a.address),
+      ...terminals().filter(term => term.state === "live").map(term => term.address),
+    ]);
+    if (!live.has(this.address)) return;
+    const { key, saved } = terminalColors({});
+    const updated = { ...saved };
+    // Prune closed sessions on this machine only. A different machine may
+    // simply be disconnected. Never key a choice by tab or program name.
+    const machine = id => id.slice(0, id.lastIndexOf("/") + 1);
+    for (const id of Object.keys(updated)) {
+      if (machine(id) === machine(this.address) && !live.has(id)) delete updated[id];
+    }
+    if (token === null) delete updated[this.address];
+    else updated[this.address] = token;
+    setShared(key, updated);
+  }
+
+  render(t) {
+    const { saved, ink } = terminalColors(t);
+    return this.renderMenu(t, "terminal-color-menu", saved[this.address], ink);
+  }
+}
+
+export class ProjectMenu extends ColorMenu {
+  constructor({ projectMenu, overlay, cwd, machine }, cx) {
+    super(overlay, cx, PALETTE);
+    this.project = projectMenu;
     if (cwd) cx.spawn(async cx => {
       try {
         const repo = await checkout(cwd, machine);
@@ -41,61 +199,21 @@ export class ProjectMenu {
 
   items() {
     const { id } = this.project;
-    const command = (label, glyph, action) => ({
-      label, glyph, hint: formatShortcut(keys().find(b => b.section === "global" &&
-        (b.action === action || b.action === action + ":" + id))?.keys, window()?.platform === "macos"),
-      click: () => this.finish(() => run(action, { id })),
-    });
     const tree = (label, action) => ({ label, glyph: "git-branch", click: () => this.finish(() =>
       openOverlay({ mod: "worktree", kind: "dialog", width: action === "open" ? 560 : 440,
         height: action === "open" ? 480 : 260, props: { space: id, action } })) });
     return [
-      command("Rename", "square-pen", "space.rename"),
+      this.command("Rename", "square-pen", "space.rename", { id }),
       { label: "Change Icon…", glyph: "layers", click: () => this.finish(() => openIcons(this.project)) },
-      { label: "Color", glyph: "circle-check", colors: true, click: () => { this.colors = !this.colors; this.colorAt = -1; } },
+      this.colorItem(),
       ...(this.repo ? [tree("New worktree", "new"), tree("Open worktree", "open")] : []),
       ...(this.repo?.linked ? [tree("Remove worktree", "remove")] : []),
-      command("Close", "x", "space.close"),
+      this.command("Close", "x", "space.close", { id }),
     ];
   }
 
-  key(key, items, cx) {
-    if (key === "escape") {
-      if (!this.colors) return closeOverlay(this.overlay);
-      this.colors = false; this.colorAt = -1;
-    } else if (key === "up" || key === "down") {
-      this.at = (this.at + (key === "down" ? 1 : -1) + items.length) % items.length;
-      this.colorAt = -1;
-    } else if (this.colors && (key === "left" || key === "right")) {
-      const n = PALETTE.length;
-      this.colorAt = (Math.max(key === "left" ? 0 : -1, this.colorAt) + (key === "right" ? 1 : -1) + n) % n;
-    } else if (key === "enter") {
-      if (this.colors && this.colorAt >= 0) this.chooseColor(PALETTE[this.colorAt][0]);
-      else items[this.at].click();
-    } else return;
-    cx.stop_propagation(); cx.notify();
-  }
-
   render(t) {
-    const items = this.items(), selected = shared("space.colors")?.[this.project.id] ?? PALETTE[0][0];
-    return v_flex().id("project-menu").track_focus(this.focus).w_full().p(5).bg(t.popover).text_size(12.8)
-      .on_key_down((e, cx) => this.key(e.key, items, cx))
-      .children(items.flatMap((item, i) => {
-        const row = h_flex().id("item-" + i).h(31).px(8).gap(9).rounded(7).items_center().flex_none()
-          .text_color(t.foreground).when(i === this.at, el => el.bg(t.selected))
-          .hover(s => s.bg(t.hover)).cursor_pointer()
-          .on_click((_e, cx) => { this.at = i; item.click(); cx.notify(); })
-          .child(icon(item.glyph, 14).text_color(t.muted)).child(div().flex_1().child(item.label))
-          .when(Boolean(item.hint), el => el.child(div().text_size(11).text_color(t.dim).child(item.hint)))
-          .when(item.colors, el => el.child(icon(this.colors ? "chevron-down" : "chevron-right", 11).text_color(t.dim)));
-        if (i === items.length - 1) return [div().h(1).mx(7).my(4).bg(t.border), row];
-        if (!item.colors || !this.colors) return [row];
-        return [row, h_flex().h(33).px(6).gap(3).items_center().children(PALETTE.map(([token, name], j) =>
-          h_flex().id(token).size(28).items_center().justify_center().rounded(5).tooltip(name).cursor_pointer()
-            .when(j === this.colorAt, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
-            .on_click(() => this.chooseColor(token))
-            .child(h_flex().size(16).rounded(4).bg(markFill(t, token)).items_center().justify_center()
-              .when(token === selected, el => el.child(icon("check", 11).text_color(t.chrome))))))];
-      }));
+    const selected = shared("space.colors")?.[this.project.id] ?? PALETTE[0][0];
+    return this.renderMenu(t, "project-menu", selected, token => markFill(t, token));
   }
 }
