@@ -24,7 +24,18 @@ async function both(a, b) {
   return done.map((d) => d.value);
 }
 
-const PALETTE = [
+// Keep the two paths separate: a directory can itself contain a newline.
+export async function checkout(cwd, on) {
+  const [r, common] = await both(
+    exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel"], { cwd, on }),
+    exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, on }),
+  );
+  if (r.code || common.code) return { error: r.code ? r.stderr : common.stderr };
+  const top = r.stdout.replace(/\r?\n$/, ""), repo = common.stdout.replace(/\r?\n$/, "");
+  return { top, repo, linked: repo !== `${top}/.git` };
+}
+
+export const PALETTE = [
   ["ansi6", "Cyan"], ["ansi3", "Yellow"], ["ansi4", "Blue"],
   ["ansi5", "Magenta"], ["ansi2", "Green"], ["ansi1", "Red"],
 ];
@@ -34,7 +45,7 @@ const DEFAULT_COLOR = PALETTE[0][0];
 const STRONG = { ansi6: "#1b8a7e", ansi3: "#c8653a", ansi4: "#3f74d9", ansi5: "#7461e0", ansi2: "#2f8f55", ansi1: "#c24f84" };
 const lettersOn = () => layoutOptions().space_marks === "letter";
 // The color a space shows: the swatches in its menu use the same one.
-const markFill = (t, color) => lettersOn() && STRONG[color ?? DEFAULT_COLOR] || colorFill(t, color);
+export const markFill = (t, color) => lettersOn() && STRONG[color ?? DEFAULT_COLOR] || colorFill(t, color);
 const luminance = hex => {
   const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
     .map(c => c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
@@ -251,27 +262,21 @@ export class SpaceList {
     this.unsure.delete(key);
     try {
       // Ref-only reads avoid scanning the worktree or waking its index watch.
-      // Two reads: a folder name may itself contain a newline.
-      const [r, common] = await both(
-        exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel"], { cwd, on }),
-        exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, on }),
-      );
-      if (r.code !== 0 || common.code !== 0) {
+      const { top, repo, linked, error } = await checkout(cwd, on);
+      if (!top) {
         // Only git's own "no" is remembered as no repo; anything else is asked again.
-        if (!/not a git repository/i.test(r.code !== 0 ? r.stderr : common.stderr)) {
+        if (!/not a git repository/i.test(error)) {
           this.unsure.add(key);
           this.git[key] ??= null;
         } else this.git[key] = null;
         return;
       }
-      // The repo's own .git folder names it; a worktree's top differs from it.
-      const top = r.stdout.replace(/\r?\n$/, ""), repo = common.stdout.replace(/\r?\n$/, "");
       const [branch, counts] = await both(
         exec("git", ["symbolic-ref", "-q", "HEAD"], { cwd, on }),
         exec("git", ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], { cwd, on }),
       );
       const [ahead, behind] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [null, null];
-      const info = { top, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), linked: repo !== `${top}/.git` };
+      const info = { top, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), linked };
       this.git[key] = info;
       if (!on) this.watch(repo, cx);
     } catch {
@@ -301,10 +306,6 @@ export class SpaceList {
       } catch {}
       if (this.watching.get(repo) === current) this.watching.delete(repo);
     });
-  }
-
-  menu(w) {
-    openOverlay({ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: w.id } });
   }
 
   grouped(t, collapsed, rows, draw) {

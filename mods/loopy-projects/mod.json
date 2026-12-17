@@ -2,6 +2,7 @@
   "place": "none",
   "title": "Projects",
   "palette": [
+    { "title": "Projects: Change Project Icon", "command": "loopy-projects.icon", "words": "project icon emoji" },
     { "title": "Projects: Edit Project Note", "command": "loopy-projects.note", "words": "project notes memo" },
     { "title": "Projects: Reveal Active Terminal", "command": "loopy-projects.reveal", "words": "focus agent project" }
   ]

@@ -1,12 +1,15 @@
 // Loopy Projects. Space controls and the compact state marks are adapted
 // from Herdr Desktop's sheet-side (Apache-2.0, see NOTICE).
 import { View, div, svg, image } from "gpui-kit";
-import { h_flex, v_flex, ScrollHandle } from "gpui-base";
+import { h_flex, v_flex, Input, InputState, ScrollHandle } from "gpui-base";
 import { agents, checking, focused, layout, layoutOptions, nextCommand, panes, props, run, setAgentOrder, settings, shared, spaces, terminals, theme, window } from "herdr";
 import { SpaceList, projectMark } from "./spaces.js";
 import { projectTree, noteKey, jump, walk, titles } from "./tree.js";
 import { Details } from "./details.js";
 import { editNote, icon, Note, withCard } from "./card.js";
+import { iconKey, validIcon } from "./catalog.js";
+import { customMark, IconPicker, openIcons } from "./icons.js";
+import { ProjectMenu, openMenu, iconTarget } from "./menu.js";
 
 const stop = (_e, cx) => cx.stop_propagation();
 const label = value => div().flex_1().min_w(0).truncate().child(value);
@@ -41,7 +44,9 @@ function indicator(t, state, count) {
 export default class Projects extends View {
   init(_props, cx) {
     const options = props();
-    if (options?.note) { this.note = new Note(options); return; }
+    if (options?.note) { this.overlay = new Note(options); return; }
+    if (options?.projectMenu) { this.overlay = new ProjectMenu(options, cx); return; }
+    if (options?.iconPicker) { this.overlay = new IconPicker(options); return; }
     this.list = new SpaceList(cx, !checking());
     this.details = new Details();
     this.scroll = ScrollHandle.new();
@@ -53,6 +58,7 @@ export default class Projects extends View {
       for (;;) {
         const command = await nextCommand();
         if (command === "note" && this.active) editNote(this.active);
+        if (command === "icon" && this.active) openIcons(iconTarget(this.active));
         if (command === "reveal") this.reveal(this.focus || this.active, cx);
       }
     });
@@ -103,18 +109,71 @@ export default class Projects extends View {
       });
   }
 
+  beginRename(space, cx) {
+    this.cancelDrag(cx);
+    if (!this.nameInput) {
+      this.nameInput = InputState.new({ placeholder: "Automatic name" });
+      this.nameFocus = cx.focus_handle();
+      this.nameInput.on("submit", (_e, cx) => this.finishRename(true, cx));
+      this.nameInput.on("blur", (_e, cx) => this.finishRename(true, cx));
+    }
+    this.edit = { id: space.id, before: space.name };
+    this.nameInput.set_value(space.name);
+    this.nameInput.set_selected_range({ start: 0, end: space.name.length });
+    this.nameInput.focus();
+    cx.notify();
+  }
+
+  finishRename(save, cx) {
+    if (!this.edit) return;
+    const { id, before } = this.edit;
+    this.edit = null;
+    const name = this.nameInput.value().trim();
+    this.nameInput.blur();
+    // A closing space or a concurrent rename must not redirect this edit.
+    if (save && name !== before && spaces().some(s => s.id === id && s.name === before)) {
+      run("space.rename", { id, name });
+    }
+    cx.notify();
+  }
+
+  projectName(t, space, name, selected) {
+    if (this.edit?.id !== space.id) {
+      return label(name).id("name-" + space.id).font_semibold().text_color(selected ? t.foreground : t.muted)
+        .on_mouse_down("left", (e, cx) => {
+          // Let the first press reach the row for selection and reordering.
+          if (e.click_count !== 2) return;
+          cx.stop_propagation();
+          this.beginRename(space, cx);
+        });
+    }
+    return h_flex().id("edit-name-" + space.id).track_focus(this.nameFocus).flex_1().min_w(0)
+      .on_mouse_down("left", stop).on_mouse_up("left", stop).on_mouse_down("right", stop)
+      .on_mouse_down_out((_e, cx) => this.finishRename(true, cx))
+      .on_key_down((e, cx) => {
+        if (e.key === "escape") { cx.stop_propagation(); this.finishRename(false, cx); }
+      })
+      .child(Input.new(this.nameInput).w_full().h(21).px(4).rounded(4).border_1()
+        .border_color(t.accent).bg(t.background).text_color(t.foreground).text_size(13));
+  }
+
   project(t, node, depth, closed, colors) {
     const { space, branch, repo, counts } = node;
     const { mark, label: name } = projectMark(t, space.name, colors[space.id], this.rail);
+    const editing = this.edit?.id === space.id;
+    const badge = node.customIcon ? customMark(node.customIcon, this.rail ? 21 : 17)
+      : repo?.linked && !this.rail ? icon("branch", 14).text_color(t.muted) : mark;
+    const card = trigger => editing ? trigger : withCard(t, node, trigger, this.details,
+      node.customIcon ? customMark(node.customIcon, 18) : null);
     const selected = (space.active && (!this.focus || closed)) || (closed && node.containsFocus);
     const base = h_flex().id(node.key).relative().items_center().flex_none().rounded(6).cursor_pointer()
       .when(selected, el => el.bg(t.list_selection ?? t.selected))
       .when(!selected, el => el.hover(s => s.bg(t.hover)))
-      .on_mouse_down("right", () => this.list.menu(space));
+      .on_mouse_down("right", () => openMenu(node));
     if (this.rail) {
-      const trigger = base.w(32).h(29).justify_center().on_click(() => jump(node, run)).child(mark)
+      const trigger = base.w(32).h(29).justify_center().on_click(() => jump(node, run)).child(badge)
         .when(Boolean(node.urgent), el => el.child(div().absolute().right(1).bottom(2).size(7).rounded_full().bg(t[node.urgent])));
-      return h_flex().h(31).flex_none().justify_center().child(withCard(t, node, trigger, this.details));
+      return h_flex().h(31).flex_none().justify_center().child(card(trigger));
     }
     const drag = this.drag, over = drag && drag.over === space.id && drag.id !== space.id;
     const trigger = base.w_full().h(branch ? 45 : 31).pl(3 + depth * 16).pr(8).gap(4)
@@ -136,11 +195,10 @@ export default class Projects extends View {
         else if (pressed?.over === space.id) run("space.move", { id: pressed.id, index: node.index + 1 });
       })
       .child(this.chevron(t, node, closed))
-      .child(h_flex().w(17).flex_none().justify_center().items_center()
-        .child(repo?.linked ? icon("branch", 14).text_color(t.muted) : mark))
+      .child(h_flex().w(17).flex_none().justify_center().items_center().child(badge))
       .child(v_flex().flex_1().min_w(0).pl(2)
         .child(h_flex().items_center().gap(4)
-          .child(label(name).font_semibold().text_color(space.active || selected ? t.foreground : t.muted))
+          .child(this.projectName(t, space, name, space.active || selected))
           .when(Boolean(node.note), el => el.child(icon("file-text", 11).text_color(t.dim))))
         .when(Boolean(branch), el => el.child(h_flex().gap(4).items_center().text_size(11).text_color(selected ? t.muted : t.dim)
           .child(icon("git-branch", 11)).child(label(branch))
@@ -150,7 +208,7 @@ export default class Projects extends View {
       .when(counts.working > 0, el => el.child(this.badge(t, node, "working")))
       .when(!counts.blocked && !counts.working && counts.done > 0, el => el.child(this.badge(t, node, "done")))
       .when(closed && !counts.blocked && !counts.working && !counts.done, el => el.child(div().text_color(t.dim).text_size(11).child(String(counts.agents + counts.shells))));
-    return v_flex().h(branch ? 47 : 33).flex_none().justify_center().child(withCard(t, node, trigger, this.details));
+    return v_flex().h(branch ? 47 : 33).flex_none().justify_center().child(card(trigger));
   }
 
   cancelDrag(cx) {
@@ -206,10 +264,11 @@ export default class Projects extends View {
 
   render() {
     const t = theme();
-    if (this.note) return this.note.render(t);
+    if (this.overlay) return this.overlay.render(t);
     const all = spaces();
     this.width = layout()?.children?.find(n => n.id === "sidebar")?.size?.px ?? 268;
     this.rail = this.width < 160;
+    if (this.edit && (this.rail || !all.some(s => s.id === this.edit.id))) this.edit = null;
     this.foldHelpers = layoutOptions().helpers === "folded";
     const roots = projectTree(all, panes(), agents(), terminals(), focused(), this.list.git);
     this.sessions = [];
@@ -221,6 +280,9 @@ export default class Projects extends View {
         if (node.active) this.active = node;
         node.noteKey = noteKey(node.space, this.environment);
         node.note = shared(node.noteKey);
+        node.iconKey = iconKey(node.space, this.environment);
+        const saved = shared(node.iconKey);
+        node.customIcon = validIcon(saved) ? saved : null;
       } else {
         if (node.active) this.focus = node;
         this.sessions.push(node);

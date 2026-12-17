@@ -85,14 +85,14 @@ function agentSummary(t, counts) {
 // HoverCard handles crossing from the row onto the card and clamps to the
 // window. Its content is laid out only when open, so scrolling over a list
 // never starts a Git diff or a process sample.
-export function withCard(t, project, trigger, details) {
+export function withCard(t, project, trigger, details, mark) {
   const p = project, remote = p.space.machine;
   const data = details.entry(p), git = data?.git, path = p.folder || "~";
   const content = v_flex().id("details-" + p.key).w(316).p(14).gap(8)
     .rounded(9).border_1().border_color(t.border).bg(t.popover).text_size(12).text_color(t.foreground)
     .on_size_change((_size, cx) => details.load(p, cx))
     .child(h_flex().w_full().gap(8).items_center()
-      .child(icon(p.repo?.linked ? "branch" : "folder", 16).text_color(t.accent))
+      .child(mark ?? icon(p.repo?.linked ? "branch" : "folder", 16).text_color(t.accent))
       .child(text(p.label, t.foreground).font_semibold().text_size(14).flex_1())
       .when(Boolean(remote), el => el.child(text(remote, t.dim))))
     .child(text(path, t.muted).tooltip(path))

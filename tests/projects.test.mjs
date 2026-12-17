@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { functionsFrom, events, view } from "./mod-view.mjs";
 import * as tree from "../mods/loopy-projects/tree.js";
+import * as catalog from "../mods/loopy-projects/catalog.js";
 
 const src = file => new URL("../mods/loopy-projects/" + file + ".js", import.meta.url);
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -191,7 +192,7 @@ test("folding hides descendants, retains the blocked badge, and keeps keyboard o
     return proxy;
   }
   const host = {
-    ...tree, projectTree: example, theme: () => ({}), spaces: () => spaceList, focused: () => ({}),
+    ...tree, ...catalog, projectTree: example, theme: () => ({}), spaces: () => spaceList, focused: () => ({}),
     agents: () => [], panes: () => [], terminals: () => [], settings: () => ({}), checking: () => true,
     layout: () => ({ children: [{ id: "sidebar", size: { px: width } }] }), layoutOptions: () => ({}),
     props: () => null, window: () => ({ platform: "windows" }), shared: () => null,
