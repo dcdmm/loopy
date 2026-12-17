@@ -329,7 +329,7 @@ export default class GitPanel {
     this.limit = PAGE; this.more = false; this.paged = null; this.stamp = null;
     this.sel = null; this.details = new Map(); this.empty = null; this.offer = null; this.wanted = null;
     this.job = null;
-    this.error = null; this.note = null; this.busy = null; this.stale = true; this.last = 0;
+    this.noRepository = false; this.error = null; this.note = null; this.busy = null; this.stale = true; this.last = 0;
     this.turn = (this.turn ?? 0) + 1;
     this.hub = null; this.hubAt = 0; this.hubRoot = null;
     for (const w of this.watches ?? []) w?.cancel?.();
@@ -425,7 +425,14 @@ export default class GitPanel {
       // One that can't be read is not tried again: it would be chosen, fail, and be chosen.
       if (chosen) { this.bad.add(chosen); delete this.choice[folder]; } else if (under.length) this.choice[folder] = under[0];
       if (chosen || under.length) { this.remember("choice", JSON.stringify(this.choice)); this.stale = true; return; }
-      const was = this.context; this.reset(); this.context = was; this.stale = false; this.last = Date.now(); this.error = "Not a git repository"; return;
+      // A plain folder is a valid state. Rechecking it should not clear a
+      // running clone or the result of an action in the welcome view.
+      if (this.root) {
+        this.reset(); this.context = context; this.stale = false; this.last = Date.now();
+      }
+      this.noRepository = true;
+      this.error = null;
+      return;
     }
     this.survey(cwd, on, folder);
     const ask = (args) => exec("git", [...git.READ, ...args], { cwd: at.root, on });
@@ -454,7 +461,8 @@ export default class GitPanel {
     // terminal would empty what was typed. A test window's filter (`given`) comes back.
     const listed = JSON.stringify([on ?? null, at.root]);
     if (listed !== this.listed) { this.listed = listed; this.filter(this.given ?? ""); }
-    this.root = at.root; this.on = on; this.common = at.common; this.state = at.state; this.error = null;
+    this.root = at.root; this.on = on; this.common = at.common; this.state = at.state;
+    this.noRepository = false; this.error = null;
     this.showDraft(JSON.stringify([on ?? null, at.root]));
     this.status = st;
     if (this.selection) {
@@ -696,7 +704,7 @@ export default class GitPanel {
     if (r.op === "init" || r.op === "clone") {
       if (this.busy || this.where().cwd !== r.root) return;
       const context = this.context;
-      this.busy = r.op; this.busyAt = Date.now(); cx.notify();
+      this.busy = r.op; this.busyAt = Date.now(); this.note = null; cx.notify();
       const result = await ops.perform(r);
       if (context !== this.key()) return;
       this.busy = null;
@@ -1348,6 +1356,35 @@ export default class GitPanel {
       .when(Boolean(o.label), (e) => e.child(div().child(o.label)));
   }
 
+  welcome(t) {
+    const { cwd, on } = this.where();
+    const box = v_flex().id("git-welcome").w_full().min_w(0).px(20).pt(10).gap(12)
+      .text_size(13).text_color(t.muted);
+    if (!cwd) return box.child("Open a folder to use source control.");
+    const current = this.context === this.key();
+    if (current && this.error) return box.child(this.error);
+    if (!current || !this.noRepository) return box.child("Checking for a Git repository…");
+
+    const click = open => (_event, cx) => {
+      cx.stop_propagation();
+      if (!this.busy && this.settled() && this.context === this.key()) open();
+    };
+    return box.items_center()
+      .child(div().w_full().child("This folder doesn’t have a Git repository. Initialize one to track changes."))
+      .child(h_flex().id("init-repo").w_full().max_w(300).h(29).flex_none().px(8)
+        .items_center().justify_center().rounded(4).font_medium().bg(t.solid).text_color(t.solid_foreground)
+        .tooltip("Create a Git repository in " + cwd)
+        .when(!this.busy, e => e.cursor_pointer().hover(s => s.opacity(0.9)))
+        .when(Boolean(this.busy), e => e.opacity(0.6))
+        .on_click(click(() => confirm("Initialize repository?", cwd, "Initialize", { root: cwd, on, op: "init" })))
+        .child(div().truncate().child(this.busy === "init" ? "Initializing…" : "Initialize Repository")))
+      .child(div().id("clone-repo").text_color(this.busy ? t.dim : t.accent)
+        .tooltip("Clone into a new subfolder of " + cwd)
+        .when(!this.busy, e => e.cursor_pointer().hover(s => s.underline()))
+        .on_click(click(() => promptFor({ root: cwd, on, op: "clone" })))
+        .child(this.busy === "clone" ? "Cloning…" : "Clone Repository…"));
+  }
+
   head(t) {
     const st = this.status, h = this.current(), to = this.pushTarget(), count = stands(st).changes;
     const note = this.note;
@@ -1951,16 +1988,8 @@ export default class GitPanel {
         .on_window_mouse_move((m, cx) => this.drag(m, zoom, tall, cx))
         .on_window_mouse_up("left", (_m, cx) => this.drop(cx)))
       .child(this.head(t));
-    if (!this.root) {
-      const { cwd, on } = this.where();
-      el.child(v_flex().p(14).gap(10).text_color(t.muted)
-        .child(div().child(this.error ?? (this.loading ? "Reading the repository…" : "No folder")))
-        .when(Boolean(cwd && this.error === "Not a git repository"), e => e
-          .child(this.button(t, "init-repo", CHROME("plus"), "Create a repository in this folder", () =>
-            confirm("Initialize repository?", cwd, "Initialize", { root: cwd, on, op: "init" }), { label: "Initialize Repository" }))
-          .child(this.button(t, "clone-repo", ICON("remote"), "Clone into a new subfolder",
-            () => promptFor({ root: cwd, on, op: "clone" }), { label: "Clone Repository…" }))));
-    } else if (this.view === "work") el.child(div().flex_1().min_h(0).child(this.work(t)));
+    if (!this.root) el.child(this.welcome(t));
+    else if (this.view === "work") el.child(div().flex_1().min_h(0).child(this.work(t)));
     else el
       .child(this.view === "refs" ? this.refs(t) : this.graph(t))
       // Under the Refs list only for a stash, whose files the list can't show: a branch's

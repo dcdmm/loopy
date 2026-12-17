@@ -52,6 +52,76 @@ function fixture(t) {
   return { dir, root, cmd, act, ok, init, put, status };
 }
 
+const wslWarning = "wsl: 检测到 localhost 代理配置，但未镜像到 WSL。 NAT 模式下的 WSL 不支持 localhost 代理。\r\n";
+
+test("WSL startup messages don't hide an ordinary folder or a real Git error", async t => {
+  const { root, ok } = fixture(t);
+  const { probe } = functionsFrom(src("git-guard"), { sh: async (...args) => {
+    const r = await sh(...args);
+    return { ...r, stderr: wslWarning + r.stderr };
+  } }, ["probe"]);
+  assert.equal(await probe(root), null);
+  await ok("init");
+  assert.equal((await probe(root)).root, root);
+
+  const denied = functionsFrom(src("git-guard"), { sh: async () => ({
+    code: 3, stderr: wslWarning + "fatal: cannot change to '/private': Permission denied\n",
+  }) }, ["probe"]);
+  await assert.rejects(denied.probe("/private"), { message: "fatal: cannot change to '/private': Permission denied" });
+});
+
+test("Source Control offers confirmed setup only after checking for nested repositories", async () => {
+  const calls = [], clicks = new Map(), labels = [];
+  function element() {
+    let id;
+    const el = new Proxy({}, { get: (_, method) => (...args) => {
+      if (method === "id") id = args[0];
+      if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
+      if (method === "on_click") clicks.set(id, args[0]);
+      if (method === "when" && args[0]) args[1](el);
+      return el;
+    } });
+    return el;
+  }
+  const nested = [];
+  const panel = view(src("source-control"), {
+    git, ops: { probe: async () => null, below: async () => nested },
+    div: element, h_flex: element, v_flex: element,
+    confirm: (_title, _detail, _button, request) => calls.push(request),
+    promptFor: request => calls.push(request),
+  });
+  const cwd = "/work/new folder", on = "remote";
+  Object.assign(panel, { pin: { cwd, on }, choice: {}, bad: new Set(), pending: {} });
+  panel.reset();
+  panel.context = panel.key();
+  panel.welcome({});
+  assert.equal(clicks.size, 0);
+  await panel.read(cwd, on, panel.context);
+  assert.equal(panel.error, null);
+  panel.welcome({});
+  assert.ok(labels.includes("Initialize Repository"));
+  assert.ok(labels.includes("Clone Repository…"));
+  assert.equal(calls.length, 0);
+  const click = id => clicks.get(id)({}, { stop_propagation() {} });
+  click("init-repo");
+  click("clone-repo");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{ root: cwd, on, op: "init" }, { root: cwd, on, op: "clone" }]);
+  panel.busy = "clone";
+  await panel.read(cwd, on, panel.context);
+  click("init-repo");
+  assert.equal(calls.length, 2);
+
+  panel.busy = null;
+  nested.push(cwd + "/app");
+  await panel.read(cwd, on, panel.context);
+  assert.equal(panel.choice[panel.folder()], nested[0]);
+  click("init-repo");
+  assert.equal(calls.length, 2);
+  clicks.clear();
+  panel.welcome({});
+  assert.equal(clicks.size, 0);
+});
+
 test("SCM parses real staged, unstaged and new paths, keeps literal wildcard paths independent", async t => {
   const { init, cmd, put, status, ok, act } = fixture(t);
   const head = await init();

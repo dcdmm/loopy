@@ -24,7 +24,9 @@ export async function probe(cwd, on) {
   if (!cwd) return null;
   const r = await sh(["-c", PROBE, "git-probe", cwd], { on });
   if (r.code !== 0) {
-    const message = r.stderr.trim();
+    // WSL can prepend localized startup warnings (sometimes UTF-16) to Git's
+    // stderr. Only drop the launcher prefix; keep actual checkout failures.
+    const message = r.stderr.replaceAll("\0", "").trim().replace(/^(?:wsl:[^\n]*\n)+/i, "");
     if (r.code === 3 && (
       message === `fatal: cannot change to '${cwd}': No such file or directory` ||
       message === `fatal: cannot change to '${cwd}': Not a directory` ||
