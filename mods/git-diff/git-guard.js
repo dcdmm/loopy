@@ -1,10 +1,9 @@
 // Shared with git-diff. Check the checkout and any refs a write was based on.
-import { exec } from "herdr";
 import { sh } from "./sh.js";
 
 // Start the shell on the target machine even when the checkout has disappeared.
 // Git's C-locale discovery error distinguishes a missing folder from a denied chdir.
-const PROBE = `
+export const PROBE = `
 export LC_ALL=C
 unset CDPATH
 top=$(git -C "$1" rev-parse --show-toplevel) || exit 3
@@ -13,7 +12,7 @@ dir=$(git rev-parse --absolute-git-dir) || exit 1
 common=$(git rev-parse --git-common-dir) || exit 1
 common=$(cd -P "$common" && pwd -P) || exit 1
 # Git for Windows' shell names it /c/Users/..., which a Windows program can't open: as Git does.
-if command -v cygpath >/dev/null 2>&1; then common=$(cygpath -m "$common") || exit 1; fi
+if [ -x /usr/bin/cygpath ]; then common=$(/usr/bin/cygpath -m "$common") || exit 1; fi
 printf '%s\\n' "$top" "$dir" "$common"
 for f in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG; do
   if [ -e "$dir/$f" ]; then echo "$f"; fi
@@ -23,6 +22,10 @@ const UNDER_WAY = { "rebase-merge": "Rebase", "rebase-apply": "Rebase", MERGE_HE
 export async function probe(cwd, on) {
   if (!cwd) return null;
   const r = await sh(["-c", PROBE, "git-probe", cwd], { on });
+  return parseProbe(r, cwd);
+}
+
+export function parseProbe(r, cwd) {
   if (r.code !== 0) {
     // WSL can prepend localized startup warnings (sometimes UTF-16) to Git's
     // stderr. Only drop the launcher prefix; keep actual checkout failures.

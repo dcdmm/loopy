@@ -13,7 +13,8 @@
 //   act()       runs a request (ops.js) and says what went wrong
 //   show()      asks the tab's diff pane for a file; edit() asks its editor
 //
-// The panel reads only while it is on screen (shows()), and writes only what ops.js lists.
+// The tab strip can preload one local preview while the panel is hidden.
+// Only the live panel runs actions, through ops.js.
 
 import { div, svg, image, PathBuilder } from "gpui-kit";
 import { fileIcon, followFileIcons, isLight } from "./file-icons.js";
@@ -50,8 +51,7 @@ const AVATAR = 16, AGO = 28;
 const ACTS = 100;
 // The key of the row for what is not committed yet.
 const WORK = "WORK";
-// Commits read at first, and more with each "Load more".
-const PAGE = 1000, MOST = 10000;
+const MOST = 10000;
 // Files listed for one commit, and uncommitted files drawn in one list.
 const FILES = 300;
 // The lower half's height, as a share of the panel's (`split`, dragged on the line above it,
@@ -68,11 +68,11 @@ const NOTE_FOR = 5000;
 // believed. The depth is that of the `.git` inside one, so 6 finds a repository five folders
 // down. A WordPress theme is four down (wordpress/wp-content/themes/<name>): at 4 a project
 // folder that is no repository itself, with its only ones there, showed none.
-const DEPTH = 6, SURVEY_EVERY = 300000;
+const DIRECT = 2, DEPTH = 6, SURVEY_EVERY = 300000;
 // With several repositories, how each one stands (branch, changes, ahead, behind) is read this
 // often, and not sooner than ten times as long as the last round took; for the first PEEK_MOST
-// of them, PEEK_AT_ONCE at a time. Up to STRIP_MOST are shown as a strip under the header.
-const PEEK_EVERY = 30000, PEEK_MOST = 12, PEEK_AT_ONCE = 4, STRIP_MOST = 6;
+// of them in one request. Up to STRIP_MOST are shown as a strip under the header.
+const PEEK_EVERY = 30000, PEEK_MOST = 12, STRIP_MOST = 6;
 // No request runs longer than this (ops.js waits two minutes for the network). One still
 // marked as running after it was cut off (the mod was reloaded under it), and is let go.
 const BUSY_MOST = 135000;
@@ -121,7 +121,7 @@ function terminalFolder(space, tab) {
 // Whether a copy of this mod in the layout is on screen: no block around it hidden, and every
 // stack around it showing its way. A copy in a window can't be told from that one: it is
 // on screen as long as it is open (`shows()`).
-function visible() {
+function visible(tree = layout()) {
   const walk = (node, shown) => {
     if (!node || typeof node !== "object") return null;
     const here = shown && !node.hidden;
@@ -134,7 +134,54 @@ function visible() {
     }
     return found;
   };
-  return walk(layout(), true) !== false;
+  return walk(tree, true) !== false;
+}
+
+// Tabs and Source Control share module memory. Keep a few display rows and
+// the first history page, never live controls, drafts, or file contents.
+const previews = new Map();
+const previewKey = (wsl, on, dir) => JSON.stringify([wsl ?? null, on ?? null, dir]);
+function recent(key) {
+  const entry = previews.get(key);
+  if (entry && Date.now() - entry.time < SURVEY_EVERY) return entry;
+  previews.delete(key);
+}
+
+function cachePreview(key, data) {
+  previews.delete(key);
+  previews.set(key, { time: Date.now(), ...data });
+  if (previews.size > 8) previews.delete(previews.keys().next().value);
+}
+
+function summary(root, st) {
+  return { root, oid: st.oid, ...stands(st), files: [...st.staged.slice(0, 20), ...st.unstaged.slice(0, 20)].slice(0, 20) };
+}
+
+// The tab strip is already mounted before the Git panel's first appearance.
+// Only a stable local folder gets one idle read. No timer poll or remote work.
+export function warmProject(tabs, cx, tree, win) {
+  const target = win?.active !== false && win?.visible !== false && !visible(tree) ? location() : null;
+  const cwd = target?.on ? null : target?.cwd;
+  if (tabs.warmFolder === cwd) return;
+  tabs.warmFolder = cwd;
+  tabs.warmTimer?.cancel();
+  tabs.warmTimer = null;
+  if (!cwd || /^(?:[\\/]{2}|[a-z]:[\\/]?$|\/$)/i.test(cwd)) return;
+  const key = previewKey(settings()?.wsl, null, cwd);
+  if (recent(key)) return;
+  tabs.warmTimer = cx.timer.after(650, cx => {
+    tabs.warmTimer = null;
+    const current = location();
+    if (current.cwd !== cwd || current.on || app()?.active === false || visible() || recent(key)) return;
+    cx.spawn(async () => {
+      try {
+        const { at, status, inside } = await ops.inspect(cwd, null, DIRECT, "preview");
+        if (tabs.warmFolder !== cwd || recent(key)) return;
+        if (at) cachePreview(key, summary(at.root, git.parseStatus(status)));
+        else if (inside.length) cachePreview(key, { inside });
+      } catch { /* the foreground read handles errors */ }
+    });
+  });
 }
 
 // Whether this mod's block in the layout is inside the `sheet`, where Herdr 0.1.19 draws its own
@@ -187,6 +234,8 @@ export default class GitPanel {
     const split = Number(localStorage.getItem("split"));
     this.split = split > 0 && split < 1 ? split : null;
     this.surveys = new Map();
+    this.wsl = settings()?.wsl ?? null;
+    this.restoreStrip(localStorage.getItem("repositoryStrip"));
     this.bad = new Set();
     this.drafts = new Map();
     this.writers = new Map();
@@ -236,19 +285,19 @@ export default class GitPanel {
 
   command({ name, commit }, cx) {
     if (name === "source-control" || name === "open-refs") {
-      this.setView(name === "open-refs" ? "refs" : "work");
+      this.setView(name === "open-refs" ? "refs" : "work", cx);
       this.handle.focus();
       return;
     }
-    if (name === "refresh") { this.checkWriters(cx); this.refresh(cx); return; }
+    if (name === "refresh") { this.checkWriters(cx); this.rescan(cx); return; }
     if (!this.root || this.key() !== this.context) return;
     if (name === "open-diff" || name === "open-graph") return this.review(name === "open-graph" ? "graph" : "work");
     if (name === "commit-menu") {
       if (!git.oid(commit?.sha) || commit.root !== this.root || (commit.on ?? null) !== this.on)
         return this.say("Select the graph’s repository in Source Control first.");
-      const { sha, subject, branches, selected } = commit;
-      return this.menu({ kind: "commit", sha, subject, branches,
-        selected: this.index.has(sha) && this.index.has(selected) ? selected : null, run: this.hub?.runs?.[sha] });
+      const { sha, subject, branches, selected, selectedOlder } = commit;
+      return this.menu({ kind: "commit", sha, subject, branches, selectedOlder,
+        selected: git.oid(selected) ? selected : null, run: this.hub?.runs?.[sha] });
     }
     if (name === "sync" || (name === "push" && this.pushTarget()?.track)) this.sync(cx);
     else if (name === "stage-all" || name === "unstage-all") {
@@ -259,7 +308,7 @@ export default class GitPanel {
     else if (name === "fetch") this.ask({ op: "fetch" }, cx);
     else if (name === "pull") this.pull(cx);
     else if (name === "push") this.push(cx);
-    else if (name === "write") { this.setView("work"); this.generate(cx); }
+    else if (name === "write") { this.setView("work", cx); this.generate(cx); }
     else if (name === "branches") this.branches();
   }
 
@@ -326,7 +375,10 @@ export default class GitPanel {
     this.merged = new Map();
     this.stats = { staged: {}, unstaged: {} };
     this.commits = []; this.rows = []; this.width = 1; this.index = new Map(); this.pills = new Map();
-    this.limit = PAGE; this.more = false; this.paged = null; this.stamp = null;
+    this.preview = null; this.snapshotKey = null;
+    this.page = null; this.more = false; this.stamp = null; this.graphError = null;
+    this.graphRequest = null; this.mergeRequest = null; this.statsRequest = null;
+    this.mergedStamp = null; this.statsReady = false; this.target = null;
     this.sel = null; this.details = new Map(); this.empty = null; this.offer = null; this.wanted = null;
     this.job = null;
     this.noRepository = false; this.error = null; this.note = null; this.busy = null; this.stale = true; this.last = 0;
@@ -361,7 +413,7 @@ export default class GitPanel {
     if (!this.shows()) return;
     // Scrolled to the end with the scrollbar, which says nothing as it moves: the wheel does
     // (`graph()`), and this is for the rest.
-    if (this.view === "graph" && this.nearEnd()) this.loadMore(cx);
+    if (this.view === "graph" && this.more && !this.graphError && this.nearEnd()) this.loadMore(cx);
     // A read that took long is not started again at once: in a big repository an agent at
     // work changes files all the time, and the reads would run back to back.
     if (now - this.last < this.cost * 4) return;
@@ -393,35 +445,70 @@ export default class GitPanel {
     }));
   }
 
+  rescan(cx) {
+    this.bad.clear();
+    const entry = this.surveys.get(this.folder());
+    if (entry) entry.at = 0;
+    this.refresh(cx);
+  }
+
   refresh(cx) {
-    if (this.loading) { this.again = true; return; }
     const { cwd, on } = this.where(), context = this.key();
+    // A new selection needn't wait for the old repository's log. The request
+    // identity also handles switching A -> B -> A while the first A is in flight.
+    if (this.loading && context === this.context) { this.again = true; return; }
     if (context !== this.context) {
       this.reset();
+      this.loading = null; this.again = false;
       this.context = context;
       this.showDraft(null);
     }
     if (!cwd) { this.error = "No folder"; return; }
-    this.loading = true; this.stale = false; this.last = Date.now();
+    const folder = this.folder();
+    this.snapshotKey = previewKey(this.wsl, on, this.choice[folder] ?? cwd);
+    if (!this.root) {
+      this.preview = recent(this.snapshotKey);
+      const warm = recent(previewKey(this.wsl, on, cwd));
+      if (warm?.inside && !this.surveys.has(folder)) {
+        this.surveys.set(folder, { at: 0, on, base: cwd, preview: true, repos: warm.inside.map(root => ({ root, kind: "inside" })) });
+      }
+      if (this.preview || warm?.inside) cx.notify();
+    }
+    const request = this.loading = {};
+    this.stale = false; this.last = Date.now();
     cx.spawn(async (cx) => {
-      try { await this.read(cwd, on, context); }
-      catch (e) { if (this.key() === context) this.error = String(e?.message ?? e); }
-      this.loading = false; this.cost = Date.now() - this.last;
+      try { await this.read(cwd, on, context, cx); }
+      catch (e) { if (this.loading === request && this.key() === context) this.error = String(e?.message ?? e); }
+      if (this.loading !== request) return;
+      this.loading = null; this.cost = Date.now() - this.last;
       if (this.again) { this.again = false; this.stale = true; }
       cx.notify();
       if (this.key() === context) this.watch(cx);
     });
   }
 
-  async read(cwd, on, context) {
+  async read(cwd, on, context, cx) {
     const folder = this.folder(), chosen = this.choice[folder];
-    const at = await ops.probe(chosen ?? cwd, on);
-    if (this.key() !== context) return;
+    const request = this.loading, current = () => this.loading === request && this.key() === context;
+    // With a remembered selection the picker and the selected checkout can
+    // load independently. Without one, inspect also returns any children.
+    if (chosen) this.survey(cwd, on, folder, cx);
+    const { at, inside, status, refs, stashes, remotes, trees } = await ops.inspect(chosen ?? cwd, on, chosen ? 0 : DIRECT);
+    if (!current()) return;
     if (!at) {
+      this.preview = null;
+      previews.delete(this.snapshotKey);
       // The repository chosen is gone: back to the folder's own. Or the folder is in none:
       // the first one under it is shown, and the others are in the header's list.
-      const under = chosen ? [] : (await ops.below(cwd, on, DEPTH)).filter((d) => !this.bad.has(d));
-      if (this.key() !== context) return;
+      let under = chosen ? [] : inside.filter(d => !this.bad.has(d));
+      if (!chosen) {
+        const shallow = under.length > 0;
+        // Don't offer Init or Clone until deeper projects have been ruled out.
+        if (!shallow) under = (await ops.below(cwd, on, DEPTH)).filter(d => !this.bad.has(d));
+        if (!current()) return;
+        const entry = this.saveSurvey(folder, on, cwd, null, [], under);
+        if (shallow) this.scanDeeper(folder, entry, cx);
+      }
       // One that can't be read is not tried again: it would be chosen, fail, and be chosen.
       if (chosen) { this.bad.add(chosen); delete this.choice[folder]; } else if (under.length) this.choice[folder] = under[0];
       if (chosen || under.length) { this.remember("choice", JSON.stringify(this.choice)); this.stale = true; return; }
@@ -434,28 +521,15 @@ export default class GitPanel {
       this.error = null;
       return;
     }
-    this.survey(cwd, on, folder);
-    const ask = (args) => exec("git", [...git.READ, ...args], { cwd: at.root, on });
-    const [status, refs, stashes, remotes, unstaged, staged, trees] = await Promise.all([
-      ask(git.statusArgs), ask(git.refArgs), ask(git.stashArgs), ask(["remote"]),
-      ask(["diff", "--numstat", "-z", "--no-renames"]), ask(["diff", "--cached", "--numstat", "-z", "--no-renames"]),
-      ask(["-c", "core.quotepath=false", "worktree", "list", "--porcelain"]),
-    ]);
-    if (status.code !== 0) throw new Error(status.stderr.trim() || "git status failed");
-    if (this.key() !== context) return;
-    const st = git.parseStatus(status.stdout), dirty = st.staged.length + st.unstaged.length > 0;
-    // The page asked for when this read began: "Load more" may ask for the next one meanwhile.
-    const limit = this.limit;
-    const stamp = `${git.hash(refs.stdout)}:${git.hash(stashes.stdout)}:${st.oid}:${st.branch}:${dirty}:${limit}`;
-    let log = null;
-    let merged = null;
-    if (stamp !== this.stamp || at.root !== this.root) {
-      // With the log, since both change only when a ref or HEAD moves. Merged into the commit
-      // the status named, not into `HEAD`, which may have moved since. Before the first commit
-      // there is none: no branch is marked then.
-      [log, merged] = await Promise.all([ask(git.logArgs(limit, Boolean(st.oid))), git.oid(st.oid) ? ask(git.mergedArgs(st.oid)) : null]);
-      if (this.key() !== context) return;
-    }
+    if (!chosen) this.survey(cwd, on, folder, cx, at.root);
+    const st = git.parseStatus(status), dirty = st.staged.length + st.unstaged.length > 0;
+    const stamp = `${git.hash(refs)}:${st.oid}:${st.branch}`;
+    const changed = stamp !== this.stamp || at.root !== this.root;
+    const cached = recent(this.snapshotKey);
+    const page = cached?.root === at.root && cached.stamp === stamp ? cached.page : null;
+    this.preview = null;
+    this.stamp = stamp;
+    cachePreview(this.snapshotKey, { ...summary(at.root, st), stamp, page });
     // Another repository's Refs list starts with no filter and its long sections cut. Not in
     // `reset()`: that runs for every other folder of the same repository too, and a `cd` in a
     // terminal would empty what was typed. A test window's filter (`given`) comes back.
@@ -470,46 +544,207 @@ export default class GitPanel {
       const available = new Set(group?.files.map(f => f.path));
       for (const path of this.selection.paths) if (!available.has(path)) this.selection.paths.delete(path);
     }
-    this.worktrees = trees.code === 0 ? worktrees(trees.stdout) : [];
-    this.stats = { unstaged: git.parseNumstat(unstaged.stdout), staged: git.parseNumstat(staged.stdout) };
-    this.remoteNames = remotes.stdout.split("\n").filter(Boolean);
-    if (log) {
-      const r = git.parseRefs(refs.stdout, this.remoteNames);
+    this.worktrees = worktrees(trees);
+    this.remoteNames = remotes.split("\n").filter(Boolean);
+    this.stashes = git.parseStashes(stashes);
+    if (changed) {
+      const r = git.parseRefs(refs, this.remoteNames);
       this.heads = r.heads; this.remotes = r.remotes; this.tags = r.tags.sort((a, b) => b.time - a.time);
-      this.stashes = git.parseStashes(stashes.stdout);
-      this.merged = merged?.code === 0 ? git.parseMerged(merged.stdout) : new Map();
-      this.history(log.code === 0 ? git.parseLog(log.stdout) : [], dirty, limit);
-      this.stamp = stamp;
+      this.graphRequest = null; this.mergeRequest = null;
+      this.merged = new Map(); this.mergedStamp = null;
+      this.page = page;
+      this.commits = []; this.rows = []; this.index = new Map(); this.more = false;
     }
+    this.graphError = null;
+    this.statsReady = false; this.statsRequest = null;
+    if (this.page && (changed || Boolean(this.commits[0]?.loose) !== Boolean(dirty && st.oid))) this.history();
     // What was selected may be gone: a commit rewritten, the last change committed.
     if (this.offer && this.offer.branch !== st.branch) this.offer = null;
     if (this.sel?.kind === "work" && !dirty && !this.offer) this.sel = null;
+    if (this.sel?.kind === "stash" && !this.stashes.some((s) => s.sha === this.sel.sha)) this.sel = null;
+    if (!this.sel && dirty) this.sel = { kind: "work" };
+    this.readView(cx);
+  }
+
+  // Independent readers publish as soon as they finish. The request objects
+  // are discarded on checkout/ref changes, including switching away and back.
+  readView(cx) {
+    if (!this.root) return;
+    if (this.view === "refs") {
+      if (!this.status.oid || this.mergedStamp === this.stamp || this.mergeRequest) return;
+      const request = this.mergeRequest = {}, oid = this.status.oid;
+      cx.spawn(async cx => {
+        try {
+          const r = await this.readGit(git.mergedArgs(oid));
+          if (this.mergeRequest !== request || r.code) return;
+          this.merged = git.parseMerged(r.stdout);
+          this.mergedStamp = this.stamp;
+        } catch { /* optional branch badges */ }
+        finally { if (this.mergeRequest === request) { this.mergeRequest = null; cx.notify(); } }
+      });
+      return;
+    }
+    if (this.view === "graph") {
+      if (!this.page) this.readPage(cx);
+      else this.selectHistory(cx);
+    }
+    if (this.view === "work" || this.sel?.kind === "work") this.countLines(cx);
+  }
+
+  readGit(args) { return exec("git", [...git.READ, ...args], { cwd: this.root, on: this.on }); }
+
+  countLines(cx) {
+    if (this.statsReady || this.statsRequest) return;
+    const st = this.status;
+    const work = st.unstaged.some(f => f.mark !== "U"), staged = st.staged.length > 0;
+    if (!work && !staged) {
+      this.stats = { unstaged: {}, staged: {} };
+      this.statsReady = true;
+      return;
+    }
+    const request = this.statsRequest = {};
+    cx.spawn(async cx => {
+      try {
+        const [a, b] = await Promise.all([
+          work ? this.readGit(["diff", "--numstat", "-z", "--no-renames"]) : null,
+          staged ? this.readGit(["diff", "--cached", "--numstat", "-z", "--no-renames"]) : null,
+        ]);
+        if (this.statsRequest !== request) return;
+        this.stats = { unstaged: git.parseNumstat(a?.stdout ?? ""), staged: git.parseNumstat(b?.stdout ?? "") };
+        this.statsReady = true;
+      } catch { /* leave the file list usable without line counts */ }
+      finally { if (this.statsRequest === request) { this.statsRequest = null; cx.notify(); } }
+    });
+  }
+
+  readPage(cx) {
+    if (this.graphRequest || !this.root || (this.page && !this.more)) return;
+    const previous = this.page, request = this.graphRequest = {};
+    this.graphError = null;
+    cx.spawn(async cx => {
+      try {
+        const args = git.logArgs(git.PAGE + 1, Boolean(this.status.oid), previous?.items.length);
+        const result = await this.readGit(args);
+        if (this.graphRequest !== request) return;
+        if (result.code) throw new Error(result.stderr.trim() || "Could not read history");
+        const page = git.historyPage(previous, git.parseLog(result.stdout));
+        if (!page) {
+          // A different commit now spans the boundary. Recheck HEAD and refs.
+          this.graphRequest = null;
+          this.stamp = null;
+          previews.delete(this.snapshotKey);
+          this.refresh(cx);
+          return;
+        }
+        this.page = page;
+        this.history();
+        const cached = recent(this.snapshotKey);
+        if (!previous && cached?.stamp === this.stamp && result.stdout.length < 256 * 1024) cached.page = page;
+        this.graphRequest = null;
+        if (this.view === "graph") this.selectHistory(cx);
+      } catch (error) {
+        if (this.graphRequest === request) this.graphError = String(error?.message ?? error);
+      } finally {
+        if (this.graphRequest === request) this.graphRequest = null;
+        cx.notify();
+      }
+    });
+  }
+
+  selectHistory(cx) {
+    if (this.target) {
+      const sha = this.target;
+      if (!this.index.has(sha) && this.more && this.page.items.length < 1000) return this.readPage(cx);
+      this.target = null;
+      if (this.index.has(sha)) return this.pick({ kind: "commit", sha }, true);
+      this.say("That commit isn't in the loaded history. Load more in the graph.");
+    }
+    const st = this.status;
     // Of two commits compared, the one still there stays selected by itself.
     if (this.sel?.kind === "commit" && this.sel.other && !this.index.has(this.sel.other)) this.sel = { kind: "commit", sha: this.sel.sha };
     if (this.sel?.kind === "commit" && !this.index.has(this.sel.sha)) this.sel = this.sel.other ? { kind: "commit", sha: this.sel.other } : null;
-    if (this.sel?.kind === "stash" && !this.stashes.some((s) => s.sha === this.sel.sha)) this.sel = null;
-    if (!this.sel) this.sel = dirty ? { kind: "work" } : st.oid && this.index.has(st.oid) ? { kind: "commit", sha: st.oid } : null;
+    if (!this.sel && st.oid && this.index.has(st.oid)) this.sel = { kind: "commit", sha: st.oid };
     if (this.sel?.kind === "commit") this.load(this.sel.sha);
     this.between();
+  }
+
+  // A remounted panel can paint the last folder's sibling names on its first
+  // frame. Never restore a checkout or Git status. at: 0 forces a new survey.
+  restoreStrip(text) {
+    if (!text) return;
+    try {
+      const { folder, at, names, wsl } = JSON.parse(text);
+      const { cwd, on } = JSON.parse(folder);
+      if (wsl !== this.wsl || !Number.isFinite(at) || Math.abs(Date.now() - at) >= SURVEY_EVERY ||
+          !Array.isArray(names) || names.length < 2 || names.length > STRIP_MOST ||
+          !names.every(name => typeof name === "string" && name && name !== "." && name !== ".." && !/[\\/\0\r\n]/.test(name))) return;
+      const repos = names.map(name => ({ root: cwd + "/" + name, kind: "inside" }));
+      if (!repos.some(r => r.root === this.choice[folder])) return;
+      this.stripFolder = folder;
+      this.surveys.set(folder, { at: 0, on, base: cwd, repos, preview: true });
+    } catch { /* Ignore a damaged preference. */ }
   }
 
   // The repositories there are to choose from, for the folder the pane is in: the one it is
   // in, those that one is inside of, and those under it. Looked for once in a while, apart
   // from the reading of the one shown.
-  survey(cwd, on, folder) {
-    const had = this.surveys.get(folder);
-    if (had && Date.now() - had.at < SURVEY_EVERY) return;
-    const entry = had ?? { repos: [] };
-    entry.at = Date.now(); entry.on = on;
+  saveSurvey(folder, on, dir, here, outside, inside) {
+    const repos = [
+      ...outside.map(root => ({ root, kind: "around" })),
+      ...(here ? [{ root: here, kind: "here" }] : []),
+      ...inside.map(root => ({ root, kind: "inside" })),
+    ];
+    const at = Date.now();
+    if (!here && inside.length > 1 && inside.length <= STRIP_MOST && inside.every(root => root === dir + "/" + base(root))) {
+      this.stripFolder = folder;
+      this.remember("repositoryStrip", JSON.stringify({ folder, at, names: inside.map(base), wsl: this.wsl }));
+    } else if (folder === this.stripFolder) {
+      this.stripFolder = null;
+      this.remember("repositoryStrip", "");
+    }
+    if (!repos.length) { this.surveys.delete(folder); return; }
+    const entry = { at, on, base: dir, repos, states: this.surveys.get(folder)?.states };
     this.surveys.set(folder, entry);
     if (this.surveys.size > 30) this.surveys.delete(this.surveys.keys().next().value);
-    this.spawn(async (cx) => {
+    return entry;
+  }
+
+  // The visible list starts with direct children. Keep them first when the
+  // deeper scan or an ancestor lookup finishes, without changing selection.
+  scanDeeper(folder, entry, cx) {
+    const { base: dir, on, repos } = entry;
+    const here = repos.find(r => r.kind === "here")?.root;
+    const first = repos.filter(r => r.kind === "inside").map(r => r.root);
+    if (first.length >= 80 && !here) return;
+    cx.spawn(async cx => {
+      const [outside, deep] = await Promise.all([here ? ops.around(here, on) : [], ops.below(dir, on, DEPTH)]);
+      if (this.surveys.get(folder) !== entry) return;
+      const inside = [...new Set([...first, ...deep.filter(d => !this.bad.has(d))])].slice(0, 80);
+      if (!outside.length && inside.length === first.length) return;
+      this.saveSurvey(folder, on, dir, here, outside, inside);
+      cx.notify();
+    });
+  }
+
+  survey(cwd, on, folder, cx, knownRoot) {
+    const had = this.surveys.get(folder);
+    if (had && Date.now() - had.at < SURVEY_EVERY) return;
+    const entry = { repos: [], ...had, at: Date.now(), on };
+    this.surveys.set(folder, entry);
+    if (this.surveys.size > 30) this.surveys.delete(this.surveys.keys().next().value);
+    cx.spawn(async (cx) => {
       try {
-        const here = (await ops.probe(cwd, on))?.root ?? null, base = here ?? cwd;
-        const [outside, inside] = await Promise.all([here ? ops.around(here, on) : [], ops.below(base, on, DEPTH)]);
-        entry.base = base;
-        entry.repos = [...outside.map((root) => ({ root, kind: "around" })), ...(here ? [{ root: here, kind: "here" }] : []), ...inside.map((root) => ({ root, kind: "inside" }))];
-      } catch { /* the list stays as it was */ }
+        const found = knownRoot ? null : await ops.inspect(cwd, on, DIRECT, false);
+        const here = knownRoot ?? found.at?.root;
+        const first = here ? await ops.below(here, on, DIRECT) : found.inside;
+        const more = here || first.length;
+        const inside = more ? first : await ops.below(cwd, on, DEPTH);
+        if (this.surveys.get(folder) !== entry) return;
+        const saved = this.saveSurvey(folder, on, here ?? cwd, here, [], inside);
+        if (more) this.scanDeeper(folder, saved, cx);
+      } catch {
+        if (entry.preview && this.surveys.get(folder) === entry) this.surveys.delete(folder);
+      }
       cx.notify();
     });
   }
@@ -519,22 +754,28 @@ export default class GitPanel {
   // a while and only while the panel is on screen (`tick()`).
   peek(now, cx) {
     const survey = this.surveys.get(this.folder());
-    if (!survey || survey.repos.length < 2 || survey.peeking) return;
+    if (!this.root || !survey || survey.preview || survey.repos.length < 2 || survey.peeking) return;
     if (now - (survey.peekedAt ?? 0) < Math.max(PEEK_EVERY, (survey.peekCost ?? 0) * 10)) return;
     survey.peeking = true;
-    const on = survey.on ?? null, roots = survey.repos.slice(0, PEEK_MOST).map((r) => r.root);
+    const on = survey.on ?? null, active = this.root, states = { [active]: stands(this.status) };
+    const roots = survey.repos.slice(0, PEEK_MOST).map((r) => r.root).filter(root => root !== active);
     cx.spawn(async (cx) => {
-      const began = Date.now(), states = {};
+      const began = Date.now();
       try {
-        for (let i = 0; i < roots.length; i += PEEK_AT_ONCE) {
-          await Promise.all(roots.slice(i, i + PEEK_AT_ONCE).map(async (root) => {
-            try {
-              const r = await exec("git", [...git.READ, ...git.statusArgs], { cwd: root, on, timeout: 10000 });
-              if (r.code === 0) states[root] = stands(git.parseStatus(r.stdout));
-            } catch { /* left out: the list shows it without */ }
-          }));
+        const results = await ops.statuses(roots, on);
+        if (this.surveys.get(this.folder()) !== survey) return;
+        for (const [root, status] of results) {
+          if (root === this.root) continue;
+          states[root] = stands(status);
+          const key = previewKey(this.wsl, on, root);
+          const old = recent(key);
+          if (!old || old.time < began) {
+            const same = old?.branch === status.branch && old?.oid === status.oid;
+            cachePreview(key, { ...summary(root, status), stamp: same ? old.stamp : null, page: same ? old.page : null });
+          }
         }
-      } finally {
+      } catch { /* Other repositories remain selectable if their status is unavailable. */ }
+      finally {
         survey.states = states; survey.peekedAt = Date.now(); survey.peekCost = Date.now() - began; survey.peeking = false;
       }
       cx.notify();
@@ -557,12 +798,11 @@ export default class GitPanel {
     this.stale = true;
   }
 
-  // The rows of the graph, from the commits read (`limit`: as many as were asked for). What is
-  // not committed yet is a row of its own on top, hanging from HEAD.
-  history(commits, dirty, limit) {
+  // Keep the synthetic working row outside the paged Git records.
+  history() {
+    const commits = this.page.items.slice(), dirty = this.status.staged.length || this.status.unstaged.length;
     const head = this.status.oid;
-    this.more = commits.length >= limit && limit < MOST;
-    this.paged = limit;
+    this.more = Boolean(this.page.next) && commits.length < MOST;
     if (dirty && head) commits.unshift({ sha: WORK, parents: [head], loose: true, subject: "Uncommitted changes", time: 0, author: "" });
     const placed = lanes(commits);
     this.commits = commits; this.rows = placed.rows; this.width = Math.max(1, Math.min(placed.width, LANES));
@@ -700,7 +940,7 @@ export default class GitPanel {
   }
 
   async act(r, cx) {
-    if (this.context !== this.key()) return;
+    if (this.preview || this.context !== this.key()) return;
     if (r.op === "init" || r.op === "clone") {
       if (this.busy || this.where().cwd !== r.root) return;
       const context = this.context;
@@ -748,8 +988,15 @@ export default class GitPanel {
       this.pane(DIFF, { root: this.root, source: { kind: "branch", branch: r.branch, base: r.base } }, r.tab);
       return;
     }
-    if (r.op === "show") { this.go(r.sha, true); return; }
+    if (r.op === "show") { this.go(r.sha, true, cx); return; }
     if (r.op === "compare") {
+      // The full graph knows both endpoints even when the sidebar is still
+      // on Changes, or has not requested the page containing these commits.
+      if (typeof r.selectedOlder === "boolean" && git.oid(r.sha) && git.oid(r.with) && r.sha !== r.with) {
+        const [from, to] = r.selectedOlder ? [r.with, r.sha] : [r.sha, r.with];
+        this.pane(DIFF, { root: this.root, source: { kind: "compare", from, to, title: short(from) + " → " + short(to) } }, r.tab);
+        return;
+      }
       // With the commit that was selected when the menu opened, if both are still shown. The
       // menu's choice is a command, where a click on a row only selects: Git Diff opens on
       // the first file that differs, in the tab the menu was opened in.
@@ -1085,11 +1332,14 @@ export default class GitPanel {
   // Selects the commit a branch or a tag leads to. `graph`: and goes to it in the graph. A
   // click in the Refs view stays there: a second click must find the same row (it switches).
   // There a commit that was not read is only not selected: nothing was asked to be shown.
-  go(sha, graph) {
+  go(sha, graph, cx) {
+    if (graph && !this.index.has(sha)) {
+      this.target = sha;
+      this.setView("graph", cx);
+      return;
+    }
     if (!this.index.has(sha)) {
-      if (graph) this.note = { error: `That commit is not among the ${this.commits.length} read: load more in the graph`, at: Date.now() };
-      // The stash that was shown is not what was clicked: its files go, as for any other row.
-      else if (this.sel?.kind === "stash") this.unpick();
+      this.sel = { kind: "commit", sha };
       return;
     }
     if (graph) this.setView("graph");
@@ -1106,18 +1356,20 @@ export default class GitPanel {
     return s.offset().y + view >= high - Math.max(view, ROW * 20);
   }
 
-  // The next page of the log, once: not again until a read has brought this one (`paged`), and
-  // nothing when the log was read whole.
+  // Appending a page never re-runs status, refs or line counts.
   loadMore(cx) {
-    if (!this.more || this.paged !== this.limit || this.limit >= MOST) return;
-    this.limit = Math.min(MOST, this.limit + PAGE);
-    this.stale = true;
-    this.refresh(cx);
+    if (!this.more || this.graphRequest) return;
+    this.readPage(cx);
     cx.notify();
   }
 
-  setView(view) {
+  setView(view, cx) {
     this.view = view;
+    if (view !== "graph") this.target = null;
+    if (this.root) {
+      if (cx) this.readView(cx);
+      else this.spawn(cx => { if (this.view === view) this.readView(cx); cx.notify(); });
+    }
     this.hot = null;
     this.remember("view", view);
   }
@@ -1303,7 +1555,7 @@ export default class GitPanel {
     // Its count, keys and lane geometry must all come from the same read.
     const commits = this.commits, rows = this.rows, pills = this.pills, n = commits.length, root = this.root, on = this.on;
     const pair = this.pair(), end = (sha) => (!pair ? null : sha === pair.from.sha ? "from" : sha === pair.to.sha ? "to" : null);
-    if (!n) return div().flex_1().min_h(0).p(14).text_color(t.dim).child(this.error ?? (this.loading ? "Reading the repository…" : "No commits yet"));
+    if (!n) return div().flex_1().min_h(0).p(14).text_color(t.dim).child(this.error ?? this.graphError ?? (this.graphRequest || this.loading ? "Reading the repository…" : "No commits yet"));
     return v_flex().flex_1().min_h(0)
       // The wheel near the end reads the next page; the "Load more" row is there as well.
       .child(div().flex_1().min_h(0).relative()
@@ -1323,7 +1575,7 @@ export default class GitPanel {
             const adding = this.adding;
             this.adding = false;
             if (root !== this.root || on !== this.on || !this.index.has(sha) && sha !== WORK) return;
-            if (sha === WORK) this.pick({ kind: "work" });
+            if (sha === WORK) { this.pick({ kind: "work" }); this.countLines(cx); }
             else if (adding) this.compare(sha);
             else this.pick({ kind: "commit", sha });
             cx.notify();
@@ -1342,7 +1594,7 @@ export default class GitPanel {
         .child(Scrollbar.vertical("git-panel").viewport_from_layout().absolute().inset_0()))
       .when(this.more, (el) => el.child(h_flex().id("git-more").flex_none().h(26).px(12).items_center().border_t(1).border_color(t.border).text_size(11.5).text_color(t.muted).cursor_pointer()
         .hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.loadMore(cx))
-        .child(this.paged === this.limit ? `${n} commits shown · Load more` : `${n} commits shown · Loading more…`)));
+        .child(this.graphError ? "Could not load history · Retry" : `${this.page.items.length} commits shown · ${this.graphRequest ? "Loading more…" : "Load more"}`)));
   }
 
   // A small button with an icon: `o.label` beside it, `o.spin` while it runs.
@@ -1363,7 +1615,22 @@ export default class GitPanel {
     if (!cwd) return box.child("Open a folder to use source control.");
     const current = this.context === this.key();
     if (current && this.error) return box.child(this.error);
-    if (!current || !this.noRepository) return box.child("Checking for a Git repository…");
+    // Render a read-only preview. No controls, requests or drafts are bound
+    // to the cached paths before the checkout is verified.
+    const cached = current ? this.preview : null;
+    if (cached?.inside) return box.child("Checking for a Git repository…");
+    if (cached) {
+      const branch = cached.branch ?? (cached.oid ? short(cached.oid) : "HEAD");
+      const rows = v_flex().w_full().min_w(0).gap(5).text_size(12);
+      rows.child(h_flex().gap(5).items_center().child(svg(CHROME("git-branch")).size(13))
+        .child(div().truncate().child(branch)).child(div().text_color(t.dim).child("Changes " + cached.changes)));
+      if (this.view === "graph") for (const c of cached.page?.items.slice(0, 9) ?? []) {
+        rows.child(div().truncate().child(short(c.sha) + "  " + c.subject));
+      }
+      for (const f of cached.files) rows.child(div().truncate().child(f.mark + "  " + f.path));
+      return box.child(rows);
+    }
+    if (!current || !this.noRepository) return box.child(this.choice[this.folder()] ? "Reading changes…" : "Checking for a Git repository…");
 
     const click = open => (_event, cx) => {
       cx.stop_propagation();
@@ -1388,26 +1655,27 @@ export default class GitPanel {
   head(t) {
     const st = this.status, h = this.current(), to = this.pushTarget(), count = stands(st).changes;
     const note = this.note;
-    const name = this.root ? base(this.root) : "";
-    const survey = this.surveys.get(this.folder()), repos = survey?.repos ?? [], many = Boolean(this.root) && repos.length > 1;
+    const folder = this.folder(), active = this.root ?? this.choice[folder] ?? this.preview?.root;
+    const name = active ? base(active) : "";
+    const survey = this.surveys.get(folder), repos = survey?.repos ?? [], many = Boolean(active || survey?.preview) && repos.length > 1;
     const states = many ? this.states(survey) : {}, strip = many && repos.length <= STRIP_MOST;
     const branch = st.branch ?? (st.oid ? `detached at ${short(st.oid)}` : this.root ? "no commits yet" : "");
     const tab = (view, label) => div().id(`git-view-${view}`).px(9).h(22).flex().items_center().rounded(6).text_size(11.5).cursor_pointer()
       .when(this.view === view, (e) => e.bg(t.selected).text_color(t.foreground)).when(this.view !== view, (e) => e.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
-      .on_click((_e, cx) => { this.setView(view); cx.notify(); }).child(label);
+      .on_click((_e, cx) => { this.setView(view, cx); cx.notify(); }).child(label);
     const bare = this.bare;
     const menu = () => this.menu({ kind: "repo", name });
     return v_flex().flex_none().when(!bare, (e) => e.border_b(1).border_color(t.border))
       .child(h_flex().id("git-head").h(36).px(10).gap(5).items_center().on_mouse_down("right", menu)
         .child(div().font_semibold().text_size(11).text_color(t.muted).child("SOURCE CONTROL"))
-        .child(many
+        .child(many && this.root
           ? h_flex().id("git-repo").flex_shrink(1).min_w(0).h(24).px(6).gap(3).items_center().rounded(6).text_size(11.5).text_color(t.muted).cursor_pointer().tooltip(`${repos.length} repositories here: choose which one to show`)
             .hover((s) => s.bg(t.hover).text_color(t.foreground))
             .on_click(() => this.menu({ kind: "repos", repos, base: survey.base, states }))
             .child(div().min_w(0).truncate().child(name)).child(svg(CHROME("chevron-down")).size(11).flex_none())
           : div().flex_shrink(1).min_w(0).truncate().text_size(11.5).text_color(t.dim).child(name))
         .child(div().flex_1())
-        .child(this.button(t, "git-refresh", ICON("fetch"), "Refresh", cx => this.refresh(cx), { spin: Boolean(this.loading) }))
+        .child(this.button(t, "git-refresh", ICON("fetch"), "Refresh", cx => this.rescan(cx), { spin: Boolean(this.loading) }))
         .when(Boolean(this.root), e => e.child(this.button(t, "git-more", ICON("more"), "More actions", menu))))
       .when(strip, (e) => e.child(h_flex().flex_wrap().px(12).pb(6).gap(4).children(repos.map((r, i) => this.chip(t, r, i, states[r.root])))))
       .when(Boolean(this.root), (e) => e.child(h_flex().h(32).px(12).pb(6).gap(8).items_center()
@@ -1459,7 +1727,7 @@ export default class GitPanel {
   // One of the folder's repositories in the strip: its name, a dot when it has changes, and
   // how far it is ahead of its upstream and behind it. A click shows it.
   chip(t, r, i, st) {
-    const shown = r.root === this.root;
+    const shown = r.root === (this.root ?? this.choice[this.folder()]);
     const tip = [r.root, st?.branch ? `on ${st.branch}` : null, st ? (st.changes ? `${st.changes} changed` : "nothing to commit") : null].filter(Boolean).join(" · ");
     return h_flex().id(`git-chip-${i}`).flex_none().max_w(170).h(22).px(7).gap(4).items_center().rounded(6).text_size(11.5).cursor_pointer().tooltip(tip)
       .when(shown, (e) => e.bg(t.selected).text_color(t.foreground))
@@ -1606,7 +1874,7 @@ export default class GitPanel {
           out.push(this.line(t, id, {
             icon: ICON("tag"), name: tag.name, selected: selected(tag.sha), after,
             click: () => this.go(tag.sha), menu,
-            acts: () => [this.button(t, `${id}-show`, ICON("graph"), "Show in Graph", () => this.go(tag.sha, true)), more(id, menu)],
+            acts: () => [this.button(t, `${id}-show`, ICON("graph"), "Show in Graph", cx => this.go(tag.sha, true, cx)), more(id, menu)],
           }));
         } else {
           const x = row.item, same = { refs: [[x.ref, x.sha]] }, on = this.sel?.kind === "stash" && this.sel.sha === x.sha;
@@ -1628,7 +1896,7 @@ export default class GitPanel {
       .child(filtering ? `No branch, tag or stash matches “${this.query.trim()}”` : this.loading ? "Reading the repository…" : "No branches yet"));
     // The mouse's back button goes back to the graph.
     return v_flex().id("git-refs-view").flex_1().min_h(0)
-      .on_mouse_down("back", (_e, cx) => { this.setView("graph"); cx.notify(); })
+      .on_mouse_down("back", (_e, cx) => { this.setView("graph", cx); cx.notify(); })
       .child(this.finder(t))
       .child(div().flex_1().min_h(0).relative()
         .child(v_flex().id("git-refs").absolute().inset_0().overflow_y_scroll().px(6).pb(6).children(out))
@@ -1832,7 +2100,7 @@ export default class GitPanel {
 
   detail(t) {
     const s = this.sel;
-    if (!s) return div().p(14).text_size(12).text_color(t.dim).child(this.root ? "Select a commit to see what it changed" : "");
+    if (!s) return div().p(14).text_size(12).text_color(t.dim).child(this.root && !this.loading ? "Select a commit to see what it changed" : "");
     if (s.kind === "work") return this.work(t);
     if (s.kind === "stash") {
       const stash = this.stashes.find((x) => x.sha === s.sha);

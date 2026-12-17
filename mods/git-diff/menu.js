@@ -84,7 +84,8 @@ function rows(m) {
     if (branches.length === 1) out.push(copy("Copy Branch Name", branches[0]));
     else for (const name of branches) out.push({ ...copy(`Copy ${name}`, name), tip: name });
     // What changed between the commit selected in the graph and this one, opened in Git Diff.
-    if (m.selected && m.selected !== m.sha) out.push({ label: "Compare with Selected Commit", icon: "graph", rule: true, act: ask({ op: "compare", sha: m.sha, with: m.selected, tab: m.tab }) });
+    if (m.selected && m.selected !== m.sha) out.push({ label: "Compare with Selected Commit", icon: "graph", rule: true,
+      act: ask({ op: "compare", sha: m.sha, with: m.selected, selectedOlder: m.selectedOlder, tab: m.tab }) });
     // At the commit HEAD is on, a new branch can be switched to without touching a file.
     out.push({ label: "New Branch Here…", icon: "branch", rule: true, act: naming({ what: "branch", at: m.sha, go: m.sha === m.head }) });
     out.push({ label: "New Tag Here…", icon: "tag", act: naming({ what: "tag", at: m.sha }) });

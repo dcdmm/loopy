@@ -1,13 +1,15 @@
 // Repository history for Loopy. Only object IDs from Git may become revision arguments.
 import { oid } from "./review.js";
+import { PAGE, historyPage } from "./git.js";
 
-export const PAGE = 120, LIMIT = 2400, DISPLAY_LANES = 48;
-export function logArgs(all, limit) {
+export { PAGE, historyPage };
+export const LIMIT = 2400, DISPLAY_LANES = 48;
+export function logArgs(all, limit, skip = 0) {
   // A topological walk visits every child before any of its parents. Names and
   // subjects may contain punctuation, so all six fields have NUL boundaries.
   return ["log", "--topo-order", "--no-color", "--no-notes", "--no-show-signature",
     "--decorate=full", "-z", "--format=%H%x00%P%x00%an%x00%as%x00%D%x00%s",
-    "--max-count=" + (limit + 1), all ? "--all" : "HEAD", "--"];
+    "--max-count=" + (limit + 1), ...(skip ? ["--skip=" + skip] : []), all ? "--all" : "HEAD", "--"];
 }
 
 function labels(names) {

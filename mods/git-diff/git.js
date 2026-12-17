@@ -16,10 +16,18 @@ export const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", 
 const FIELD = "\x1f", RECORD = "\0";
 export const oid = (s) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(s || "");
 
+// Keep one extra SHA as the boundary between pages. If a branch moved while
+// scrolling, the next page can no longer be appended to this particular walk.
+export const PAGE = 100;
+export function historyPage(previous, records) {
+  if (previous && previous.next !== records[0]?.sha) return null;
+  return { items: [...(previous?.items ?? []), ...records.slice(0, PAGE)], next: records[PAGE]?.sha ?? null };
+}
+
 // The history of every branch, tag and remote branch, and of HEAD. Not `--all`: other tools
 // keep refs of their own (refs/stash, a review tool's), and their commits would show as tips
 // that belong to nothing. Before the first commit there is no HEAD to name.
-export const logArgs = (limit, head = true) => ["log", "--branches", "--tags", "--remotes", ...(head ? ["HEAD"] : []), "--date-order", `-n${limit}`,
+export const logArgs = (limit, head = true, skip = 0) => ["log", "--branches", "--tags", "--remotes", ...(head ? ["HEAD"] : []), "--date-order", `-n${limit}`, ...(skip ? [`--skip=${skip}`] : []),
   "-z", "--format=%H%x1f%P%x1f%at%x1f%an%x1f%s"];
 
 // [{ sha, parents, author, time (seconds), subject }], newest first.

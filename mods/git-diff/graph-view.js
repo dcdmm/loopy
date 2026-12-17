@@ -4,7 +4,7 @@ import { div, svg, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { parseNumstat } from "./diff.js";
 import { navigate } from "./navigation.js";
-import { tracks, source, parseLog, logArgs, PAGE, LIMIT, DISPLAY_LANES } from "./graph.js";
+import { tracks, source, parseLog, logArgs, historyPage, PAGE, LIMIT, DISPLAY_LANES } from "./graph.js";
 
 const ROW = 32, STEP = 16;
 const chrome = name => `mods/workspace-chrome/${name}.svg`;
@@ -49,7 +49,7 @@ export default class GraphView {
     this.scroll = VirtualListScrollHandle.new();
     this.filesScroll = VirtualListScrollHandle.new();
     this.all = true;
-    this.limit = PAGE;
+    this.page = null;
     this.rows = [];
     this.selected = null;
     this.base = null;
@@ -60,22 +60,24 @@ export default class GraphView {
     const request = this.request = {};
     this.error = null;
     this.loading = true;
-    if (more) this.limit = Math.min(LIMIT, this.limit * 2);
-    const limit = this.limit;
+    const previous = more ? this.page : null;
     cx.spawn(async cx => {
       try {
-        const log = await this.git(logArgs(this.all, limit));
+        const log = await this.git(logArgs(this.all, PAGE, previous?.items.length));
         if (request !== this.request) return;
         if (log.code) throw new Error(log.stderr.trim() || "Could not load Git history.");
-        const commits = parseLog(log.stdout);
-        this.more = commits.length > limit;
-        const { rows, width } = tracks(commits.slice(0, limit));
+        const page = historyPage(previous, parseLog(log.stdout));
+        if (!page) return this.refresh(cx);
+        this.page = page;
+        this.more = Boolean(page.next);
+        const { rows, width } = tracks(page.items);
         this.rows = rows;
         this.width = width;
         const here = rows.find(r => r.sha === this.selected?.sha);
         const row = here ?? rows.find(r => r.refs.some(ref => ref.type === "head")) ?? rows[0];
         if (!here) this.scroll.scroll_to_item(Math.max(0, rows.indexOf(row)), "center");
-        this.select(row, cx);
+        if (previous && here) this.selected = here;
+        else this.select(row, cx);
       } catch (e) {
         if (this.request === request) this.error = e.message ?? String(e);
       } finally {
@@ -83,6 +85,12 @@ export default class GraphView {
         cx.notify();
       }
     });
+  }
+
+  nearEnd(cx) {
+    if (!this.more || this.loading || this.rows.length >= LIMIT || this.error) return;
+    const height = this.scroll.content_size().height, view = this.scroll.viewport_size().height;
+    if (height > view && view && this.scroll.offset().y + view >= height - Math.max(view, ROW * 12)) this.refresh(cx, true);
   }
 
   select(row, cx, reveal = false) {
@@ -124,12 +132,13 @@ export default class GraphView {
     if (name === "refresh") return this.refresh(cx);
     if (name === "scope") {
       this.all = !this.all;
-      this.limit = PAGE;
+      this.page = null;
+      this.more = false;
       this.base = null;
       this.rows = []; this.selected = null;
       return this.refresh(cx);
     }
-    if (name === "more" && this.more && !this.loading && this.limit < LIMIT) return this.refresh(cx, true);
+    if (name === "more" && this.more && !this.loading && this.rows.length < LIMIT) return this.refresh(cx, true);
     if (name === "work") return viewer.take({ ...this.repo, source: { kind: "work" } }, cx);
     const row = this.selected;
     if (!row) return;
@@ -187,7 +196,7 @@ export default class GraphView {
         const row = rows[i];
         if (!row) {
           out.push(h_flex().w_full().h(ROW).items_center().px(12).cursor_pointer().text_color(t.accent)
-            .child(this.limit === LIMIT ? `Showing the newest ${LIMIT} commits` : this.loading ? "Reading…" : "Load older commits"));
+            .child(rows.length >= LIMIT ? `Showing the newest ${LIMIT} commits` : this.loading ? "Reading…" : "Load older commits"));
           continue;
         }
         const active = selected?.sha === row.sha;
@@ -217,9 +226,11 @@ export default class GraphView {
       if (row) navigate("commit-menu", {
         root: this.repo.root, on: this.repo.on ?? null, sha: row.sha, subject: row.subject,
         branches: row.refs.filter(r => r.type !== "tag").map(r => r.name), selected: selected?.sha ?? null,
+        selectedOlder: rows.indexOf(selected) > rows.indexOf(row),
       });
     });
     graph.child(summary).child(div().flex_1().min_h(0).relative()
+      .on_scroll_wheel((_e, cx) => this.nearEnd(cx))
       .child(list).child(Scrollbar.vertical("graph-list").viewport_from_layout().absolute().inset_0()));
     if (!selected) return graph;
     const choosing = this.base === selected.sha, compare = this.base && !choosing;

@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { functionsFrom, view } from "./mod-view.mjs";
+import { events, functionsFrom, view } from "./mod-view.mjs";
+import { layout as lanes } from "../mods/git-diff/lanes.js";
 import * as git from "../mods/git-diff/git.js";
 import * as diff from "../mods/git-diff/diff.js";
 import * as workflow from "../mods/git-diff/workflow.js";
@@ -23,7 +24,7 @@ function run(command, args, { cwd } = {}) {
 const exec = async (...args) => run(...args);
 const { sh } = functionsFrom(src("sh"), { exec, window: () => ({ platform: process.platform === "win32" ? "windows" : "linux" }),
   settings: () => ({}) }, ["sh"]);
-const checks = functionsFrom(src("git-guard"), { sh }, ["guard", "probe"]);
+const checks = functionsFrom(src("git-guard"), { sh }, ["guard", "probe", "PROBE", "parseProbe"]);
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "loopy scm "));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -70,6 +71,52 @@ test("WSL startup messages don't hide an ordinary folder or a real Git error", a
   await assert.rejects(denied.probe("/private"), { message: "fatal: cannot change to '/private': Permission denied" });
 });
 
+test("one panel query discovers nested repositories or reads a complete checkout, including linked worktrees", async t => {
+  const { root, cmd, init, put } = fixture(t);
+  let calls = 0;
+  const { inspect, statuses } = functionsFrom(src("ops"), { ...git, ...checks, home: () => "/unused",
+    sh: (...args) => { calls++; return sh(...args); } }, ["inspect", "statuses"]);
+  cmd("init", "-q", "two words");
+  cmd("init", "-q", "apps/one");
+  cmd("init", "-q", "node_modules/ignore");
+  const folder = await inspect(root, null, 6);
+  assert.equal(calls, 1);
+  assert.equal(folder.at, null);
+  assert.deepEqual([...folder.inside], [root + "/apps/one", root + "/two words"]);
+  assert.deepEqual([...(await inspect(root, null, 2)).inside], [root + "/two words"]);
+  assert.equal((await inspect(root, null, 0)).inside.length, 0);
+  put(".gitignore", "apps/\ntwo words/\nnode_modules/\nother tree/\n");
+  await init();
+  cmd("worktree", "add", "-q", "-b", "linked", "other tree");
+  cmd("remote", "add", "origin", root + "/two words");
+  put("file.txt", "stashed\n");
+  cmd("stash", "push", "-q", "-m", "A local stash");
+  put("file.txt", "edited\n");
+  put("quoted ' file 中文.txt", "new\n");
+  if (process.platform !== "win32") put("a\nb.txt", "new\n");
+  calls = 0;
+  const snap = await inspect(root + "/apps", null, 6);
+  assert.equal(calls, 1);
+  assert.equal(snap.at.root, root);
+  assert.equal(snap.status, cmd(...git.statusArgs));
+  assert.equal(snap.refs, cmd(...git.refArgs));
+  assert.equal(snap.stashes, cmd(...git.stashArgs));
+  assert.equal(snap.remotes, cmd("remote"));
+  assert.equal(snap.trees, cmd("-c", "core.quotepath=false", "worktree", "list", "--porcelain"));
+  const linked = await inspect(root + "/other tree", null, 0);
+  assert.equal(linked.at.common, root + "/.git");
+  assert.equal(git.parseStatus(linked.status).branch, "linked");
+  const preview = await inspect(root, null, 2, "preview");
+  assert.equal(preview.status, snap.status);
+  assert.equal(preview.refs, undefined);
+  calls = 0;
+  const reports = await statuses([root, root + "/gone", root + "/other tree"], null);
+  assert.equal(calls, 1);
+  assert.deepEqual([...reports.keys()], [root, root + "/other tree"]);
+  assert.deepEqual(reports.get(root), git.parseStatus(snap.status));
+  assert.equal(reports.get(root + "/other tree").branch, "linked");
+});
+
 test("Source Control offers confirmed setup only after checking for nested repositories", async () => {
   const calls = [], clicks = new Map(), labels = [];
   function element() {
@@ -85,13 +132,13 @@ test("Source Control offers confirmed setup only after checking for nested repos
   }
   const nested = [];
   const panel = view(src("source-control"), {
-    git, ops: { probe: async () => null, below: async () => nested },
-    div: element, h_flex: element, v_flex: element,
+    git, ops: { inspect: async () => ({ at: null, inside: nested }), below: async () => [] },
+    div: element, h_flex: element, v_flex: element, svg: element,
     confirm: (_title, _detail, _button, request) => calls.push(request),
     promptFor: request => calls.push(request),
   });
   const cwd = "/work/new folder", on = "remote";
-  Object.assign(panel, { pin: { cwd, on }, choice: {}, bad: new Set(), pending: {} });
+  Object.assign(panel, { pin: { cwd, on }, choice: {}, bad: new Set(), pending: {}, surveys: new Map() });
   panel.reset();
   panel.context = panel.key();
   panel.welcome({});
@@ -112,14 +159,256 @@ test("Source Control offers confirmed setup only after checking for nested repos
   assert.equal(calls.length, 2);
 
   panel.busy = null;
-  nested.push(cwd + "/app");
-  await panel.read(cwd, on, panel.context);
+  nested.push(cwd + "/app", cwd + "/other");
+  const { cx, settle } = events();
+  await panel.read(cwd, on, panel.context, cx);
+  await settle();
   assert.equal(panel.choice[panel.folder()], nested[0]);
   click("init-repo");
   assert.equal(calls.length, 2);
   clicks.clear();
   panel.welcome({});
   assert.equal(clicks.size, 0);
+  panel.head({});
+  assert.ok(clicks.has("git-chip-0") && clicks.has("git-chip-1"));
+  assert.ok(labels.includes("other"));
+  assert.equal(clicks.has("git-fetch"), false);
+});
+
+test("repository switches reuse discovery, show changes before history, and ignore late replies", async () => {
+  const { cx, settle } = events();
+  const cwd = "/work", a = cwd + "/a", b = cwd + "/b", calls = [], logs = [];
+  const ops = { below: async () => [], inspect: async dir => {
+    calls.push(dir);
+    if (dir === cwd) return { at: null, inside: [a, b] };
+    return { at: { root: dir }, status: "# branch.head main\0? local.txt\0", refs: "", stashes: "", remotes: "", trees: "" };
+  } };
+  const panel = view(src("source-control"), { ...workflow, git, ops, lanes, exec: async (_, args) => {
+    assert.equal(args[git.READ.length], "log");
+    return new Promise(resolve => logs.push(resolve));
+  } });
+  Object.assign(panel, { pin: { cwd, on: null }, choice: {}, pending: {}, surveys: new Map(), bad: new Set(),
+    view: "work", watch() {}, showDraft() {}, find: { value: () => "" } });
+  panel.reset();
+  panel.refresh(cx);
+  await settle();
+  assert.equal(panel.choice[panel.folder()], a);
+  const rendered = [];
+  cx.notify = () => { if (panel.root) rendered.push([panel.root, panel.sel?.kind, panel.status.unstaged[0]?.path]); };
+  for (const dir of [a, b, a]) {
+    panel.view = "graph";
+    panel.choose(dir);
+    panel.refresh(cx);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.deepEqual(calls, [cwd, a, b, a]);
+  assert.deepEqual(rendered, [a, b, a].map(dir => [dir, "work", "local.txt"]));
+  assert.equal(logs.length, 3);
+  for (const i of [2, 1, 0]) logs[i]({ code: 0, stdout: ["a".repeat(40), "", "1", "author", String(i)].join("\x1f") + "\0" });
+  await settle();
+  assert.equal(panel.root, a);
+  assert.equal(panel.commits.at(-1).subject, "2");
+  assert.equal(panel.error, null);
+});
+
+test("a remounted panel can show recent sibling names but always rechecks them before polling", async () => {
+  const { cx, settle } = events();
+  const cwd = "/home", pin = { cwd, on: null }, key = JSON.stringify(pin);
+  const calls = [];
+  const panel = view(src("source-control"), { git, ops: { below: async () => [], inspect: async (...args) => {
+    calls.push(args);
+    return { at: null, inside: ["/home/b", "/home/c"] };
+  } } });
+  Object.assign(panel, { pin, wsl: "Ubuntu", choice: { [key]: "/home/b" }, pending: {}, surveys: new Map() });
+  panel.reset();
+  panel.saveSurvey(key, null, cwd, null, [], ["/home/a", "/home/b"]);
+  const saved = panel.pending.repositoryStrip;
+  const data = JSON.parse(saved);
+  assert.deepEqual(data.names, ["a", "b"]);
+  panel.surveys.clear();
+  for (const patch of [{ at: 0 }, { wsl: "other" }, { names: ["../outside", "b"] }]) {
+    panel.restoreStrip(JSON.stringify({ ...data, ...patch }));
+    assert.equal(panel.surveys.size, 0);
+  }
+  panel.restoreStrip(saved);
+  assert.equal(panel.surveys.get(key).repos[0].root, "/home/a");
+  assert.equal(panel.root, null);
+  panel.survey(cwd, null, key, cx);
+  await settle();
+  assert.deepEqual(calls, [[cwd, null, 2, false]]);
+  assert.deepEqual(Array.from(panel.surveys.get(key).repos, r => r.root), ["/home/b", "/home/c"]);
+  panel.saveSurvey(key, null, cwd, null, [], ["/home/b"]);
+  assert.equal(panel.pending.repositoryStrip, "");
+});
+
+const nextTurn = () => new Promise(resolve => setImmediate(resolve));
+const record = n => [n.toString(16).padStart(40, "0"), "", "1", "author", String(n)].join("\x1f") + "\0";
+const snapshot = (root, branch = "main") => ({
+  at: { root }, status: "# branch.head " + branch + "\0# branch.oid " + "a".repeat(40) + "\0? local.txt\0",
+  refs: "", stashes: "", remotes: "", trees: "",
+});
+function panelHost(ops, exec) {
+  const panel = view(src("source-control"), { ...workflow, git, ops, lanes, exec });
+  Object.assign(panel, { pin: { cwd: "/work", on: null }, choice: {}, pending: {}, surveys: new Map(),
+    tasks: [], bad: new Set(), view: "work", watch() {}, showDraft() {}, find: { value: () => "" } });
+  panel.reset();
+  panel.saveSurvey(panel.folder(), null, "/work", null, [], ["/work/a", "/work/b", "/work/c"]);
+  panel.choose("/work/a");
+  return panel;
+}
+
+test("Changes skips history, Refs reads merge badges and Graph displays before slow diff stats", async () => {
+  const { cx, settle } = events(), calls = [];
+  let finishDiff;
+  const panel = panelHost({ inspect: async dir => {
+    const data = snapshot(dir);
+    data.status += "1 .M N... 100644 100644 100644 abc def file.txt\0";
+    return data;
+  } }, async (_, args) => {
+    const cmd = args[git.READ.length];
+    calls.push(cmd);
+    if (cmd === "diff") return new Promise(resolve => { finishDiff = resolve; });
+    return { code: 0, stdout: cmd === "log" ? record(9) : "" };
+  });
+  panel.refresh(cx);
+  await nextTurn();
+  assert.deepEqual(calls, ["diff"]);
+  panel.setView("graph", cx);
+  await nextTurn();
+  assert.equal(panel.commits.at(-1).subject, "9");
+  assert.deepEqual(calls, ["diff", "log"]);
+  panel.setView("refs", cx);
+  await nextTurn();
+  panel.setView("work", cx);
+  panel.setView("graph", cx);
+  finishDiff({ code: 0, stdout: "2\t4\tfile.txt\0" });
+  await settle();
+  assert.deepEqual(calls, ["diff", "log", "for-each-ref"]);
+  assert.equal(panel.stats.unstaged["file.txt"].del, 4);
+});
+
+test("SCM pagination skips the working row, reuses a bounded preview, and validates the branch on return", async () => {
+  const { cx, settle } = events(), calls = [];
+  let branch = "main", checks = 0;
+  const panel = panelHost({ inspect: async dir => { checks++; return snapshot(dir, branch); } }, async (_, args) => {
+    calls.push(args);
+    const offset = Number(args.find(a => a.startsWith("--skip="))?.slice(7) ?? 0);
+    return { code: 0, stdout: Array.from({ length: offset ? 16 : 101 }, (_, i) => record(i + offset)).join("") };
+  });
+  panel.view = "graph";
+  panel.refresh(cx);
+  await settle();
+  assert.equal(panel.commits.length, 101);
+  panel.loadMore(cx);
+  panel.loadMore(cx);
+  await settle();
+  assert.equal(checks, 1);
+  assert.equal(calls.length, 2);
+  assert.ok(calls[1].includes("--skip=100") && calls[1].includes("-n101"));
+  assert.equal(panel.commits.length, 117);
+  assert.equal(panel.more, false);
+  panel.choose("/work/b");
+  panel.refresh(cx);
+  await settle();
+  panel.choose("/work/a");
+  panel.refresh(cx);
+  assert.equal(panel.root, null);
+  assert.equal(panel.preview.branch, "main");
+  assert.equal(panel.preview.files[0].path, "local.txt");
+  assert.equal(panel.preview.page.items.length, 100);
+  await settle();
+  assert.equal(panel.root, "/work/a");
+  assert.equal(calls.length, 3);
+  branch = "feature";
+  panel.refresh(cx);
+  await settle();
+  assert.equal(calls.length, 4);
+  assert.equal(panel.status.branch, "feature");
+  panel.pin.on = "remote";
+  panel.choose("/work/a");
+  panel.saveSurvey(panel.folder(), "remote", "/work", null, [], ["/work/a"]);
+  panel.refresh(cx);
+  assert.equal(panel.preview, undefined);
+  await settle();
+});
+
+test("the direct list arrives before a deep search and one batch omits the active repository", async () => {
+  const { cx, settle } = events(), calls = [];
+  let finishScan;
+  const panel = panelHost({
+    inspect: async dir => dir === "/work" ? { inside: ["/work/a", "/work/b"], at: null } : snapshot(dir),
+    below: async () => new Promise(resolve => { finishScan = resolve; }),
+    statuses: async roots => {
+      calls.push([...roots]);
+      return new Map(roots.map(root => [root, git.parseStatus(snapshot(root).status)]));
+    },
+  });
+  panel.choice = {};
+  panel.refresh(cx);
+  await nextTurn();
+  assert.equal(panel.choice[panel.folder()], "/work/a");
+  panel.choose("/work/b");
+  panel.refresh(cx);
+  await nextTurn();
+  assert.equal(panel.root, "/work/b");
+  finishScan(["/work/a", "/work/b", "/work/deeper/c"]);
+  await settle();
+  panel.peek(Date.now(), cx);
+  panel.peek(Date.now(), cx);
+  await settle();
+  assert.deepEqual(calls, [["/work/a", "/work/deeper/c"]]);
+  assert.equal(panel.root, "/work/b");
+  assert.equal(panel.surveys.get(panel.folder()).states["/work/deeper/c"].changes, 1);
+});
+
+test("the full graph can compare two commits when the sidebar hasn't loaded any history", async () => {
+  const panel = panelHost({ inspect: async root => snapshot(root) }, () => assert.fail("unexpected history read"));
+  const { cx, settle } = events();
+  panel.refresh(cx);
+  await settle();
+  let menu, diff;
+  panel.menu = data => { menu = data; };
+  panel.pane = (name, data) => { diff = data.source; };
+  const commit = { root: panel.root, sha: "b".repeat(40), selected: "a".repeat(40), selectedOlder: true };
+  panel.command({ name: "commit-menu", commit }, cx);
+  await panel.act({ op: "compare", root: panel.root, sha: menu.sha, with: menu.selected, selectedOlder: menu.selectedOlder }, cx);
+  assert.equal(diff.from, commit.selected);
+  assert.equal(diff.to, commit.sha);
+  assert.equal(panel.commits.length, 0);
+});
+
+test("the tab strip preloads one stable local project only while Git is hidden", async () => {
+  const { cx, settle } = events(), calls = [], timers = [], tabs = {};
+  cx.timer.after = (_ms, fn) => {
+    const timer = { fn, cancel() { this.cancelled = true; } };
+    timers.push(timer);
+    return timer;
+  };
+  const tree = { hidden: true, content: { mod: "git-diff", props: { scm: true } } };
+  const space = { active: true, folder: "/first", machine: null };
+  const { warmProject, recent, previewKey } = functionsFrom(src("source-control"), {
+    git, spaces: () => [space], panes: () => [], focused: () => null, app: () => ({ active: true }),
+    layout: () => tree, settings: () => ({ wsl: "Ubuntu" }), ops: {
+      inspect: async (...args) => { calls.push(args); return snapshot(args[0]); },
+    },
+  }, ["warmProject", "recent", "previewKey"]);
+  const warm = () => warmProject(tabs, cx, tree, { active: true });
+  warm();
+  space.folder = "/last";
+  warm(); warm();
+  assert.equal(timers.length, 2);
+  assert.ok(timers[0].cancelled);
+  timers[1].fn(cx);
+  await settle();
+  assert.deepEqual(calls, [["/last", null, 2, "preview"]]);
+  assert.equal(recent(previewKey("Ubuntu", null, "/last")).branch, "main");
+  assert.equal(recent(previewKey("Other", null, "/last")), undefined);
+  space.machine = "remote";
+  warm();
+  space.machine = null;
+  tree.hidden = false;
+  warm();
+  assert.equal(timers.length, 2);
 });
 
 test("SCM parses real staged, unstaged and new paths, keeps literal wildcard paths independent", async t => {

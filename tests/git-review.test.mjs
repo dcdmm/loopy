@@ -96,6 +96,41 @@ test("out-of-order reads cannot display the previous commit's file list", async 
   assert.equal(g.files[0].path, "new.js");
 });
 
+test("full graph appends 100 at a time without reloading selection and restarts across a moving boundary", async () => {
+  const { cx, settle } = events(), calls = [];
+  let histories = Array.from({ length: 225 }, (_, i) =>
+    [i.toString(16).padStart(40, "0"), "", "test", "2026-01-01", "", String(i)].join("\0") + "\0");
+  const g = graphView(async args => {
+    calls.push(args);
+    if (args[0] !== "log") return { code: 0, stdout: "" };
+    const offset = Number(args.find(a => a.startsWith("--skip="))?.slice(7) ?? 0);
+    assert.ok(args.includes("--max-count=101"));
+    return { code: 0, stdout: histories.slice(offset, offset + 101).join("") };
+  });
+  g.refresh(cx);
+  await settle();
+  assert.equal(g.rows.length, 100);
+  const first = g.selected.sha;
+  Object.assign(g.scroll, { content_size: () => ({ height: 3200 }), viewport_size: () => ({ height: 360 }), offset: () => ({ y: 2700 }) });
+  g.nearEnd(cx);
+  g.nearEnd(cx);
+  await settle();
+  assert.equal(g.rows.length, 200);
+  assert.equal(g.selected.sha, first);
+  assert.equal(calls.filter(a => a[0] !== "log").length, 1);
+  assert.ok(calls.at(-1).includes("--skip=100"));
+  histories = [log(8), ...histories];
+  g.command("more", cx);
+  await settle();
+  assert.ok(calls.some(a => a.includes("--skip=200")));
+  assert.equal(g.rows.length, 100);
+  assert.equal(g.rows[0].sha, sha(8));
+  for (let i = 0; i < 2; i++) { g.command("more", cx); await settle(); }
+  assert.equal(g.rows.length, 226);
+  assert.equal(new Set(g.rows.map(r => r.sha)).size, 226);
+  assert.equal(g.more, false);
+});
+
 const patch = [
   "@@ -1,5 +1,6 @@ demo",
   " same",

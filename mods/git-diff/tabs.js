@@ -1,6 +1,7 @@
 // Loopy adapts the Herdr 0.1.21 sheet tab strip for Files and Git.
 import { div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { navigate } from "./navigation.js";
+import { warmProject } from "./source-control.js";
 import { paneFrame } from "./pane-header.js";
 import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings, nextCommand } from "herdr";
@@ -236,6 +237,7 @@ export default class Tabs {
     const selected = shown[active]?.id;
     const allPanes = panes();
     const root = layout(), sidebar = findNode(root, SIDEBAR.id), w = window();
+    if (!checking()) warmProject(this, cx, root, w);
     rememberWidth(root, sidebar);
     this.syncSidebar(sidebar);
     // With the sidebar gone the sheet would touch the window's edge: give it the same margin as on the right.

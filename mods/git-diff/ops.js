@@ -33,9 +33,9 @@
 // run: then the request is refused and nothing is touched.
 
 import { exec, shared, setShared, home } from "herdr";
-import { READ, parseStatus, oid } from "./git.js";
+import { READ, statusArgs, refArgs, stashArgs, parseStatus, oid } from "./git.js";
 import { extraAction, operationActions, validName, safePath } from "./workflow.js";
-import { guard, probe } from "./git-guard.js";
+import { guard, probe, PROBE, parseProbe } from "./git-guard.js";
 import { sh } from "./sh.js";
 export { probe };
 
@@ -64,10 +64,20 @@ export function take(mine) {
 }
 
 // The repositories under a folder: the folders that hold a `.git`, as deep as $2 says, without
-// going into one that was found, into the folders of installed packages or into a site's
+// going into Git metadata, into the folders of installed packages or into a site's
 // uploaded files (`uploads`: half a million of them in one WordPress site here, five seconds
 // to walk). The script has no values in it: the folder and the depth are its arguments.
-const BELOW = 'find "$1" -maxdepth "$2" \\( -name node_modules -o -name .venv -o -name venv -o -name target -o -name vendor -o -name uploads -o -name Library -o -name .cache -o -name .Trash \\) -prune -o -name .git -print -prune 2>/dev/null | head -n 80';
+const SKIP = ["node_modules", ".venv", "venv", "target", "vendor", "uploads", "Library", ".cache", ".Trash"];
+// Check the .git entry directly, without listing every file of each project.
+// A linked worktree has a .git file. Match hidden projects too.
+const DIRECT = `
+base=\${1%/}
+for d in "$base"/* "$base"/.[!.]* "$base"/..?*; do
+  case "\${d##*/}" in .git|${SKIP.join("|")}) continue;; esac
+  if [ -e "$d/.git" ] && [ ! -L "$d" ]; then printf '%s/.git\\n' "$d"; fi
+done | head -n 80`;
+const BELOW = 'find "$1" -maxdepth "$2" \\( -name ' + SKIP.join(" -o -name ") +
+  ' \\) -prune -o -name .git -print -prune 2>/dev/null | head -n 80';
 // A folder that is not searched: a home folder, or the top of a disk, is too much to read.
 // On Windows that is a drive (`C:`), `C:/Users/<name>` or a share (`//server/share`). Compared
 // with `/` between the parts, no `/` at the end, in lower case.
@@ -79,12 +89,69 @@ const tooWide = (dir) => {
 };
 
 // The repositories inside `dir` (not `dir` itself), as their top folders, sorted.
+function children(dir, text) {
+  return text.split("\n").filter((l) => l.endsWith("/.git")).map((l) => l.slice(0, -5)).filter((d) => d && d !== dir).sort();
+}
+
 export async function below(dir, on, depth) {
   if (tooWide(dir)) return [];
   try {
-    const r = await sh(["-c", BELOW, "git-panel", dir, String(depth)], { on, timeout: 10000 });
-    return r.stdout.split("\n").filter((l) => l.endsWith("/.git")).map((l) => l.slice(0, -5)).filter((d) => d && d !== dir).sort();
+    const r = await sh(["-c", depth === 2 ? DIRECT : BELOW, "git-panel", dir, String(depth)], { on, timeout: 10000 });
+    return children(dir, r.stdout);
   } catch { return []; }
+}
+
+// One trip through the Windows/WSL bridge. If the folder has no checkout, reuse
+// the same search for both automatic selection and the repository picker.
+// Only the selected checkout needs status and refs. All parameters, including
+// the folder, travel as separate arguments. No writes use this snapshot.
+export async function inspect(dir, on, depth, selected = true) {
+  const args = [dir, depth && !tooWide(dir) ? String(depth) : "0"];
+  const reads = selected === "preview" ? [statusArgs] : selected
+    ? [statusArgs, refArgs, stashArgs, ["remote"], ["-c", "core.quotepath=false", "worktree", "list", "--porcelain"]] : [];
+  // Git uses single NULs between records. Two NULs and a newline frame
+  // complete outputs even when a path contains tabs, newlines or quotes.
+  const separator = "printf '\\000\\000\\n'";
+  const queries = reads.map((flags, i) => {
+    const argv = [...READ, ...flags].map(flag => '"${' + args.push(flag) + '}"');
+    return `git ${argv.join(" ")}${i === 0 ? " || exit 4" : ""}\n${separator}`;
+  });
+  const script = `(
+${PROBE}
+cd -P "$top" || exit 1
+${separator}
+${queries.join("\n")}
+)
+code=$?
+if [ "$code" = 3 ] && [ "$2" != 0 ]; then ${depth === 2 ? DIRECT : BELOW}; fi
+exit "$code"`;
+  const result = await sh(["-c", script, "git-inspect", ...args], { on });
+  const parts = result.stdout.split("\0\0\n");
+  const at = parseProbe({ ...result, stdout: parts[0] }, dir);
+  if (!at) return { at: null, inside: children(dir, result.stdout) };
+  if (parts.length !== reads.length + 2 || parts.pop() !== "") throw new Error("Incomplete Git output");
+  const [, status, refs, stashes, remotes, trees] = parts;
+  return { at, status, refs, stashes, remotes, trees };
+}
+
+// One local shell per refresh of the strip, even with many repositories.
+// Keep paths and flags in argv. The exit code after each status isolates a
+// vanished or inaccessible checkout without shifting the other results.
+export async function statuses(roots, on) {
+  const out = new Map();
+  if (!roots.length) return out;
+  const flags = [...READ, ...statusArgs];
+  const argv = i => '"${' + (i + 1) + '}"';
+  const script = `for root in ${roots.map((_, i) => argv(flags.length + i)).join(" ")}; do
+  if [ -e "$root/.git" ]; then git -C "$root" ${flags.map((_, i) => argv(i)).join(" ")}; else false; fi
+  printf '\\000\\000%d\\n' "$?"
+done`;
+  const result = await sh(["-c", script, "git-statuses", ...flags, ...roots], { on, timeout: 15000 });
+  const parts = result.stdout.split(/\0\0(\d+)\n/);
+  roots.forEach((root, i) => {
+    if (parts[i * 2 + 1] === "0") out.set(root, parseStatus(parts[i * 2]));
+  });
+  return out;
 }
 
 // The repositories a repository is inside of, the outermost first: at most three.

@@ -284,7 +284,10 @@ export default class GitDiff extends View {
   }
 
   tick(cx) {
-    if (this.graphOpen) return;
+    if (this.graphOpen) {
+      if (this.shown() && app()?.active !== false) this.graph.nearEnd(cx);
+      return;
+    }
     const kind = this.req?.source.kind;
     if ((kind !== "work" && kind !== "history") || !this.shown()) return;
     // While Herdr is not the active app the lists aren't read: a watch only marks them stale,
