@@ -102,14 +102,14 @@ export class ActivityBar {
       h_flex().id("activity-" + id).relative().w_full().h(40).flex_none().items_center().justify_center()
         .accessibility_label(title).tooltip(title).cursor_pointer()
         .text_color(active ? t.foreground : t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
-        .on_click(action).child(icon(glyph, 19))
+        .on_click(action).child(icon(glyph, 21))
         .when(active, el => el.child(div().absolute().left(0).top(5).bottom(5).w(2).rounded(1).bg(t.accent)));
     return v_flex().id("activity-bar").size_full().min_h(0).pt(window()?.platform === "macos" && !window()?.fullscreen ? 36 : 4)
       .pb(4).border_r(1).border_color(t.surface)
       .children(tools.map(({ id, glyph, label }) => {
         const alert = id === "projects" && waiting > 0;
         return button(id, glyph, alert ? label + " · " + waiting + " waiting" : label, () => select(id), selected === id)
-          .when(alert, el => el.child(h_flex().absolute().bottom(4).right(4).size(13).rounded(7).items_center().justify_center()
+          .when(alert, el => el.child(h_flex().absolute().bottom(2).right(2).size(13).rounded(7).items_center().justify_center()
             .bg(t.blocked).text_color(t.background).text_size(11).font_semibold().child("!")));
       }))
       .child(div().flex_1())

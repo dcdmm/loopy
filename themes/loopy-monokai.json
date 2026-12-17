@@ -45,6 +45,7 @@
     "git_added": "#a6e22e",
     "git_deleted": "#f92672",
     "git_modified": "#e6db74",
+    "git_secondary": "#a4a49e",
     "diff_insert": "#4b6616",
     "diff_remove": "#90274a",
     "branch1": "#ff6f04",

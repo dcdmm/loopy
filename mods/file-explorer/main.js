@@ -147,7 +147,7 @@ function location() {
 }
 const key = () => JSON.stringify(location());
 const PER_FOLDER = 500, TOTAL = 5000;
-const ROW = 28, BUFFER = 8, TREE_PAD = 5;
+const ROW = 26, BUFFER = 8, TREE_PAD = 5;
 
 // Virtualize the ordinary scroll area. A native virtual list forbids handlers
 // on its rows, including the folder-specific external drop targets we need.

@@ -201,7 +201,7 @@ export default class GraphView {
       .child(this.error || (this.loading ? "Reading history…" : "No commits in this repository yet.")));
     const summary = h_flex().h(27).flex_none().pl(12).pr(12).gap(8).items_center().bg(t.chrome)
       .border_b(1).border_color(t.border).text_size(11.5).text_color(t.muted)
-      .child(div().font_medium().child("Commits"))
+      .child(div().font_semibold().text_size(12).child("Commits"))
       .child(ellipsis(this.loading ? "…" : String(rows.length) + (this.more ? "+" : "")).text_color(t.dim))
       .child(div().flex_1())
       .when(Boolean(this.base), e => e.child(ellipsis("Base " + this.base.slice(0, 8)).text_color(t.accent)))
@@ -228,7 +228,7 @@ export default class GraphView {
             .when(row.refs.length > refs.length, x => x.child(div().flex_none().text_size(10.5).text_color(t.muted).child("+" + (row.refs.length - refs.length))))))
           .child(ellipsis(row.subject).flex_1().when(active, e => e.font_medium()))
           .when(columns.author > 0, e => e.child(ellipsis(row.author).w(columns.author).flex_none().text_size(12).text_color(t.muted)))
-          .when(columns.date > 0, e => e.child(div().w(columns.date).flex_none().text_size(11.5).text_color(active ? t.muted : t.dim).child(row.day)))
+          .when(columns.date > 0, e => e.child(div().w(columns.date).flex_none().text_size(11.5).text_color(active ? t.muted : t.git_secondary ?? t.dim).child(row.day)))
           .when(columns.sha > 0, e => e.child(div().w(columns.sha).flex_none().font_family(t.mono).text_size(11.5)
             .text_color(active ? t.accent : t.muted).child(row.sha.slice(0, 8)))));
       }
@@ -274,7 +274,7 @@ export default class GraphView {
     const title = ellipsis(selected.subject).id("graph-subject").tooltip(selected.subject).font_semibold().flex_1();
     const meta = h_flex().min_w(0).gap(6).items_center().text_size(11.5).text_color(t.muted)
       .child(ellipsis(selected.author).flex_1())
-      .child(div().flex_none().text_color(t.dim).child(selected.day))
+      .child(div().flex_none().text_color(t.git_secondary ?? t.dim).child(selected.day))
       .child(copy);
     const details = v_flex().flex_none().min_w(0).px(12).py(7).gap(4).border_t(1).border_color(t.border)
       .child(h_flex().gap(6).items_center().child(title).when(!side && !compact, e => e.child(actions)))
@@ -288,8 +288,8 @@ export default class GraphView {
     if (side) {
       box.id("graph-details-right").w(side).border_l(1).border_color(t.border);
       box.child(h_flex().h(27).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
-        .text_size(11.5).text_color(t.muted).child(div().font_medium().child(compare ? "Compared files" : "Changed files"))
-        .when(Boolean(files && !choosing), e => e.child(div().text_color(t.dim).child(String(files.length)))));
+        .text_size(11.5).text_color(t.muted).child(div().font_semibold().text_size(12).child(compare ? "Compared files" : "Changed files"))
+        .when(Boolean(files && !choosing), e => e.child(div().text_color(t.git_secondary ?? t.dim).child(String(files.length)))));
     } else box.id("graph-details-bottom").child(details);
     if (choosing || !files?.length) {
       box.child(div().px(12).py(10).text_color(this.problem ? t.ansi1 : t.muted).text_size(12)

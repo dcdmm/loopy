@@ -71,7 +71,7 @@ export default class BranchPicker {
     return h_flex().w_full().h(ROW).px(8).gap(8).items_center().rounded(6).cursor_pointer().bg(selected ? t.selected : t.popover)
       .child(svg(CHROME(row.current ? "check" : "git-branch")).size(13).flex_none().text_color(selected ? t.accent : t.dim))
       .child(v_flex().flex_1().min_w(0).gap(1)
-        .child(div().truncate().text_size(12.5).text_color(t.foreground).child(row.name))
+        .child(div().truncate().text_size(13).text_color(t.foreground).child(row.name))
         .when(Boolean(row.subject), (e) => e.child(div().truncate().text_size(11).text_color(t.muted).child(row.subject))))
       .child(h_flex().flex_none().gap(6).items_center().text_size(11)
         .when(Boolean(row.gone), (e) => e.child(missingUpstreamBadge(t, row)))

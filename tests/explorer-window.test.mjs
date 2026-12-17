@@ -4,7 +4,7 @@ import { functionsFrom, view } from "./mod-view.mjs";
 
 const source = name => new URL(`../mods/file-explorer/${name}.js`, import.meta.url);
 const ops = functionsFrom(source("ops"), {}, ["under", "parent", "base", "within"]);
-const { rowWindow } = functionsFrom(source("main"), { View: class {} }, ["rowWindow"]);
+const { rowWindow, ROW, TREE_PAD } = functionsFrom(source("main"), { View: class {} }, ["rowWindow", "ROW", "TREE_PAD"]);
 
 function tree() {
   const drawn = new Map(), jumps = [];
@@ -49,10 +49,10 @@ test("virtual rows cover the viewport after a jump, resize, collapse or reveal",
     for (const h of [0, 83, 674.4, 1350]) for (const y of [0, 88.3, 1920, 37112.2, 140000]) {
       const scroll = { viewport_size: () => ({ height: h }), offset: () => ({ y }) };
       const { start, end } = rowWindow(n, scroll);
-      const top = Math.min(Math.max(y - 5, 0), Math.max(0, n * 28 - h));
+      const top = Math.min(Math.max(y - TREE_PAD, 0), Math.max(0, n * ROW - h));
       assert.ok(start >= 0 && end <= n && start <= end);
-      assert.ok(start <= Math.floor(top / 28));
-      assert.ok(end >= Math.min(n, Math.ceil((top + h) / 28)));
+      assert.ok(start <= Math.floor(top / ROW));
+      assert.ok(end >= Math.min(n, Math.ceil((top + h) / ROW)));
       if (n) {
         const jump = rowWindow(n, scroll, n - 1);
         assert.equal(jump.end, n);
@@ -68,12 +68,14 @@ test("a 4,410-row tree builds only nearby elements and preserves drag, drop and 
   const paths = panel.tree;
   assert.equal(paths.length, 4410);
   assert.ok(first.length < 50);
-  assert.equal(first.at(-1).height(), (paths.length - panel.visibleRows.end) * 28);
-  scroll.y = 28 * 2210;
+  assert.equal(drawn.get("file-d0").height, 26);
+  assert.equal(drawn.get("file-d0/0.txt").height, ROW);
+  assert.equal(first.at(-1).height(), (paths.length - panel.visibleRows.end) * ROW);
+  scroll.y = ROW * 2210;
   const middle = draw();
   assert.equal(paths, panel.tree);
   assert.ok(middle.length < 60);
-  assert.equal(middle[0].height(), panel.visibleRows.start * 28);
+  assert.equal(middle[0].height(), panel.visibleRows.start * ROW);
   const path = paths[2210];
   const item = drawn.get("file-" + path);
   assert.ok(item);
@@ -100,7 +102,7 @@ test("a reveal outside the render window scrolls to the actual row after the top
   const last = draw();
   panel.scrollToRow(4409);
   assert.equal(jumps.at(-1), last.length - 1);
-  scroll.y = 4400 * 28;
+  scroll.y = 4400 * ROW;
   panel.scrollTo = "d0";
   draw();
   panel.scrollToRow(0);

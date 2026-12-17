@@ -1143,7 +1143,7 @@ export default class GitDiff extends View {
       .when(!this.narrow() && all.length > 0, (e) => e.child(this.button(t, "gd-toggle-list", CHROME("panel-left"),
         `${this.listShown() ? "Hide" : "Show"} ${past ? "commit" : "file"} list`, "toggle-list", { label: this.width() < 970 ? "" : past ? "Commits" : "Files", on: this.listShown() })))
       .child(div().id("gd-title").min_w(0).max_w("38%").truncate().font_semibold().tooltip(past ? String(s.path) : title).child(title))
-      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(sub))
+      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.git_secondary ?? t.dim).child(sub))
       .when(all.length > 0, (e) => e
         .when(!compact && (past || seen > 0), x => x.child(div().flex_none().text_size(11.5).text_color(!h && seen === all.length ? t.ansi2 : t.dim).child(count)))
         .child(compact
@@ -1178,8 +1178,8 @@ export default class GitDiff extends View {
     let n = 0;
     for (const g of this.groups) {
       if (this.groups.length > 1 || g.id !== "files") out.push(h_flex().h(28).flex_none().px(9).gap(6).items_center()
-        .child(div().truncate().font_medium().text_size(12).text_color(t.muted).child(g.label))
-        .child(div().flex_none().text_size(11.5).text_color(t.dim).child(String(g.files.length))));
+        .child(div().truncate().font_semibold().text_size(12).text_color(t.muted).child(g.label))
+        .child(div().flex_none().text_size(11.5).text_color(t.git_secondary ?? t.dim).child(String(g.files.length))));
       for (const f of g.files) {
         if (++n > FILES) break;
         const file = { ...f, group: g.id }, on = this.cur?.path === f.path && this.cur?.group === g.id, viewed = this.isViewed(file);
@@ -1274,8 +1274,8 @@ export default class GitDiff extends View {
         .when(pick, (e) => e.px(4).rounded(5).cursor_pointer().hover((x) => x.bg(t.hover))
           .tooltip(`Choose a changed file (F) · ${f.path}`).on_click(() => this.pickFile()))
         .when(Boolean(this.fileIcons), el => el.child(image(fileIcon(this.fileIcons, f.path, { light: isLight(t.background) })).size(14).flex_none()))
-        .child(div().min_w(0).max_w(narrow ? "85%" : "45%").truncate().font_medium().child(base(f.path)))
-        .when(!narrow, (e) => e.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(dir)))
+        .child(div().min_w(0).max_w(narrow ? "85%" : "45%").truncate().text_size(13).font_medium().child(base(f.path)))
+        .when(!narrow, (e) => e.child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.git_secondary ?? t.dim).child(dir)))
         .when(pick, (e) => e.child(svg(CHROME("chevron-down")).size(10).flex_none().text_color(t.muted))))
       .child(this.counts(t, f))
       .when(all.length > 1, (e) => e.child(div().flex_none().text_size(11).text_color(t.dim).child(`${at + 1} / ${all.length}`)))
