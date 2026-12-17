@@ -326,103 +326,122 @@
           "window_drag": true
         },
         {
-          "id": "work-body",
-          "type": "row",
+          "id": "session-view",
+          "type": "stack",
+          "active": "work-body",
           "children": [
             {
-              "id": "sheet",
+              "id": "work-body",
               "type": "row",
               "children": [
                 {
-                  "id": "pane-frames",
-                  "type": "stack",
-                  "active": "main",
+                  "id": "sheet",
+                  "type": "row",
                   "children": [
                     {
-                      "id": "main",
-                      "type": "block",
-                      "content": {
-                        "tab": "active",
-                        "pane": {
-                          "header": {
-                            "content": {
-                              "mod": "git-diff"
-                            },
-                            "height": 32,
-                            "program_background": true
+                      "id": "pane-frames",
+                      "type": "stack",
+                      "active": "main",
+                      "children": [
+                        {
+                          "id": "main",
+                          "type": "block",
+                          "content": {
+                            "tab": "active",
+                            "pane": {
+                              "header": {
+                                "content": {
+                                  "mod": "git-diff"
+                                },
+                                "height": 32,
+                                "program_background": true
+                              },
+                              "background": "background",
+                              "border": {
+                                "width": 1,
+                                "color": "background"
+                              },
+                              "focus": {
+                                "width": 1,
+                                "color": "accent"
+                              },
+                              "focus_lone": false,
+                              "veil": 0.2,
+                              "gap": 1,
+                              "lone": true
+                            }
                           },
-                          "background": "background",
-                          "border": {
-                            "width": 1,
-                            "color": "background"
+                          "background": "border"
+                        },
+                        {
+                          "id": "integrated",
+                          "type": "block",
+                          "content": {
+                            "tab": "active",
+                            "pane": {
+                              "header": {
+                                "content": {
+                                  "mod": "git-diff"
+                                },
+                                "height": 32,
+                                "reveal": "hover"
+                              },
+                              "background": "background",
+                              "border": {
+                                "width": 1,
+                                "color": "background"
+                              },
+                              "focus": {
+                                "width": 1,
+                                "color": "accent"
+                              },
+                              "focus_lone": false,
+                              "veil": 0.2,
+                              "gap": 1,
+                              "lone": true
+                            }
                           },
-                          "focus": {
-                            "width": 1,
-                            "color": "accent"
-                          },
-                          "focus_lone": false,
-                          "veil": 0.2,
-                          "gap": 1,
-                          "lone": true
+                          "background": "border",
+                          "movable": false
                         }
-                      },
-                      "background": "border"
-                    },
-                    {
-                      "id": "integrated",
-                      "type": "block",
-                      "content": {
-                        "tab": "active",
-                        "pane": {
-                          "header": {
-                            "content": {
-                              "mod": "git-diff"
-                            },
-                            "height": 32,
-                            "reveal": "hover"
-                          },
-                          "background": "background",
-                          "border": {
-                            "width": 1,
-                            "color": "background"
-                          },
-                          "focus": {
-                            "width": 1,
-                            "color": "accent"
-                          },
-                          "focus_lone": false,
-                          "veil": 0.2,
-                          "gap": 1,
-                          "lone": true
-                        }
-                      },
-                      "background": "border",
-                      "movable": false
+                      ]
                     }
-                  ]
+                  ],
+                  "background": "background",
+                  "corners": {
+                    "radii": [
+                      11,
+                      11,
+                      11,
+                      11
+                    ],
+                    "outside": "chrome"
+                  }
+                },
+                {
+                  "id": "sheet-right-margin",
+                  "type": "block",
+                  "content": {
+                    "mod": "loopy-timeline"
+                  },
+                  "size": {
+                    "px": 8
+                  }
                 }
               ],
-              "background": "background",
-              "corners": {
-                "radii": [
-                  11,
-                  11,
-                  11,
-                  11
-                ],
-                "outside": "chrome"
-              }
+              "resizable": false
             },
             {
-              "id": "sheet-right-margin",
-              "type": "row",
-              "children": [],
-              "size": {
-                "px": 8
+              "id": "codex-transcript",
+              "type": "block",
+              "content": {
+                "mod": "loopy-timeline",
+                "props": {
+                  "transcript": true
+                }
               }
             }
-          ],
-          "resizable": false
+          ]
         },
         {
           "id": "usage",

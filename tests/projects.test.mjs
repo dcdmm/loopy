@@ -47,7 +47,8 @@ test("the 40px activity bar stays outside the collapsible sidebar and the termin
   assert.equal(body.type, "stack");
   assert.equal(body.active, "projects");
   assert.equal(body.children.find(c => c.id === "projects").content.mod, "loopy-projects");
-  const sheet = work.children.find(n => n.id === "work-body").children.find(n => n.id === "sheet");
+  const session = work.children.find(n => n.id === "session-view");
+  const sheet = session.children.find(n => n.id === "work-body").children.find(n => n.id === "sheet");
   assert.deepEqual(sheet.children.map(c => c.id), ["pane-frames"]);
   assert.equal(layout.options.helpers.default, "show");
 });
