@@ -33,15 +33,61 @@ function example() {
     { terminal: "third" }, git);
 }
 
-test("Projects replaces both lists, retaining the shared sidebar controls", () => {
+test("Projects contains the search header and tree and retains the Herdr footer", () => {
   const layout = JSON.parse(readFileSync(new URL("../layouts/loopy.json", import.meta.url)));
   const sidebar = layout.children.find(node => node.id === "sidebar");
   assert.deepEqual(sidebar.children.map(n => n.content), [
-    { mod: "sheet-side", props: { part: "top" } },
+    { mod: "loopy-projects", props: { part: "top" } },
     { mod: "loopy-projects" },
     { mod: "sheet-side", props: { part: "foot" } },
   ]);
   assert.equal(layout.options.helpers.default, "show");
+});
+
+test("the Loopy portrait belongs to the search box, with the original palette action and sidebar toggle", () => {
+  const images = [], buttons = new Map(), actions = [], storage = new Map();
+  let width = 268;
+  function element() {
+    let id;
+    const el = new Proxy({}, { get: (_, method) => (...args) => {
+      if (method === "when" && args[0]) args[1](el);
+      if (method === "id") id = args[0];
+      if (method === "on_click") buttons.set(id, args[0]);
+      return el;
+    } });
+    return el;
+  }
+  const { formatShortcut } = functionsFrom(src("shortcut"), {}, ["formatShortcut"]);
+  const { sidebarHeader } = functionsFrom(src("header"), {
+    formatShortcut, window: () => ({ platform: "windows" }),
+    keys: () => [{ section: "global", action: "app.palette", keys: "ctrl-shift-p" }],
+    layout: () => ({ children: [{ id: "sidebar", size: { px: width } }] }), layoutOptions: () => ({}),
+    shared: k => storage.get(k), setShared: (k, v) => storage.set(k, v),
+    run: (action, args) => actions.push([action, args?.px]),
+    image: path => { images.push(path); return element(); }, div: element, svg: element, h_flex: element,
+  }, ["sidebarHeader"]);
+  const panel = view(src("main"), { props: () => ({ part: "top" }), theme: () => ({}), sidebarHeader });
+  panel.init({}, {});
+  panel.render();
+  buttons.get("sheet-search")();
+  buttons.get("sheet-sidebar-toggle")();
+  width = 44;
+  buttons.clear();
+  panel.render();
+  assert.ok(!buttons.has("sheet-search"));
+  buttons.get("sheet-sidebar-toggle")();
+  assert.deepEqual(images, ["mods/loopy-projects/loopy.png"]);
+  assert.deepEqual(actions, [["app.palette", undefined], ["layout.resize", 44], ["layout.resize", 268]]);
+});
+
+test("the search portrait has transparency and the Windows launcher has multiple icon sizes", () => {
+  const png = readFileSync(new URL("../mods/loopy-projects/loopy.png", import.meta.url));
+  assert.equal(png.readUInt32BE(16), png.readUInt32BE(20));
+  assert.equal(png[25], 6); // RGBA
+  const ico = readFileSync(new URL("../mods/loopy-projects/loopy.ico", import.meta.url));
+  assert.equal(ico.readUInt16LE(2), 1);
+  const sizes = Array.from({ length: ico.readUInt16LE(4) }, (_, i) => ico[6 + i * 16] || 256);
+  for (const size of [16, 32, 48, 256]) assert.ok(sizes.includes(size));
 });
 
 test("worktrees, split panes and unpaned helpers are placed once and rolled up through folds", () => {
