@@ -12,7 +12,7 @@
 
 脚本把 7 个模块、布局和主题装入 `%USERPROFILE%\.config\herdr-app`，保留已有快捷键并备份到 `keys.json.bak-loopy`。遇到同名文件或模块会停止。
 
-深色模式默认使用 [Loopy Monokai](themes/loopy-monokai.json)。在 **Settings → Look** 中可切换主题，或运行 `herdr-app.exe do app.theme --name loopy-monokai`。终端使用 Herdr 自带的 JetBrains Mono，字号 15px，常规字重 400，粗体 700。
+深色模式默认使用 [Loopy Monokai](themes/loopy-monokai.json)。在 **Settings → Look** 中可切换主题，或运行 `herdr-app.exe do app.theme --name loopy-monokai`。终端字体跟随 Herdr 设置，默认使用自带的 JetBrains Mono。
 
 ## Windows 和 WSL
 

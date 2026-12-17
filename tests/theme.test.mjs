@@ -11,7 +11,8 @@ const palette = json(`themes/${layout.theme.dark}.json`);
 const { ansi, colors, ...base } = palette;
 const terminal = { ...base, ...Object.fromEntries(ansi.map((c, i) => ["ansi" + i, c])) };
 const theme = { ...terminal, ...colors };
-const settings = { theme: layout.theme.dark, font_size: layout.font_size, font_family: layout.font };
+// Herdr resolves the stock terminal settings before passing them to mods.
+const settings = { theme: layout.theme.dark, font_size: 14, font_family: "JetBrains Mono" };
 const load = (path, names) => functionsFrom(new URL("../mods/" + path + ".js", import.meta.url),
   { View: class {}, settings: () => settings, review }, names);
 const { textSize, editorSyntax } = load("file-editor/main", ["textSize", "editorSyntax"]);
@@ -28,12 +29,11 @@ test("Loopy uses a complete Monokai dark palette and retains the light layout", 
     ["#ff6f04", "#f30694", "#f1cb09", "#03ef52", "#87cefa", "#ff6f04"]);
 });
 
-test("Loopy uses bundled JetBrains Mono with distinct regular and bold weights", () => {
-  assert.equal(layout.font, "JetBrains Mono");
-  assert.equal(layout.font_size, 15);
-  assert.equal(layout.font_weight, 400);
-  assert.equal(layout.font_weight_bold, 700);
-  assert.equal(textSize(), 16.5);
+test("Loopy inherits Herdr's terminal font, size and weights, including real bold", () => {
+  for (const key of ["font", "font_size", "font_weight", "font_weight_bold"]) {
+    assert.equal(Object.hasOwn(layout, key), false, key);
+  }
+  assert.equal(textSize(), 15.4);
 });
 
 test("editor and diff share the personalized syntax colors without changing terminal ANSI", () => {
