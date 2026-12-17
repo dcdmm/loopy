@@ -28,6 +28,8 @@ import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { spaces, panes, focused, exec, theme, settings, props, openOverlay, notify, nextCommand, run, shared, setShared, home, checking, layout } from "herdr";
 import Menu from "./menu.js";
 import Confirm from "./confirm.js";
+import QuickOpen, { RecentFiles } from "./quick-open.js";
+import { openEditor } from "./jump.js";
 import * as search from "./search.js";
 import * as ops from "./ops.js";
 import * as external from "./external-apps.js";
@@ -102,6 +104,12 @@ export default class ProjectSearch extends View {
     const p = props();
     // Down, Tab and Shift+Tab in the fields (keys.json, `mod:project-search > Input`): see fieldkeys.js.
     fieldKeys.bind(MOD, cx);
+    if (p?.quickOpen) {
+      this.tops = new Map();
+      this.other = new QuickOpen();
+      this.other.init(p, cx, (cwd, on) => this.top(cwd, on));
+      return;
+    }
     // Opened by itself as a popup or a dialog: a result's menu, the Replace All question.
     const Other = p?.menu ? Menu : p?.confirm ? Confirm : null;
     if (Other) {
@@ -112,12 +120,15 @@ export default class ProjectSearch extends View {
     // The copy that only listens for the key (see the header).
     if (p?.keys) {
       this.keysOnly = true;
+      this.held = new Map();
       // Not in a check: the loop would be left stranded, and the shared state written.
       if (checking()) return;
+      this.recent = new RecentFiles();
       cx.spawn(async cx => {
         // Search belongs only to this layout. Keep Herdr's shared panel list unchanged.
         for (;;) {
           const name = await nextCommand();
+          if (name === "quick-open") this.recent.open(this.location());
           if (name === "open") this.summon(p.show);
           if (name === "toggle") this.toggle(p.show, cx);
         }
@@ -270,7 +281,7 @@ export default class ProjectSearch extends View {
     const done = await exec("git", ["rev-parse", "--show-toplevel", "--show-prefix"], { cwd, on, timeout: 10000 }).catch(() => null);
     let top = null;
     if (done?.code === 0) {
-      const [real, inside = ""] = done.stdout.split("\n"), under = inside.replace(/\/+$/, "");
+      const [real, inside = ""] = done.stdout.split(/\r?\n/), under = inside.replace(/\/+$/, "");
       top = !under ? cwd : cwd.endsWith(`/${under}`) ? cwd.slice(0, -under.length - 1) : real || null;
     }
     this.tops.set(key, { top, at: Date.now() });
@@ -499,17 +510,12 @@ export default class ProjectSearch extends View {
   // Shows a result in the tab's editor, a pane split in beside the focused one when the tab
   // has none yet: the editor takes the file, and what to select in it, from shared state.
   open(f, m) {
-    const r = this.result, focus = focused(), tab = focus?.tab;
-    if (!r || !tab) return;
-    const here = panes().filter((p) => p.tab === tab), editor = here.find((p) => p.mod === EDITOR);
-    const beside = here.find((p) => p.pane === focus.pane) ?? here[0];
-    if (!editor && !beside) return;
+    const r = this.result;
+    if (!r) return;
+    const select = m ? { line: m.line, start: Math.max(0, m.start), end: Math.max(0, m.end) } : null;
+    if (!openEditor(focused(), ops.under(r.root, f.path), r.on, select)) return;
     this.cursor = m ? m.id : fileKey(f.path);
     this.remember();
-    const select = m ? { line: m.line, start: Math.max(0, m.start), end: Math.max(0, m.end) } : null;
-    setShared(`${EDITOR}.open`, { tab, path: ops.under(r.root, f.path), on: r.on ?? null, at: Date.now(), select });
-    if (editor) run("pane.focus", { pane: editor.pane });
-    else run("pane.split", { pane: beside.pane, direction: "right", mod: EDITOR, props: { tab } });
   }
 
   // To the next match (`by` 1) or the one before (-1), from the cursor and going round: it
@@ -897,7 +903,12 @@ export default class ProjectSearch extends View {
   render(cx) {
     fieldKeys.watch(MOD, cx);
     if (this.other) return this.other.render(cx);
-    if (this.keysOnly) return div();
+    if (this.keysOnly) {
+      const f = focused();
+      if (f?.tab && f.terminal && f.pane) this.held.set(f.tab, f.pane);
+      if (f?.tab) this.recent?.observe(f.tab, cx);
+      return div();
+    }
     this.place(cx);
     this.asked(cx);
     // A menu or a dialog left something to do. Taken in a task: only one copy gets it.

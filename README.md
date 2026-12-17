@@ -29,6 +29,7 @@ Files 只绘制可见行和附近几行。有 Python 3 时，本机目录由同�
 - 双击项目名称改名，回车保存，`Esc` 取消，清空后回车恢复自动命名。右键选 **Change Icon…** 更换图标。**Emoji** 下的 **Labels** 收录标签和进度标记，也可以直接粘贴表情。点 **Reset** 恢复默认。
 - 右键终端，在 **Rename** 下方点 **Color** 选色，点 `×` 恢复默认。
 - 悬停项目看 Git、Agent 和本机进程的资源、监听端口快照（WSL 需要 Python 3）。点 **Add note…** 写本地备注，清空后保存即可删除。
+- `Ctrl + 单击` 终端中可识别的文件路径可跳转到源码。`Ctrl + P` 按文件名或路径模糊搜索，支持 `main.js:128:6`（行、列），优先显示最近打开的文件。
 - 单击预览，双击保留标签。停止输入 1 秒后自动保存，`Ctrl + S` 立即保存。`Alt + Shift + F` 切换项目搜索，`Ctrl + Shift + L` 切换布局。
 - `Ctrl + F` 在文件内查找。`Ctrl + Shift + P` 搜索 `Toggle Line Wrap` 切换换行。与编辑器或 Git 并排时，鼠标移到终端上边缘可显示分屏按钮。
 - 右上角 **Git** 或 `Ctrl + Shift + G` 打开[源代码管理](docs/source-control.png)。点 `+` 暂存，`−` 取消暂存，填好说明后按 `Ctrl + Enter` 提交。

@@ -544,6 +544,7 @@
   ],
   "background": "chrome",
   "terminal_menu": "loopy-projects",
+  "link_handlers": ["project-search"],
   "terminal_padding": [
     6,
     18

@@ -1,7 +1,14 @@
 {
   "place": "none",
   "title": "Search",
+  "link_handlers": [{ "kind": "file", "pattern": "." }],
   "palette": [
+    {
+      "title": "Go to File…",
+      "command": "project-search.quick-open",
+      "group": "Search",
+      "words": "quick open file path line"
+    },
     {
       "title": "Search in Project",
       "command": "project-search.open",
