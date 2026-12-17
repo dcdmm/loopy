@@ -10,7 +10,7 @@ export function navigate(name, commit) {
   const tab = focused()?.tab, at = Date.now(), pending = shared(NAV);
   if (pending?.name === name && pending.tab === tab && !commit && at - pending.at < 250) return true;
   run("layout.select", { stack: "panel-body", child: "git" });
-  run("layout.show", { id: "panel" });
+  run("layout.show", { id: "sidebar" });
   setShared(NAV, { name, tab, at, ...(commit ? { commit } : {}) });
   return true;
 }

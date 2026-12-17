@@ -34,14 +34,21 @@ function example() {
     { terminal: "third" }, git);
 }
 
-test("Projects replaces both lists, retaining the shared sidebar controls", () => {
+test("the 40px activity bar stays outside the collapsible sidebar and the terminal sheet", () => {
   const layout = JSON.parse(readFileSync(new URL("../layouts/loopy.json", import.meta.url)));
-  const sidebar = layout.children.find(node => node.id === "sidebar");
-  assert.deepEqual(sidebar.children.map(n => n.content), [
-    { mod: "sheet-side", props: { part: "top" } },
-    { mod: "loopy-projects" },
-    { mod: "sheet-side", props: { part: "foot" } },
-  ]);
+  const [rail, sidebar, work] = layout.children;
+  assert.deepEqual(layout.children.map(n => n.id), ["activity", "sidebar", "work"]);
+  assert.deepEqual([rail.min, rail.size.px, rail.max], [40, 40, 40]);
+  assert.deepEqual(rail.content, { mod: "loopy-projects", props: { activity: true } });
+  const [header, body] = sidebar.children;
+  assert.deepEqual(header.content, { mod: "loopy-projects", props: { paletteHeader: true } });
+  assert.equal(header.size.px, work.children.find(n => n.id === "tabs").size.px);
+  assert.equal(header.size.px, 46);
+  assert.equal(body.type, "stack");
+  assert.equal(body.active, "projects");
+  assert.equal(body.children.find(c => c.id === "projects").content.mod, "loopy-projects");
+  const sheet = work.children.find(n => n.id === "work-body").children.find(n => n.id === "sheet");
+  assert.deepEqual(sheet.children.map(c => c.id), ["pane-frames"]);
   assert.equal(layout.options.helpers.default, "show");
 });
 

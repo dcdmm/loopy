@@ -186,7 +186,7 @@ test("split mode follows available width, wraps long lines together and navigate
 test("Source Control opens the selected checkout, reusing one diff and graph pane per tab", () => {
   const layout = JSON.parse(readFileSync(new URL("../layouts/loopy.json", import.meta.url), "utf8"));
   const find = (root, id) => root.id === id ? root : root.children?.map(n => find(n, id)).find(Boolean);
-  const panel = find(layout, "panel");
+  const panel = find(layout, "sidebar");
   assert.equal(find(panel, "git").content.mod, "git-diff");
   assert.equal(find(panel, "git-tools"), undefined);
   const requests = [], commands = [], panes = [{ tab: "t", pane: "shell", terminal: "term", cwd: "/repo/src" }];

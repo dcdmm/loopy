@@ -4,20 +4,13 @@ import { navigate } from "./navigation.js";
 import { warmProject } from "./source-control.js";
 import { paneFrame } from "./pane-header.js";
 import { terminalColors } from "./terminal-colors.js";
-import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings, nextCommand } from "herdr";
-import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
-
+import { h_flex, v_flex, ScrollHandle } from "gpui-base";
+import { spaces, panes, checking, run, openOverlay, closeOverlay, props, theme, window, layout, settings, nextCommand } from "herdr";
+import { findNode, titleInset } from "./sidebar.js";
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
 const TAB_HEIGHT = 35;
-const PANEL_BUTTONS = [
-  { id: "files", label: "Files", icon: "mods/files/file.svg", width: 64 },
-  { id: "git", label: "Git", icon: "mods/workspace-chrome/git-branch.svg", width: 60 },
-];
-const PANEL_WIDTH = PANEL_BUTTONS.reduce((width, button) => width + button.width, 0);
-
 // Only a single terminal can give the whole tab a persistent color.
 // The active marker follows the visible terminal, even in a split.
 function tabColors(t, allPanes, current) {
@@ -71,18 +64,6 @@ function mix(background, foreground, weight) {
   }).join("");
 }
 
-function shownPanel(panel, body) {
-  return panel && !panel.hidden ? body?.active ?? null : null;
-}
-
-function savedPanels() {
-  try {
-    const panels = JSON.parse(localStorage.getItem("panels") ?? "{}");
-    if (panels && typeof panels === "object" && !Array.isArray(panels)) return panels;
-  } catch {}
-  return {};
-}
-
 export default class Tabs {
   init(_props, cx) {
     // Opened as the popup listing tabs scrolled out of view.
@@ -129,52 +110,6 @@ export default class Tabs {
     return { left, right };
   }
 
-  savePanel(space, value) {
-    const panels = savedPanels();
-    if (checking() || panels[space] === value) return;
-    localStorage.setItem("panels", JSON.stringify({ ...panels, [space]: value }));
-  }
-
-  showPanel(value, cx) {
-    const pending = { want: value };
-    this.pending = pending;
-    // The commands and a reset can both land before the next paint.
-    cx.timer.after(1000, cx => {
-      if (this.pending !== pending) return;
-      this.pending = null;
-      cx.notify();
-    });
-    if (value) {
-      run("layout.select", { stack: "panel-body", child: value });
-      run("layout.show", { id: "panel" });
-    } else {
-      run("layout.hide", { id: "panel" });
-    }
-  }
-
-  choosePanel(space, value, cx) {
-    if (space) this.savePanel(space.id, value);
-    this.showPanel(value, cx);
-  }
-
-  syncSidebar(sidebar) {
-    const previous = this.sidebarMode;
-    const mode = this.sidebarMode = sidebarMode();
-    if (!sidebar) return;
-
-    const width = sidebar.size?.px ?? DEFAULT_SIDEBAR_WIDTH;
-    // Only on a switch from rail, or while hidden: a visible sidebar being dragged narrow is the user's.
-    if (mode === "hide" && !expanded(width) && (previous === "rail" || sidebar.hidden)) {
-      if (previous === "rail" && !sidebar.hidden) hideSidebar();
-      const remembered = shared(sidebarWidthKey());
-      resizeSidebar(expanded(remembered) ? remembered : DEFAULT_SIDEBAR_WIDTH);
-    } else if (mode === "rail" && previous === "hide" && sidebar.hidden) {
-      if (expanded(width)) setShared(sidebarWidthKey(), width);
-      resizeSidebar(railWidth());
-      showSidebar();
-    }
-  }
-
   // One tab per wheel notch. A touchpad or smooth-scrolling mouse sends many
   // small events per gesture: a short swipe or one smoothed notch (about
   // 25 px) switches one tab, a longer swipe keeps going a tab per 60 px, at
@@ -196,30 +131,6 @@ export default class Tabs {
     s.steps++;
     s.last = now;
     run(e.delta.y > 0 ? "tab.prev" : "tab.next");
-  }
-
-  // The first space follows the saved layout clicks. Only a space switch
-  // restores a panel from the tab row's own store.
-  syncPanel(space, panel, body, enabled, cx) {
-    if (!space || !panel) return;
-    const now = shownPanel(panel, body);
-    const stored = savedPanels()[space.id];
-    if (space.id !== this.space) {
-      const switching = this.space !== undefined;
-      this.space = space.id;
-      this.pending = null;
-      const want = enabled.includes(stored) ? stored : null;
-      if (switching && want !== now) {
-        this.showPanel(want, cx);
-        return;
-      }
-    }
-    if (this.pending && this.pending.want !== now) return;
-    this.pending = null;
-    // Keep choices for panels available in a different composition.
-    if (now !== null || typeof stored !== "string" || enabled.includes(stored)) {
-      this.savePanel(space.id, now);
-    }
   }
 
   renderMenu(t) {
@@ -262,18 +173,9 @@ export default class Tabs {
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
     const allPanes = panes();
-    const root = layout(), sidebar = findNode(root, SIDEBAR.id), w = window();
+    const root = layout(), w = window();
     if (!checking()) warmProject(this, cx, root, w);
-    rememberWidth(root, sidebar);
-    this.syncSidebar(sidebar);
-    // With the sidebar gone the sheet would touch the window's edge: give it the same margin as on the right.
-    const leftMargin = findNode(root, "sheet-left-margin");
-    if (leftMargin && Boolean(leftMargin.hidden) === Boolean(sidebar?.hidden))
-      run(sidebar?.hidden ? "layout.show" : "layout.hide", { id: "sheet-left-margin" });
-    // Old saved rails and a dragged-narrow sidebar can be smaller than the window buttons.
-    const lightsPadding = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
-      ? Math.max(0, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
-      : 0;
+    const lightsPadding = titleInset(root, w, settings().zoom);
     if (selected !== this.selected || active !== this.selectedIndex) {
       this.selected = selected;
       this.selectedIndex = active;
@@ -282,17 +184,11 @@ export default class Tabs {
     const windows = w?.platform === "windows";
     const rowWidth = (this.rowWidth ?? Infinity) / settings().zoom;
     const captions = w?.buttons ? 3 * (windows ? 28 : 22) + 2 * 8 + 16 : 0;
-    const restore = sidebar?.hidden ? 28 : 0;
-    const compact = rowWidth - Math.max(11, lightsPadding) - 12 - captions - restore - 28 < 90;
+    const compact = rowWidth - Math.max(11, lightsPadding) - 12 - captions - 28 < 90;
     const left = Math.max(compact ? 4 : 11, lightsPadding);
     const right = compact ? 4 : 12;
     const captionWidth = w?.buttons && compact ? 3 * 20 + 2 * 4 : captions;
-    const tabRoom = rowWidth - left - right - restore - captionWidth - 28;
-    // Keep room for the active tab before giving any of it to the panels.
-    const iconWidths = PANEL_BUTTONS.length * 32;
-    const panelLabels = tabRoom >= 110 + PANEL_WIDTH;
-    const panelIcons = panelLabels || tabRoom >= 110 + iconWidths;
-    const tabWidth = tabRoom - (panelLabels ? PANEL_WIDTH : panelIcons ? iconWidths : 0);
+    const tabWidth = rowWidth - left - right - captionWidth - 28;
     const narrowTab = tabWidth < 145;
 
     const stop = (_e, cx) => cx.stop_propagation();
@@ -382,17 +278,6 @@ export default class Tabs {
     const rect = PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
     const fade = side => div().absolute().top(0).h_full().w(36).when(side === "left", el => el.left(0)).when(side === "right", el => el.right(0))
       .child(globalThis.window.paint_path(rect, Background.linear_gradient(side === "left" ? 270 : 90, `${t.chrome}00`, t.chrome)).absolute().top(0).left(0).size_full());
-    const panel = findNode(root, "panel"), body = findNode(root, "panel-body");
-    // Search still participates in per-space panel restoration when opened from Files.
-    this.syncPanel(space, panel, body, body?.children?.map(child => child.id) ?? [], cx);
-    const panelButton = ({ id, label, icon }) => {
-      const on = panel && !panel.hidden && body?.active === id;
-      return h_flex().id(`panel-${id}`).h(28).px(9).gap(6).flex_none().items_center().rounded(7)
-        .accessibility_label(label).when(!panelLabels, el => el.tooltip(label))
-        .text_size(12.5).when(on, el => el.bg(t.selected)).text_color(on ? t.foreground : t.muted)
-        .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
-        .on_click((_e, cx) => this.choosePanel(space, on ? null : id, cx)).child(svg(icon).size(14)).when(panelLabels, el => el.child(label));
-    };
     const windowIcon = name => svg(`mods/tabs/win-${name}.svg`).size(windows && !compact ? 16 : 14);
     const captionSize = compact ? 20 : windows ? 28 : 22;
     return h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(left).pr(right)
@@ -404,11 +289,6 @@ export default class Tabs {
       .on_window_mouse_move(e => { if (e.pressed_button !== "left") this.pressed = null; })
       .on_mouse_up("left", () => { this.pressed = null; })
       .on_scroll_wheel((e, cx) => { this.wheel(e); this.measure(cx); })
-      .when(Boolean(sidebar?.hidden), el => el.child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
-        .child(Button.new("restore-sidebar").size(28).flex_none().flex().items_center().justify_center().rounded(6)
-          .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).focus(s => s.bg(t.selected))
-          .accessibility_label("Show sidebar").tooltip("Show sidebar").on_mouse_down("left", stop)
-          .on_click(toggleSidebar).child(svg("mods/workspace-chrome/sidebar.svg").size(15)))))
       .when(hiddenLeft.length > 0, el => el.child(more("left", hiddenLeft)))
       .child(div().relative().flex_initial().min_w(0).h_full()
         .child(h_flex().id("tab-scroll").h_full().items_end().overflow_x_scroll().track_scroll(this.scroll)
@@ -421,7 +301,6 @@ export default class Tabs {
         .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(15), "New tab", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))))
       .child(div().flex_1())
       .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
-        .when(panelIcons, el => el.children(PANEL_BUTTONS.map(panelButton)))
         .when(w?.buttons, el => el.child(h_flex().ml(compact ? 0 : 16).gap(compact ? 4 : 8).flex_none()
           .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
           .child(button("maximize", windowIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), !windows, captionSize))

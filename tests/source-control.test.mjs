@@ -532,7 +532,9 @@ test("palette actions reach one SCM panel, even from a focused review pane", () 
   assert.equal(navigate("open-graph"), true);
   assert.equal(navigate("wrap"), false);
   assert.equal(out.length, 2);
+  assert.equal(out[0][1].stack, "panel-body");
   assert.equal(out[0][1].child, "git");
+  assert.equal(out[1][1].id, "sidebar");
   const p = view(src("source-control"), { git });
   Object.assign(p, { root: "/work", on: null, context: "a", key: () => "a", index: new Map(),
     menu: data => calls.push(data.kind), review: name => calls.push(name) });

@@ -2,7 +2,8 @@
 // from Herdr Desktop's sheet-side (Apache-2.0, see NOTICE).
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, ScrollHandle } from "gpui-base";
-import { agents, checking, focused, layout, layoutOptions, nextCommand, panes, props, run, setAgentOrder, settings, shared, spaces, terminals, theme, window } from "herdr";
+import { agents, checking, focused, layout, layoutOptions, panes, props, run, setAgentOrder, settings, shared, spaces, terminals, theme, window } from "herdr";
+import { ActivityBar, listenForActions, paletteHeader, takeAction } from "./activity.js";
 import { SpaceList, projectMark } from "./spaces.js";
 import { projectTree, noteKey, jump, walk, titles } from "./tree.js";
 import { Details } from "./details.js";
@@ -49,22 +50,22 @@ export default class Projects extends View {
     if (options?.projectMenu) { this.overlay = new ProjectMenu(options, cx); return; }
     if (options?.target?.terminal) { this.overlay = new TerminalColorMenu(options, cx); return; }
     if (options?.iconPicker) { this.overlay = new IconPicker(options); return; }
+    if (!checking()) listenForActions(cx);
+    if (options?.activity) { this.overlay = new ActivityBar(); return; }
+    if (options?.paletteHeader) { this.overlay = { render: paletteHeader }; return; }
     this.list = new SpaceList(cx, !checking());
     this.details = new Details();
     this.scroll = ScrollHandle.new();
     this.environment = settings().wsl ? "wsl:" + settings().wsl : window()?.platform;
     try { this.folds = new Map(JSON.parse(localStorage.getItem("folds") || "[]")); }
     catch { this.folds = new Map(); }
-    if (checking()) return;
-    cx.spawn(async cx => {
-      for (;;) {
-        const command = await nextCommand();
-        if (command === "note" && this.active) editNote(this.active);
-        if (command === "icon" && this.active) openIcons(iconTarget(this.active));
-        if (command === "terminal-color" && this.focus) openTerminalColors(this.focus.address, this.focus.pane, true);
-        if (command === "reveal") this.reveal(this.focus || this.active, cx);
-      }
-    });
+  }
+
+  action(command, cx) {
+    if (command === "note" && this.active) editNote(this.active);
+    if (command === "icon" && this.active) openIcons(iconTarget(this.active));
+    if (command === "terminal-color" && this.focus) openTerminalColors(this.focus.address, this.focus.pane, true);
+    if (command === "reveal") this.reveal(this.focus || this.active, cx);
   }
 
   folded(node) {
@@ -265,7 +266,7 @@ export default class Projects extends View {
         .on_click(() => run("space.new")).child(icon("plus", 14)));
   }
 
-  render() {
+  render(cx) {
     const t = theme();
     if (this.overlay) return this.overlay.render(t);
     const all = spaces();
@@ -291,6 +292,7 @@ export default class Projects extends View {
         this.sessions.push(node);
       }
     });
+    if (!checking()) takeAction(cx, (command, cx) => this.action(command, cx));
     setAgentOrder(this.sessions.filter(n => n.reported).map(n => n.address));
     const colors = this.list.colors(all);
     const sessions = terminalColors(t);

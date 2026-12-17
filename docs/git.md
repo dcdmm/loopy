@@ -1,6 +1,6 @@
 # Loopy Git
 
-在 Loopy 布局点右上角 **Git**，或按 `Ctrl + Shift + G`。这个插件沿用 `git-diff` 的模块名，文件树和编辑器会复用当前标签里的对比窗口。
+在 Loopy 布局点左侧图标栏的 **Git**，或按 `Ctrl + Shift + G`。这个插件沿用 `git-diff` 的模块名，文件树和编辑器会复用当前标签里的对比窗口。
 
 如果没有检测到仓库，点 **Initialize Repository** 并确认即可在当前文件夹初始化 Git。也可以点 **Clone Repository…** 克隆到新子目录。检测到多个仓库时，可在面板顶部切换。
 

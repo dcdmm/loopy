@@ -29,21 +29,22 @@ test("Loopy uses a complete Monokai dark palette and retains the light layout", 
     ["#ff6f04", "#f30694", "#f1cb09", "#03ef52", "#87cefa", "#ff6f04"]);
 });
 
-test("the terminal and active tab stay darker than the top bar and both sidebars at every pane spacing", () => {
+test("the terminal and active tab stay darker than the top bar, activity bar and tools at every pane spacing", () => {
   const find = (node, id) => node.id === id ? node : node.children?.map(child => find(child, id)).find(Boolean);
-  const sidebar = find(layout, "sidebar"), sheet = find(layout, "sheet"), panel = find(sheet, "panel");
+  const sidebar = find(layout, "sidebar"), sheet = find(layout, "sheet"), rail = find(layout, "activity");
   assert.equal(theme[layout.background], theme.tab_strip);
   assert.equal(theme.tab_strip, theme.chrome);
   assert.equal(theme[find(sidebar, "sidebar-top").background], theme.tab_strip);
   assert.equal(theme[sheet.background], theme.tab_active);
-  assert.equal(theme[sheet.divider.color], "#34352f");
-  for (const view of find(panel, "panel-body").children) {
-    assert.equal(view.content.props.bare, true, view.id);
+  assert.equal(theme.surface, "#34352f");
+  for (const view of find(sidebar, "panel-body").children) {
+    if (view.id !== "projects") assert.equal(view.content.props.bare, true, view.id);
     assert.equal(view.background, undefined, view.id);
   }
   for (const patch of [{}, ...Object.values(layout.options.pane_gaps.set)]) {
     assert.equal(theme[patch.sidebar?.background ?? sidebar.background], theme.chrome);
-    assert.equal(theme[patch.panel?.background ?? panel.background], theme.chrome);
+    assert.equal(theme[patch.activity?.background ?? rail.background], theme.chrome);
+    assert.equal(patch.panel, undefined);
     for (const frame of find(sheet, "pane-frames").children) {
       const pane = { ...frame.content.pane, ...patch[frame.id]?.content?.pane };
       assert.equal(theme[pane.background], theme.background);

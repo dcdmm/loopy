@@ -26,12 +26,14 @@ test("Loopy replaces built-in Changes with Git, keeps Search connected and leave
   assert.ok(!byID.has("changes") && !byID.has("git-tools"));
   assert.deepEqual(byID.get("git").content, { mod: "git-diff", props: { scm: true, bare: true } });
   assert.deepEqual(byID.get("tabs").content, { mod: "git-diff", props: { tabs: true } });
-  const { PANEL_BUTTONS } = functionsFrom(src("git-diff/tabs"), {}, ["PANEL_BUTTONS"]);
-  assert.deepEqual(Array.from(PANEL_BUTTONS, button => button.id), ["files", "git"]);
+  const { tools } = functionsFrom(src("loopy-projects/activity"), {}, ["tools"]);
+  assert.deepEqual(Array.from(tools, button => button.id), ["projects", "files", "search", "git"]);
+  assert.deepEqual(byID.get("panel-body").children.map(n => n.id), Array.from(tools, button => button.id));
   assert.ok(![...byID.values()].some(n => n.content?.mod === "changes"));
-  assert.equal(byID.get("panel-body").active, "files");
+  assert.equal(byID.get("panel-body").active, "projects");
   const { show } = byID.get("search-keys").content.props;
-  assert.equal(show.panel, "panel");
+  assert.equal(show.panel, "sidebar");
+  assert.ok(byID.get(show.panel).children.includes(byID.get(show.stack)));
   const search = byID.get(show.stack).children.find(n => n.id === show.child);
   assert.equal(search.content.mod, "project-search");
   assert.deepEqual(search.content.props.back, { stack: "panel-body", child: "files" });

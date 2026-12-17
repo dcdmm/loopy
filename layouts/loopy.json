@@ -36,9 +36,7 @@
         "4": {
           "sheet": {
             "background": "chrome",
-            "corners": null,
-            "gap": 4,
-            "divider": null
+            "corners": null
           },
           "main": {
             "background": "chrome",
@@ -60,18 +58,6 @@
                 }
               }
             }
-          },
-          "panel": {
-            "corners": {
-              "radii": [
-                11,
-                11,
-                11,
-                11
-              ],
-              "outside": "chrome"
-            },
-            "padding": 0
           },
           "integrated": {
             "background": "chrome",
@@ -98,9 +84,7 @@
         "8": {
           "sheet": {
             "background": "chrome",
-            "corners": null,
-            "gap": 8,
-            "divider": null
+            "corners": null
           },
           "main": {
             "background": "chrome",
@@ -122,18 +106,6 @@
                 }
               }
             }
-          },
-          "panel": {
-            "corners": {
-              "radii": [
-                11,
-                11,
-                11,
-                11
-              ],
-              "outside": "chrome"
-            },
-            "padding": 0
           },
           "integrated": {
             "background": "chrome",
@@ -160,9 +132,7 @@
         "12": {
           "sheet": {
             "background": "chrome",
-            "corners": null,
-            "gap": 12,
-            "divider": null
+            "corners": null
           },
           "main": {
             "background": "chrome",
@@ -184,18 +154,6 @@
                 }
               }
             }
-          },
-          "panel": {
-            "corners": {
-              "radii": [
-                11,
-                11,
-                11,
-                11
-              ],
-              "outside": "chrome"
-            },
-            "padding": 0
           },
           "integrated": {
             "background": "chrome",
@@ -220,22 +178,6 @@
           }
         }
       }
-    },
-    "sidebar_button": {
-      "kind": "choice",
-      "label": "Sidebar button",
-      "description": "What clicking the sidebar button does.",
-      "default": "rail",
-      "choices": [
-        {
-          "value": "rail",
-          "label": "Fold to rail"
-        },
-        {
-          "value": "hide",
-          "label": "Hide"
-        }
-      ]
     },
     "space_marks": {
       "kind": "choice",
@@ -273,6 +215,22 @@
   "type": "row",
   "children": [
     {
+      "id": "activity",
+      "type": "block",
+      "content": {
+        "mod": "loopy-projects",
+        "props": {
+          "activity": true
+        }
+      },
+      "size": {
+        "px": 40
+      },
+      "min": 40,
+      "max": 40,
+      "background": "chrome"
+    },
+    {
       "id": "sidebar",
       "type": "column",
       "background": "canvas",
@@ -282,9 +240,9 @@
           "type": "block",
           "background": "chrome",
           "content": {
-            "mod": "sheet-side",
+            "mod": "loopy-projects",
             "props": {
-              "part": "top"
+              "paletteHeader": true
             }
           },
           "size": {
@@ -293,31 +251,60 @@
           "window_drag": true
         },
         {
-          "id": "sidebar-lists",
-          "type": "block",
-          "content": {
-            "mod": "loopy-projects"
-          }
-        },
-        {
-          "id": "sidebar-footer",
-          "type": "block",
-          "content": {
-            "mod": "sheet-side",
-            "props": {
-              "part": "foot"
+          "id": "panel-body",
+          "type": "stack",
+          "children": [
+            {
+              "id": "projects",
+              "type": "block",
+              "content": {
+                "mod": "loopy-projects"
+              }
+            },
+            {
+              "id": "files",
+              "type": "block",
+              "content": {
+                "mod": "file-explorer",
+                "props": {
+                  "bare": true
+                }
+              }
+            },
+            {
+              "id": "search",
+              "type": "block",
+              "content": {
+                "mod": "project-search",
+                "props": {
+                  "bare": true,
+                  "back": {
+                    "stack": "panel-body",
+                    "child": "files"
+                  }
+                }
+              }
+            },
+            {
+              "id": "git",
+              "type": "block",
+              "content": {
+                "mod": "git-diff",
+                "props": {
+                  "scm": true,
+                  "bare": true
+                }
+              }
             }
-          },
-          "size": {
-            "px": 32
-          }
+          ],
+          "active": "projects"
         }
       ],
       "size": {
-        "px": 268
+        "px": 300
       },
-      "min": 44,
-      "max": 480,
+      "min": 260,
+      "max": 640,
       "resizable": false
     },
     {
@@ -342,15 +329,6 @@
           "id": "work-body",
           "type": "row",
           "children": [
-            {
-              "id": "sheet-left-margin",
-              "type": "row",
-              "children": [],
-              "size": {
-                "px": 8
-              },
-              "hidden": true
-            },
             {
               "id": "sheet",
               "type": "row",
@@ -422,65 +400,6 @@
                       "movable": false
                     }
                   ]
-                },
-                {
-                  "id": "panel",
-                  "type": "column",
-                  "background": "canvas",
-                  "children": [
-                    {
-                      "id": "panel-body",
-                      "type": "stack",
-                      "children": [
-                        {
-                          "id": "files",
-                          "type": "block",
-                          "content": {
-                            "mod": "file-explorer",
-                            "props": {
-                              "bare": true
-                            }
-                          }
-                        },
-                        {
-                          "id": "search",
-                          "type": "block",
-                          "content": {
-                            "mod": "project-search",
-                            "props": {
-                              "bare": true,
-                              "back": {
-                                "stack": "panel-body",
-                                "child": "files"
-                              }
-                            }
-                          }
-                        },
-                        {
-                          "id": "git",
-                          "type": "block",
-                          "content": {
-                            "mod": "git-diff",
-                            "props": {
-                              "scm": true,
-                              "bare": true
-                            }
-                          }
-                        }
-                      ],
-                      "active": "files"
-                    }
-                  ],
-                  "size": {
-                    "px": 368
-                  },
-                  "min": 280,
-                  "max": 900,
-                  "hidden": false,
-                  "padding": [
-                    1,
-                    0
-                  ]
                 }
               ],
               "background": "background",
@@ -492,10 +411,6 @@
                   11
                 ],
                 "outside": "chrome"
-              },
-              "divider": {
-                "width": 1,
-                "color": "surface"
               }
             },
             {
@@ -530,7 +445,7 @@
             "props": {
               "keys": true,
               "show": {
-                "panel": "panel",
+                "panel": "sidebar",
                 "stack": "panel-body",
                 "child": "search"
               }
