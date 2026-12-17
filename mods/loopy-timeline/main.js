@@ -3,9 +3,11 @@ import { h_flex, v_flex, HoverCard, Scrollbar, VirtualListScrollHandle, v_virtua
 import { appHome, checking, exec, focused, home, panes, props, readTextFile, run, settings, terminalRows, terminals, theme } from "herdr";
 import { codexHistory, codexTranscript } from "./codex.js";
 import { Transcript } from "./transcript.js";
-import { codexItems, current, destination, inputLines, itemKey, railSize, regularPrompts, sameRow, scan, target } from "./turns.js";
+import { codexItems, current, destination, inputLines, itemKey, railIndex, railSize, regularPrompts, sameRow, scan, target } from "./turns.js";
 
 const ROW = 29;
+const railY = event => event.local_position && event.bounds?.height
+  ? (event.local_position.y - event.bounds.height / 2) / (settings().zoom || 1) : NaN;
 const active = () => target(focused(), panes(), terminals());
 const fullscreenCodex = pane => pane.agent === "codex" && !pane.scroll;
 const folders = { codex: ".codex", claude: ".claude", agy: ".gemini/antigravity-cli" };
@@ -61,6 +63,8 @@ export default class Timeline extends View {
   }
 
   reset(key) {
+    this.clearHover();
+    this.fetching = null;
     this.pending?.cancel();
     this.pending = null;
     this.revision = null;
@@ -74,6 +78,61 @@ export default class Timeline extends View {
     this.items = [];
     this.dismissed = false;
     this.error = "";
+  }
+
+  clearHover(area) {
+    if (area && this.point?.area !== area) return;
+    this.point?.timer?.cancel();
+    this.point = null;
+    if (this.loading?.hover) this.loading = null;
+  }
+
+  // Only real pointer motion chooses a prompt. A re-render, a new turn or
+  // moving the scrollbar underneath a stationary cursor must not jump.
+  hover(pane, area, pos, cx) {
+    if (checking() || this.key !== pane.key) return;
+    const index = area === "rail" ? railIndex(this.items.length || 3, this.height, pos) : pos;
+    const item = this.items[index];
+    if (index < 0 || (area !== "latest" && !item && this.items.length)) return this.clearHover();
+    const id = item && itemKey(item);
+    const last = this.point;
+    if (last?.area === area && last.id === id) {
+      last.pos = pos;
+      return;
+    }
+    const moving = last?.area === area && last.started;
+    this.clearHover();
+    const point = this.point = { area, pos, id, key: pane.key, started: moving };
+    // A brief dwell filters crossings of the narrow edge. Once browsing,
+    // follow movement more quickly and discard intermediate targets.
+    const interval = pane.agent === "pi" && !pane.scroll ? 110 : 55;
+    const wait = area === "latest" ? 240 : moving ? interval : 135;
+    point.timer = cx.timer.after(wait, cx => {
+      if (this.point !== point) return;
+      point.timer = null;
+      point.ready = true;
+      this.follow(cx);
+    });
+  }
+
+  follow(cx) {
+    const point = this.point;
+    if (!point?.ready || this.job || point.key !== this.key) return;
+    if (point.area === "latest") {
+      point.ready = false;
+      return this.jump(point.key, null, cx, true);
+    }
+    if (!this.items.length) return;
+    // The placeholder can turn into the real rail while the mouse rests.
+    const index = point.id == null ? railIndex(this.items.length, this.height, point.pos)
+      : this.items.findIndex(item => itemKey(item) === point.id);
+    const item = this.items[index];
+    if (!item) return this.clearHover();
+    point.id = itemKey(item);
+    point.started = true;
+    point.ready = false;
+    if (point.area === "rail") this.list.scroll_to_item(index, "center");
+    this.jump(point.key, item, cx, true);
   }
 
   // Codex emits status changes as a turn starts and ends. Coalesce those
@@ -109,7 +168,7 @@ export default class Timeline extends View {
         // started scrolling through the first page while more is arriving.
         const added = items.length - this.items.length;
         this.items = items;
-        if (items.length && job.scrolled) {
+        if (items.length && (job.scrolled || this.point?.area === "list")) {
           const top = Math.floor(this.list.offset().y / ROW);
           this.list.scroll_to_item(Math.max(0, top + added));
         } else if (items.length) this.list.scroll_to_item(fullscreenCodex(here) ? items.length - 1 :
@@ -118,12 +177,13 @@ export default class Timeline extends View {
       };
       try {
         if (pane.agent === "pi") {
-          const data = await piSnapshot(pane, request, live);
+          const { hover, ...payload } = request;
+          const data = await piSnapshot(pane, payload, live);
           const here = active();
           if (!data || !live() || here?.key !== pane.key) return;
           this.cache = data;
           this.error = data.error || "";
-          if (data.moved) this.dismissed = true;
+          if (data.moved) this.dismissed = !hover;
           show(data.error ? [] : here.scroll
             ? regularPrompts(data, here.scroll, (i, n) => terminalRows(pane.id, i, n))
             : data.items);
@@ -150,15 +210,20 @@ export default class Timeline extends View {
         this.items = [];
         this.error = "History unavailable";
       } finally {
-        if (live()) { this.job = null; cx.notify(); }
+        if (live()) {
+          this.job = null;
+          if (this.items.length) this.follow(cx);
+          else this.clearHover();
+          cx.notify();
+        }
       }
     });
   }
 
-  readFrom(pane, item, cx) {
+  readFrom(pane, item, cx, hover) {
     const { thread } = this.history, { cwd } = pane.codex;
     const focus = focused();
-    const job = this.loading = {};
+    const job = this.loading = { hover };
     const live = () => this.loading === job && this.key === pane.key && this.history?.thread === thread;
     this.error = "";
     this.delay?.cancel();
@@ -178,13 +243,20 @@ export default class Timeline extends View {
           const hit = this.items.find(p => p.ordinal === item.ordinal);
           if (hit?.row != null && this.scrollTo(here, hit)) {
             this.loading = this.job = null;
-            this.dismissed = true;
+            this.dismissed = !hover;
             cx.notify();
             return;
           }
         }
       }
-      const items = await codexTranscript(thread, cwd).catch(() => null);
+      // Share one in-flight lookup when the pointer crosses several old
+      // prompts. Only the latest target may consume the result.
+      if (this.fetching?.thread !== thread) {
+        this.fetching = { thread, result: codexTranscript(thread, cwd).catch(() => null) };
+      }
+      const fetching = this.fetching;
+      const items = await fetching.result;
+      if (this.fetching === fetching) this.fetching = null;
       if (!live() || active()?.key !== pane.key) return;
       this.loading = null;
       const index = items?.findIndex(p => p.ordinal === item.ordinal);
@@ -193,7 +265,8 @@ export default class Timeline extends View {
         cx.notify();
         return;
       }
-      this.dismissed = true;
+      this.dismissed = !hover;
+      this.clearHover();
       this.job = null;
       const retained = new Map(this.items.filter(p => p.row != null).map(p => [p.ordinal, p]));
       const session = { tab: focus.tab, pane: focus.pane, id: pane.id, key: pane.key, cwd, items, index, retained };
@@ -232,15 +305,16 @@ export default class Timeline extends View {
     return true;
   }
 
-  jump(key, item, cx) {
+  jump(key, item, cx, hover = false) {
     if (key !== this.key) return;
+    if (!hover) this.clearHover();
     if (this.reader) {
       const session = this.reader.session;
       if (!session || !samePlace(session, focused())) return;
       if (!item) return this.latest(cx);
       const index = this.items.indexOf(item);
       if (index < 0) return;
-      this.dismissed = true;
+      this.dismissed = !hover;
       const retained = session.retained.get(item.ordinal);
       if (retained && this.scrollTo(active(), retained)) this.latest(cx, false);
       else this.reader.seek(index, cx);
@@ -250,7 +324,7 @@ export default class Timeline extends View {
     if (!pane || pane.key !== key) return;
     this.loading = null;
     if (item?.row === null && item.ordinal != null && this.history && pane.codex) {
-      if (this.items.includes(item)) this.readFrom(pane, item, cx);
+      if (this.items.includes(item)) this.readFrom(pane, item, cx, hover);
       return;
     }
     if (fullscreenCodex(pane)) return;
@@ -258,21 +332,21 @@ export default class Timeline extends View {
       // A changed transcript returns a fresh list instead of using a stale row.
       const version = this.cache?.version;
       if (version && !this.job && (!item || this.items.includes(item))) {
-        this.refresh(pane, cx, false, { version, row: item?.row ?? null });
+        this.refresh(pane, cx, false, { hover, version, row: item?.row ?? null });
       }
       return;
     }
     if (!item) run("terminal.scroll", { terminal: pane.id, to: "bottom" });
     else if (!this.scrollTo(pane, item)) {
       if (item.ordinal != null && this.history && pane.codex && this.items.includes(item))
-        this.readFrom(pane, item, cx);
+        this.readFrom(pane, item, cx, hover);
       else this.refresh(pane, cx, true);
       return;
     }
     this.job = null;
     this.delay?.cancel();
     this.delay = null;
-    this.dismissed = true;
+    this.dismissed = !hover;
     cx.notify();
   }
 
@@ -306,23 +380,44 @@ export default class Timeline extends View {
       .child(h_flex().gap(5).child(button("Resume…", true)).child(button("New chat", false)));
   }
 
+  latestButton(t, pane, id) {
+    return h_flex().id(id).h(24).px(6).gap(3).items_center().rounded(4).cursor_pointer()
+      .text_color((pane.scroll ?? this.cache?.scroll)?.from_bottom ? t.accent : t.muted)
+      .hover(s => s.bg(t.hover)).when(id === "codex-live", el => el.tooltip("Latest (Esc)"))
+      .on_mouse_move((event, cx) => {
+        if (event.pressed_button) return this.clearHover();
+        this.hover(pane, "latest", null, cx);
+      })
+      .on_hover(over => { if (!over) this.clearHover("latest"); })
+      .on_click((_e, cx) => this.jump(pane.key, null, cx))
+      .child("Latest").child(svg("mods/workspace-chrome/chevron-down.svg").size(13));
+  }
+
   panel(t, pane, at) {
     const rows = this.items, id = "timeline-list", key = pane.key;
-    const height = Math.min(Math.max(ROW, this.height - 76), Math.max(1, Math.min(12, rows.length)) * ROW);
+    const height = Math.min(Math.max(ROW, this.height - 76), Math.max(1, Math.min(7, rows.length)) * ROW);
     return v_flex().id("timeline-panel").w(306).p(7).gap(5).bg(t.popover).rounded(8).border_1().border_color(t.border)
       .on_size_change((_size, cx) => {
         if (!this.reader && !this.cache && !this.history && !this.error) this.refresh(pane, cx);
       })
-      .on_scroll_wheel(() => { if (this.job) this.job.scrolled = true; })
+      .on_scroll_wheel(() => { this.clearHover("list"); if (this.job) this.job.scrolled = true; })
       .child(h_flex().h(25).px(7).gap(7).items_center().text_size(12).text_color(t.muted)
         .child(svg("mods/workspace-chrome/clock.svg").size(14))
         .child(div().font_semibold().child("Prompts"))
         .child(div().flex_1().text_size(11).text_color(t.dim).child(this.job || this.loading ? "…" : this.error || String(rows.length)))
-        .child(h_flex().id("timeline-latest").h(24).px(6).gap(3).items_center().rounded(4).cursor_pointer()
-          .text_color((pane.scroll ?? this.cache?.scroll)?.from_bottom ? t.accent : t.muted).hover(s => s.bg(t.hover))
-          .on_click((_e, cx) => this.jump(key, null, cx))
-          .child("Latest").child(svg("mods/workspace-chrome/chevron-down.svg").size(13))))
-      .child(div().h(height).w_full().relative()
+        .child(this.latestButton(t, pane, "timeline-latest")))
+      .child(div().id("timeline-choices").h(height).w_full().relative()
+        .on_hover(over => { if (!over) this.clearHover("list"); })
+        .on_mouse_move((event, cx) => {
+          const pos = event.local_position, zoom = settings().zoom || 1;
+          if (!rows.length || !pos || event.pressed_button || pos.x > event.bounds?.width - 10 * zoom)
+            return this.clearHover("list");
+          // Virtual rows cannot have their own handlers. Account for both
+          // wheel offset and device-pixel rounding in the measured extent.
+          const step = this.list.content_size().height / rows.length || ROW;
+          const index = Math.floor((this.list.offset().y + pos.y / zoom) / step);
+          this.hover(pane, "list", index, cx);
+        })
         .child(div().absolute().inset_0().child(rows.length
           ? v_virtual_list(id, rows.length, ROW, i => itemKey(rows[i]),
             range => rows.slice(range.start, range.end).map((item, i) => this.row(t, item, range.start + i, range.start + i === at)))
@@ -352,7 +447,7 @@ export default class Timeline extends View {
       }
       const t = theme();
       return h_flex().size_full().bg(t.chrome)
-        .child(this.reader.render(t, cx => this.latest(cx), cx))
+        .child(this.reader.render(t, this.latestButton(t, reading, "codex-live"), cx => this.latest(cx), cx))
         .child(div().w(8).h_full().flex_none().child(this.rail(t, reading, this.reader.index)));
     }
     const pane = active();
@@ -369,22 +464,24 @@ export default class Timeline extends View {
     const hint = !this.items.length && pane.agent === "codex" ? Math.floor(ticks / 2) : -1;
     const mark = at < 0 ? hint : Math.round((ticks - 1) * at / Math.max(1, this.items.length - 1));
     const rail = v_flex().id("timeline-rail").w(8).py(9).min_h(70).gap(gap).items_center().justify_center()
+      .on_mouse_move((event, cx) => {
+        if (event.pressed_button) return this.clearHover();
+        this.hover(pane, "rail", railY(event), cx);
+      })
       .when(this.items.length > 0, el => el.cursor_pointer().on_mouse_down("left", (event, cx) => {
-        if (!event.local_position || !event.bounds?.height) return;
-        const y = (event.local_position.y - event.bounds.height / 2) / (settings().zoom || 1);
-        const tick = Math.round(y / (gap + 2) + (ticks - 1) / 2);
-        if (tick < 0 || tick >= ticks) return;
-        const i = Math.round(tick * (this.items.length - 1) / Math.max(1, ticks - 1));
+        const i = railIndex(this.items.length, this.height, railY(event));
+        if (i < 0) return;
         cx.stop_propagation();
         this.jump(pane.key, this.items[i], cx);
       }))
       .on_hover((over, cx) => {
         this.delay?.cancel();
         this.delay = null;
-        if (!over || checking()) return;
+        if (!over) return this.clearHover("rail");
+        if (checking()) return;
         if (this.dismissed) { this.dismissed = false; cx.notify(); }
         if (this.reader) { this.list.scroll_to_item(at, "center"); return; }
-        if (fullscreenCodex(pane)) return;
+        if (fullscreenCodex(pane) || (this.history && this.cache?.total === pane.scroll?.total)) return;
         this.delay = cx.timer.after(115, cx => {
           this.delay = null;
           this.refresh(pane, cx);

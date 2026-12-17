@@ -26,7 +26,7 @@ Files 只绘制可见行和附近几行。有 Python 3 时，本机目录由同�
 ## 使用
 
 - 左侧图标栏默认打开会话。再点当前图标收起侧栏，切回项目时恢复上次的视图。会话图标上的 **!** 表示有 Agent 正在等待。
-- **对话时间轴** 支持 Codex、Claude Code、agy 和 Pi。点终端最右侧的短线跳转，或悬停后按提问选择。点 **Latest** 回到最新。
+- **对话时间轴** 支持 Codex、Claude Code、agy 和 Pi。鼠标停在右侧短线或列表中的提问上即可原地跳转，移开后停在该轮。悬停 **Latest** 回到最新。
 - **Codex** 优先滚动到终端原文。超出回滚区时，在原位置只读显示提问和最终回复，按 **Esc** 返回终端。旧记录需要 Python 3.9+ 和可唯一匹配的 Codex 本地索引。
 - Herdr 默认菜单启动 Codex 会保留回滚区。手输 `codex` 或 `codex resume` 时，PowerShell 7 可运行一次 `py -3 install.py --codex-shell`，WSL Bash 可运行一次 `python3 install.py --codex-shell`。仅对新开的 Herdr 终端生效，保留已有配置文件。也可直接用 `codex --no-alt-screen`。
 - **Pi** 支持本机全屏和普通模式。安装时会在已使用 Pi 的环境中添加 `~/.pi/agent/extensions/loopy-timeline.js`，已打开的 Pi 执行一次 `/reload`。后装 Pi 可在对应环境运行 `py -3 install.py --pi` 或 `python3 install.py --pi`。需要 Node.js，只读取当前会话保留的提问，不联网。

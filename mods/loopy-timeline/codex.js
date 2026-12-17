@@ -26,7 +26,7 @@ export async function codexHistory(session, live) {
   return Array.isArray(prompts) && prompts.length ? { thread, prompts } : null;
 }
 
-// Only fetch replies when a click needs lines pruned from native scrollback.
+// Only fetch replies when a jump needs lines pruned from native scrollback.
 export function codexTranscript(thread, cwd) {
   return query(thread, cwd, true);
 }

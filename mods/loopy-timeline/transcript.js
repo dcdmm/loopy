@@ -65,7 +65,7 @@ export class Transcript {
     cx.notify();
   }
 
-  render(t, latest, cx) {
+  render(t, latestButton, latest, cx) {
     const s = settings(), size = Number(s.font_size) || 14;
     const font = s.font_family || "JetBrains Mono", zoom = s.zoom || 1;
     const cell = size * (font === "Inconsolata" ? 0.51 : 0.61);
@@ -113,9 +113,7 @@ export class Transcript {
         .child(div().font_medium().text_color(t.foreground).child("Codex"))
         .child(div().flex_1().min_w(0).truncate().child(cwd))
         .child(div().text_color(t.dim).child((this.index + 1) + " / " + items.length))
-        .child(h_flex().id("codex-live").items_center().gap(4).h(24).px(7).rounded(5).cursor_pointer()
-          .hover(el => el.bg(t.hover)).tooltip("Latest (Esc)").on_click((_e, cx) => latest(cx))
-          .child("Latest").child(svg("mods/workspace-chrome/chevron-down.svg").size(13))))
+        .child(latestButton))
       .child(div().flex_1().min_h(0).relative().font_family(font).text_size(size)
         .on_size_change((size, cx) => {
           this.width = size.width;

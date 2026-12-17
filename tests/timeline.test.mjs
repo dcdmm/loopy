@@ -547,3 +547,151 @@ test("a click after late Codex replay rechecks physical rows before opening loca
   assert.deepEqual(actions, [["terminal.scroll", "t1", -30]]);
   assert.equal(timeline.items[0].row, 71);
 });
+
+test("the rail maps spaces between ticks and compressed histories without touching outside padding", () => {
+  assert.equal(turns.railIndex(0, 420, 0), -1);
+  assert.equal(turns.railIndex(1, 420, 0), 0);
+  assert.equal(turns.railIndex(3, 420, -6), 0);
+  assert.equal(turns.railIndex(3, 420, 2), 1);
+  assert.equal(turns.railIndex(3, 420, 11), 2);
+  assert.equal(turns.railIndex(3, 420, 14), -1);
+  assert.equal(turns.railIndex(3, 420, NaN), -1);
+  const { ticks, gap } = turns.railSize(2000, 420);
+  const end = (ticks - 1) / 2 * (gap + 2);
+  assert.equal(turns.railIndex(2000, 420, -end), 0);
+  assert.equal(turns.railIndex(2000, 420, end), 1999);
+});
+
+function hoverFixture(extra = {}) {
+  const { cx, settle } = events(), queue = new Set(), ids = new Map(), actions = [], centers = [];
+  cx.timer.after = (ms, fn) => {
+    const entry = { ms, fn };
+    queue.add(entry);
+    return { cancel() { queue.delete(entry); } };
+  };
+  function fire() {
+    assert.equal(queue.size, 1);
+    const [entry] = queue;
+    queue.delete(entry);
+    entry.fn(cx);
+    return entry.ms;
+  }
+  function element() {
+    const handlers = {};
+    const el = new Proxy({}, { get: (_, k) => (a, b) => {
+      if (k === "id") ids.set(a, handlers);
+      if (k === "when" && a) b(el);
+      if (k.startsWith("on_")) handlers[k] = a;
+      return el;
+    } });
+    return el;
+  }
+  const buffer = lines(200);
+  const items = [10, 50, 70, 125, 162].map((pos, i) => {
+    const text = "Question " + i;
+    buffer[pos] = row("› " + text);
+    return { text, row: pos, head: "› " + text, wrapped: false };
+  });
+  const timeline = view(new URL("../mods/loopy-timeline/main.js", import.meta.url), {
+    ...turns, props: () => ({}), focused: () => focus, panes: () => [namedPane], terminals: () => [],
+    checking: () => false, settings: () => ({ zoom: 2 }), theme: () => ({}),
+    terminalRows: (_id, i, n) => read(buffer)(i, n),
+    div: element, h_flex: element, v_flex: element, svg: element,
+    HoverCard: { new: element }, v_virtual_list: element, Scrollbar: { vertical: element },
+    VirtualListScrollHandle: { new: () => ({
+      offset: () => ({ y: 2 * 28.8 }), content_size: () => ({ height: 5 * 28.8 }),
+      scroll_to_item(i) { centers.push(i); },
+    }) },
+    run: (action, arg) => actions.push([action, arg.child ?? arg.lines ?? arg.to]),
+    ...extra,
+  });
+  timeline.init();
+  timeline.reset(turns.target(focus, [namedPane], []).key);
+  timeline.items = items;
+  timeline.cache = { total: 200, items };
+  timeline.render();
+  const move = (id, y, pressed_button) => ids.get(id).on_mouse_move({
+    pressed_button, local_position: { x: 5, y }, bounds: { height: 112, width: 560 },
+  }, cx);
+  const rail = (index, pressed) => move("timeline-rail", 56 + (index - 2) * 16, pressed);
+  const leave = id => ids.get(id).on_hover(false, cx);
+  return { timeline, fire, queue, actions, centers, move, rail, leave, settle, cx };
+}
+
+test("hover navigates without clicks and ignores fast crossings, drags, idle motion and stale targets", () => {
+  const { timeline, fire, queue, actions, centers, move, rail, leave } = hoverFixture();
+  rail(1);
+  leave("timeline-rail");
+  rail(3, "left");
+  assert.equal(queue.size, 0);
+  rail(1);
+  rail(2);
+  rail(2);
+  const first = fire();
+  rail(2);
+  assert.equal(queue.size, 0);
+  rail(4);
+  const next = fire();
+  assert.ok(next < first);
+  assert.deepEqual(centers, [2, 4]);
+  assert.equal(timeline.dismissed, false);
+  leave("timeline-rail");
+  move("timeline-choices", 65);
+  fire();
+  assert.deepEqual(centers, [2, 4]); // list stays under the pointer
+  move("timeline-latest", 10);
+  leave("timeline-latest");
+  assert.equal(queue.size, 0);
+  move("timeline-latest", 10);
+  assert.ok(fire() > first);
+  rail(1);
+  timeline.reset("other");
+  assert.equal(queue.size, 0);
+  assert.deepEqual(actions, [
+    ["terminal.scroll", -31], ["terminal.scroll", 61], ["terminal.scroll", 24], ["terminal.scroll", "bottom"],
+  ]);
+});
+
+test("scrubbing older prompts shares one lookup and an abandoned hover never opens history", async () => {
+  for (const leaveEarly of [true, false]) {
+    let resolve, reads = 0;
+    const { timeline, actions, fire, rail, leave, settle } = hoverFixture({
+      codexTranscript: () => { reads++; return new Promise(done => { resolve = done; }); },
+    });
+    const prompts = timeline.items.map(({ text }, ordinal) => ({ text, ordinal }));
+    timeline.items = turns.codexItems(prompts, []);
+    timeline.history = { thread, prompts };
+    timeline.render();
+    rail(0);
+    fire();
+    rail(3);
+    fire();
+    if (leaveEarly) leave("timeline-rail");
+    resolve(prompts);
+    await settle();
+    assert.equal(reads, 1);
+    assert.deepEqual(actions, leaveEarly ? [] : [["layout.select", "codex-transcript"]]);
+  }
+});
+
+test("a stationary Pi hover follows the initial asynchronous scan without a second mouse event", async () => {
+  const tui = fullscreen(), requests = [];
+  const { timeline, fire, rail, settle, cx } = hoverFixture({
+    panes: () => [piPane], appHome: () => "/app", readTextFile: async () => "client",
+    async exec(_name, args) {
+      const request = JSON.parse(args.at(-1));
+      requests.push(request);
+      return { code: 0, stdout: JSON.stringify(piTimeline(tui, "A", request)) };
+    },
+  });
+  const p = turns.target(focus, [piPane], []);
+  rail(2);
+  fire();
+  assert.equal(requests.length, 0);
+  timeline.refresh(p, cx);
+  await settle();
+  assert.equal(requests.length, 2);
+  assert.deepEqual(Object.keys(requests[1]).sort(), ["row", "version"]);
+  assert.equal(tui.viewportTop, 7);
+  assert.equal(timeline.dismissed, false);
+});

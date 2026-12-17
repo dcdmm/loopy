@@ -92,6 +92,16 @@ export function railSize(count, height) {
   return { ticks, gap: Math.min(6, Math.floor(space / ticks) - 2) };
 }
 
+// Distance from the rail's center in logical pixels. The gaps belong to
+// the nearest mark. Ignore the padding above and below the group.
+export function railIndex(count, height, y) {
+  if (!count || !Number.isFinite(y)) return -1;
+  const { ticks, gap } = railSize(count, height);
+  const tick = Math.round(y / (gap + 2) + (ticks - 1) / 2);
+  if (tick < 0 || tick >= ticks) return -1;
+  return Math.round(tick * (count - 1) / Math.max(1, ticks - 1));
+}
+
 // Unscoped input history only confirms lines already found in the terminal.
 export function inputLines(source) {
   const lines = new Set();
