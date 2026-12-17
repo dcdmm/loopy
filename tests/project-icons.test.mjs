@@ -193,6 +193,68 @@ test("context menu retains worktree, color, rename and close actions for the cli
   assert.deepEqual(plain(actions), [["space.rename", { id: "p" }], ["space.colors", { other: "ansi4", p: "ansi1" }]]);
 });
 
+test("project cards stay dismissed across menu actions until the pointer returns to the list", async () => {
+  const host = ui(), cards = [], menus = [];
+  const cx = { focus_handle: focus, notify() {}, stop_propagation() {} };
+  // Each Herdr copy runs its own module with access to the same window globals.
+  const globals = {};
+  const create = options => view(src("main"), {
+    ...host, globalThis: globals, props: () => options,
+    ProjectMenu: class {}, IconPicker: class {}, Note: class {}, TerminalColorMenu: class {},
+    projectMark: (_t, label) => ({ label, mark: host.div() }),
+    openMenu: node => menus.push(node.space.id),
+    withCard: (_t, node, el) => { cards.push(node.space.id); return el; },
+  });
+  const panel = create();
+  let id = 0;
+  const popup = props => {
+    const overlay = create({ overlay: "popup-" + ++id, ...props });
+    overlay.init({}, cx);
+    return overlay;
+  };
+  const draw = () => {
+    cards.length = 0;
+    for (const id of ["p", "q"]) {
+      panel.project({}, { key: "project-" + id, space: { ...space, id }, children: [], counts: {} }, 0, false, {});
+    }
+    return [...cards];
+  };
+  const move = () => host.ids.get("project-q").on_mouse_move({}, cx);
+  assert.deepEqual(draw(), ["p", "q"]);
+  host.ids.get("project-p").on_mouse_down_right({}, cx);
+  assert.deepEqual(menus, ["p"]);
+  assert.deepEqual(draw(), []);
+  const menu = popup({ projectMenu: space });
+  move();
+  assert.deepEqual(draw(), []);
+  const picker = popup({ iconPicker: space });
+  await menu.close(cx);
+  move();
+  assert.deepEqual(draw(), []);
+  await picker.close(cx);
+  assert.deepEqual(draw(), []);
+  move();
+  assert.deepEqual(draw(), ["p", "q"]);
+  panel.beginRename(space, cx);
+  move();
+  assert.deepEqual(draw(), []);
+  panel.finishRename(false, cx);
+  move();
+  assert.deepEqual(draw(), ["p", "q"]);
+  panel.rail = true;
+  for (const props of [{ projectMenu: space }, { note: {} }, { target: { terminal: "t" } }]) {
+    // A menu opened outside the sidebar can leave its previous rows mounted.
+    draw();
+    const overlay = popup(props);
+    move();
+    assert.equal(panel.cardsPaused, true);
+    assert.deepEqual(draw(), []);
+    await overlay.close(cx);
+    move();
+    assert.deepEqual(draw(), ["p", "q"]);
+  }
+});
+
 test("only double-clicking the name edits inline, Enter and blur save once, Escape cancels", () => {
   const host = ui(), actions = [], cx = { focus_handle: focus, notify() {}, stop_propagation() {} };
   let all = [space];

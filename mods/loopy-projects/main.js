@@ -15,6 +15,10 @@ import { openTerminalColors, terminalColors } from "./terminal-colors.js";
 
 const stop = (_e, cx) => cx.stop_propagation();
 const label = value => div().flex_1().min_w(0).truncate().child(value);
+// Popup copies have their own module scope. Share just their live IDs in
+// this window so closing a menu cannot also clear its new icon picker.
+const popupKey = Symbol.for("loopy-projects.popups");
+const popupOpen = () => globalThis[popupKey]?.size > 0;
 
 function programIcon(t, node, color) {
   const p = node.program;
@@ -46,10 +50,15 @@ function indicator(t, state, count) {
 export default class Projects extends View {
   init(_props, cx) {
     const options = props();
-    if (options?.note) { this.overlay = new Note(options); return; }
-    if (options?.projectMenu) { this.overlay = new ProjectMenu(options, cx); return; }
-    if (options?.target?.terminal) { this.overlay = new TerminalColorMenu(options, cx); return; }
-    if (options?.iconPicker) { this.overlay = new IconPicker(options); return; }
+    if (options?.note) this.overlay = new Note(options);
+    else if (options?.projectMenu) this.overlay = new ProjectMenu(options, cx);
+    else if (options?.target?.terminal) this.overlay = new TerminalColorMenu(options, cx);
+    else if (options?.iconPicker) this.overlay = new IconPicker(options);
+    if (this.overlay) {
+      this.popupId = options.overlay;
+      if (this.popupId != null) (globalThis[popupKey] ??= new Set()).add(this.popupId);
+      return;
+    }
     if (!checking()) listenForActions(cx);
     if (options?.activity) { this.overlay = new ActivityBar(); return; }
     if (options?.paletteHeader) { this.overlay = { render: paletteHeader }; return; }
@@ -59,6 +68,11 @@ export default class Projects extends View {
     this.environment = settings().wsl ? "wsl:" + settings().wsl : window()?.platform;
     try { this.folds = new Map(JSON.parse(localStorage.getItem("folds") || "[]")); }
     catch { this.folds = new Map(); }
+  }
+
+  async close() {
+    // Herdr also calls close for Escape and clicks outside the popup.
+    if (this.popupId != null) globalThis[popupKey]?.delete(this.popupId);
   }
 
   action(command, cx) {
@@ -164,16 +178,34 @@ export default class Projects extends View {
   project(t, node, depth, closed, colors) {
     const { space, branch, repo, counts } = node;
     const { mark, label: name } = projectMark(t, space.name, colors[space.id], this.rail);
-    const editing = this.edit?.id === space.id;
     const badge = node.customIcon ? customMark(node.customIcon, this.rail ? 21 : 17)
       : repo?.linked && !this.rail ? icon("branch", 14).text_color(t.muted) : mark;
-    const card = trigger => editing ? trigger : withCard(t, node, trigger, this.details,
+    const blocked = Boolean(this.cardsPaused || this.edit || popupOpen());
+    const card = trigger => blocked ? trigger : withCard(t, node, trigger, this.details,
       node.customIcon ? customMark(node.customIcon, 18) : null);
     const selected = (space.active && (!this.focus || closed)) || (closed && node.containsFocus);
     const base = h_flex().id(node.key).relative().items_center().flex_none().rounded(6).cursor_pointer()
       .when(selected, el => el.bg(t.list_selection ?? t.selected))
       .when(!selected, el => el.hover(s => s.bg(t.hover)))
-      .on_mouse_down("right", () => openMenu(node));
+      .on_mouse_down("right", (_e, cx) => {
+        // Unmount even an already open card before the popup is created.
+        this.cardsPaused = true;
+        cx.notify();
+        openMenu(node);
+      })
+      .on_mouse_move((e, cx) => {
+        // A menu can hand off to Herdr's rename dialog. Wait for fresh
+        // pointer movement on an exposed row before arming hover again.
+        // A popup opened elsewhere need not re-render this sidebar.
+        const paused = popupOpen();
+        if (!e.pressed_button && !this.edit && paused !== blocked) {
+          this.cardsPaused = paused;
+          cx.notify();
+        }
+        if (!this.drag || this.rail) return;
+        const over = this.drag.machine === space.machine ? space.id : null;
+        if (this.drag.over !== over) { this.drag.over = over; cx.notify(); }
+      });
     if (this.rail) {
       const trigger = base.w(32).h(29).justify_center().on_click(() => jump(node, run)).child(badge)
         .when(Boolean(node.urgent), el => el.child(div().absolute().right(1).bottom(2).size(7).rounded_full().bg(t[node.urgent])));
@@ -186,11 +218,6 @@ export default class Projects extends View {
         .when(drag.index < node.index, e => e.bottom(0)).when(drag.index > node.index, e => e.top(0))))
       .on_mouse_down("left", () => {
         this.drag = { id: space.id, over: space.id, machine: space.machine, index: node.index };
-      })
-      .on_mouse_move((_e, cx) => {
-        if (!this.drag) return;
-        const over = this.drag.machine === space.machine ? space.id : null;
-        if (this.drag.over !== over) { this.drag.over = over; cx.notify(); }
       })
       .on_mouse_up("left", (_e, cx) => {
         const pressed = this.drag;
