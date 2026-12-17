@@ -58,6 +58,19 @@ function fixture() {
   };
 }
 
+test("the rail keeps Settings as the only bottom button on local and remote projects", () => {
+  const f = fixture();
+  for (const machine of [null, "build"]) {
+    f.space.machine = machine;
+    f.paint();
+    assert.deepEqual([...f.nodes.keys()], [
+      "activity-bar", "activity-projects", "activity-files", "activity-search", "activity-git", "activity-settings",
+    ]);
+    f.click("settings");
+  }
+  assert.deepEqual(f.log, ["app.settings", "app.settings"]);
+});
+
 test("the active tool collapses just the shared sidebar and opens it again at the saved width", () => {
   const f = fixture();
   assert.deepEqual(f.log, []);

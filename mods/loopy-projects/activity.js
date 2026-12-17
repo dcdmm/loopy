@@ -2,7 +2,7 @@
 // stays outside the sidebar so it can always reopen a collapsed view.
 import { div, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, checking, keys, layout, nextCommand, openOverlay, run, settings, shared, setShared, spaces, updates, window } from "herdr";
+import { agents, checking, keys, layout, nextCommand, run, settings, shared, setShared, spaces, updates, window } from "herdr";
 import { icon } from "./card.js";
 import { formatShortcut } from "./shortcut.js";
 
@@ -92,8 +92,8 @@ export class ActivityBar {
   }
 
   render(t) {
-    const side = sidebar(), space = spaces().find(s => s.active);
-    this.sync(space, side);
+    const side = sidebar();
+    this.sync(spaces().find(s => s.active), side);
     const selected = side?.hidden ? null : viewOf(side);
     const waiting = agents().filter(a => ["blocked", "waiting", "error"].includes(a.status)).length;
     const { app, mode } = updates();
@@ -113,8 +113,6 @@ export class ActivityBar {
             .bg(t.blocked).text_color(t.background).text_size(11).font_semibold().child("!")));
       }))
       .child(div().flex_1())
-      .child(button("machine", space?.machine ? "server" : "monitor", space?.machine ?? "This computer",
-        () => openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320, props: { menu: "machines" } })))
       .child(button("settings", "settings", "Settings", () => run("app.settings"))
         .when(Boolean(update), el => el.child(div().absolute().top(7).right(7).size(5).rounded_full().bg(t.accent))));
   }
