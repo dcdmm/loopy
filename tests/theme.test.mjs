@@ -11,7 +11,8 @@ const palette = json(`themes/${layout.theme.dark}.json`);
 const { ansi, colors, ...base } = palette;
 const terminal = { ...base, ...Object.fromEntries(ansi.map((c, i) => ["ansi" + i, c])) };
 const theme = { ...terminal, ...colors };
-const settings = { theme: layout.theme.dark, font_size: layout.font_size, font_family: layout.font };
+// Herdr resolves the stock terminal settings before passing them to mods.
+const settings = { theme: layout.theme.dark, font_size: 14, font_family: "JetBrains Mono" };
 const load = (path, names) => functionsFrom(new URL("../mods/" + path + ".js", import.meta.url),
   { View: class {}, settings: () => settings, review }, names);
 const { textSize, editorSyntax } = load("file-editor/main", ["textSize", "editorSyntax"]);
@@ -24,15 +25,15 @@ test("Loopy uses a complete Monokai dark palette and retains the light layout", 
   for (const color of Object.values(theme)) assert.match(color, /^#[0-9a-f]{6}$/i);
   assert.equal(theme.background, "#272822");
   assert.equal(theme.chrome, "#1e1f1c");
-  assert.equal(layout.font, "Inconsolata");
-  assert.equal(layout.font_size, 15.8);
-  // A different installed Inconsolata version can map the same glyph IDs
-  // to unrelated characters when the terminal draws bold directory names.
-  assert.equal(layout.font_weight, 400);
-  assert.equal(layout.font_weight_bold, layout.font_weight);
-  assert.equal(textSize(), 17.4);
   assert.deepEqual(Array.from({ length: 6 }, (_, i) => tint(theme, i)),
     ["#ff6f04", "#f30694", "#f1cb09", "#03ef52", "#87cefa", "#ff6f04"]);
+});
+
+test("Loopy inherits Herdr's terminal font, size and weights, including real bold", () => {
+  for (const key of ["font", "font_size", "font_weight", "font_weight_bold"]) {
+    assert.equal(Object.hasOwn(layout, key), false, key);
+  }
+  assert.equal(textSize(), 15.4);
 });
 
 test("editor and diff share the personalized syntax colors without changing terminal ANSI", () => {
