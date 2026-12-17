@@ -62,7 +62,6 @@
             }
           },
           "panel": {
-            "background": "chrome",
             "corners": {
               "radii": [
                 11,
@@ -125,7 +124,6 @@
             }
           },
           "panel": {
-            "background": "chrome",
             "corners": {
               "radii": [
                 11,
@@ -188,7 +186,6 @@
             }
           },
           "panel": {
-            "background": "chrome",
             "corners": {
               "radii": [
                 11,
@@ -427,7 +424,7 @@
                 {
                   "id": "panel",
                   "type": "column",
-                  "background": "chrome",
+                  "background": "background",
                   "children": [
                     {
                       "id": "panel-body",
@@ -496,7 +493,7 @@
               },
               "divider": {
                 "width": 1,
-                "color": "border"
+                "color": "surface"
               }
             },
             {

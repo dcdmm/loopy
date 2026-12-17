@@ -29,6 +29,24 @@ test("Loopy uses a complete Monokai dark palette and retains the light layout", 
     ["#ff6f04", "#f30694", "#f1cb09", "#03ef52", "#87cefa", "#ff6f04"]);
 });
 
+test("Files, Search and Git share the terminal surface at every pane spacing", () => {
+  const find = (node, id) => node.id === id ? node : node.children?.map(child => find(child, id)).find(Boolean);
+  const sheet = find(layout, "sheet"), panel = find(sheet, "panel");
+  assert.equal(theme[layout.background], theme.tab_strip);
+  assert.equal(theme[sheet.background], theme.tab_active);
+  assert.equal(theme[sheet.divider.color], "#34352f");
+  for (const view of find(panel, "panel-body").children) {
+    assert.equal(view.content.props.bare, true, view.id);
+    assert.equal(view.background, undefined, view.id);
+  }
+  for (const frame of find(sheet, "pane-frames").children) {
+    assert.equal(frame.content.pane.background, sheet.background);
+    for (const patch of [{}, ...Object.values(layout.options.pane_gaps.set)]) {
+      assert.equal(patch.panel?.background ?? panel.background, frame.content.pane.background);
+    }
+  }
+});
+
 test("Loopy inherits Herdr's terminal font, size and weights, including real bold", () => {
   for (const key of ["font", "font_size", "font_weight", "font_weight_bold"]) {
     assert.equal(Object.hasOwn(layout, key), false, key);
