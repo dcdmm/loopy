@@ -1,0 +1,256 @@
+// Loopy Projects. Space controls and the compact state marks are adapted
+// from Herdr Desktop's sheet-side (Apache-2.0, see NOTICE).
+import { View, div, svg, image } from "gpui-kit";
+import { h_flex, v_flex, ScrollHandle } from "gpui-base";
+import { agents, checking, focused, layout, layoutOptions, nextCommand, panes, props, run, setAgentOrder, settings, shared, spaces, terminals, theme, window } from "herdr";
+import { SpaceList, projectMark } from "./spaces.js";
+import { projectTree, noteKey, jump, walk, titles } from "./tree.js";
+import { Details } from "./details.js";
+import { editNote, icon, Note, withCard } from "./card.js";
+
+const stop = (_e, cx) => cx.stop_propagation();
+const label = value => div().flex_1().min_w(0).truncate().child(value);
+
+function programIcon(t, node) {
+  const p = node.program;
+  // Tinting the multicolor Codex SVG also tints its white background.
+  if (p?.icon && !p.shell && p.key !== "program" && p.key !== "agent") {
+    const tint = p.tint && p.icon !== "icons/codex.svg";
+    return (tint ? svg(p.icon).text_color(t.foreground) : image(p.icon)).size(15).flex_none();
+  }
+  if (node.isAgent) {
+    const name = { agy: "antigravity", antigravity: "antigravity", "claude-code": "claude",
+      claude: "claude", codex: "codex", gemini: "gemini" }[node.app?.toLowerCase()];
+    if (name) return name === "gemini" ? svg("icons/gemini.svg").size(15).text_color(t.accent)
+      : image("icons/" + name + ".svg").size(15).flex_none();
+    return svg("icons/agent.svg").size(15).flex_none().text_color(t.muted);
+  }
+  return icon("terminal", 14).text_color(t.muted);
+}
+
+function indicator(t, state, count) {
+  const color = t[state] ?? t.dim;
+  return h_flex().flex_none().items_center().justify_center().gap(3).text_size(11).text_color(color)
+    .when(state === "blocked", el => el.bg(color + "24").rounded(4).h(17).px(5).font_semibold().child("!"))
+    .when(state === "working", el => el.child(icon("spinner", 12).spin(900)))
+    .when(state === "done", el => el.child(div().size(7).rounded_full().bg(color)))
+    .when(state === "idle", el => el.child(div().size(7).rounded_full().border_1().border_color(color)))
+    .when(Boolean(count), el => el.child(String(count)));
+}
+
+export default class Projects extends View {
+  init(_props, cx) {
+    const options = props();
+    if (options?.note) { this.note = new Note(options); return; }
+    this.list = new SpaceList(cx, !checking());
+    this.details = new Details();
+    this.scroll = ScrollHandle.new();
+    this.environment = settings().wsl ? "wsl:" + settings().wsl : window()?.platform;
+    try { this.folds = new Map(JSON.parse(localStorage.getItem("folds") || "[]")); }
+    catch { this.folds = new Map(); }
+    if (checking()) return;
+    cx.spawn(async cx => {
+      for (;;) {
+        const command = await nextCommand();
+        if (command === "note" && this.active) editNote(this.active);
+        if (command === "reveal") this.reveal(this.focus || this.active, cx);
+      }
+    });
+  }
+
+  folded(node) {
+    return this.folds.get(node.key) ?? (!node.space && this.foldHelpers);
+  }
+
+  setFold(node, closed) {
+    this.folds.delete(node.key);
+    this.folds.set(node.key, closed);
+    if (this.folds.size > 512) this.folds.delete(this.folds.keys().next().value);
+    this.list.save("folds", [...this.folds]);
+  }
+
+  // Explicit navigation opens only the ancestors of the target. A status
+  // change on a background terminal never undoes a user's fold.
+  reveal(target, cx) {
+    if (!target) return;
+    const machine = target.owner.machine ?? null;
+    if (this.list.folded.delete(machine)) this.list.save("machines.folded", [...this.list.folded]);
+    for (let p = target.parent; p; p = p.parent) if (this.folded(p)) this.setFold(p, false);
+    this.revealed = null;
+    cx.notify();
+  }
+
+  chevron(t, node, closed) {
+    const slot = h_flex().w(17).h(22).items_center().justify_center().flex_none();
+    if (!node.children.length) return slot;
+    return slot.id("toggle-" + node.key).rounded(4).text_color(t.dim).cursor_pointer()
+      .hover(s => s.bg(t.hover).text_color(t.foreground))
+      .on_mouse_down("left", stop)
+      .on_click((_e, cx) => { cx.stop_propagation(); this.setFold(node, !closed); cx.notify(); })
+      .child(icon(closed ? "chevron-right" : "chevron-down", 12));
+  }
+
+  badge(t, node, state) {
+    const count = node.counts[state];
+    return indicator(t, state, this.width < 215 && count === 1 ? null : count).id(state + "-" + node.key)
+      .tooltip(titles[state] + " · " + count + " · Go to agent").cursor_pointer()
+      .on_mouse_down("left", stop)
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        let target = node;
+        while (target && target.status !== state) target = target.children.find(c => c.counts[state]);
+        if (target) { this.reveal(target, cx); jump(target, run); }
+      });
+  }
+
+  project(t, node, depth, closed, colors) {
+    const { space, branch, repo, counts } = node;
+    const { mark, label: name } = projectMark(t, space.name, colors[space.id], this.rail);
+    const selected = (space.active && (!this.focus || closed)) || (closed && node.containsFocus);
+    const base = h_flex().id(node.key).relative().items_center().flex_none().rounded(6).cursor_pointer()
+      .when(selected, el => el.bg(t.list_selection ?? t.selected))
+      .when(!selected, el => el.hover(s => s.bg(t.hover)))
+      .on_mouse_down("right", () => this.list.menu(space));
+    if (this.rail) {
+      const trigger = base.w(32).h(29).justify_center().on_click(() => jump(node, run)).child(mark)
+        .when(Boolean(node.urgent), el => el.child(div().absolute().right(1).bottom(2).size(7).rounded_full().bg(t[node.urgent])));
+      return h_flex().h(31).flex_none().justify_center().child(withCard(t, node, trigger, this.details));
+    }
+    const drag = this.drag, over = drag && drag.over === space.id && drag.id !== space.id;
+    const trigger = base.w_full().h(branch ? 45 : 31).pl(3 + depth * 16).pr(8).gap(4)
+      .when(drag?.id === space.id && drag.over !== space.id, el => el.opacity(0.55))
+      .when(Boolean(over), el => el.child(div().absolute().left(0).right(0).h(2).bg(t.accent)
+        .when(drag.index < node.index, e => e.bottom(0)).when(drag.index > node.index, e => e.top(0))))
+      .on_mouse_down("left", () => {
+        this.drag = { id: space.id, over: space.id, machine: space.machine, index: node.index };
+      })
+      .on_mouse_move((_e, cx) => {
+        if (!this.drag) return;
+        const over = this.drag.machine === space.machine ? space.id : null;
+        if (this.drag.over !== over) { this.drag.over = over; cx.notify(); }
+      })
+      .on_mouse_up("left", (_e, cx) => {
+        const pressed = this.drag;
+        this.cancelDrag(cx);
+        if (pressed?.id === space.id) jump(node, run);
+        else if (pressed?.over === space.id) run("space.move", { id: pressed.id, index: node.index + 1 });
+      })
+      .child(this.chevron(t, node, closed))
+      .child(h_flex().w(17).flex_none().justify_center().items_center()
+        .child(repo?.linked ? icon("branch", 14).text_color(t.muted) : mark))
+      .child(v_flex().flex_1().min_w(0).pl(2)
+        .child(h_flex().items_center().gap(4)
+          .child(label(name).font_semibold().text_color(space.active || selected ? t.foreground : t.muted))
+          .when(Boolean(node.note), el => el.child(icon("file-text", 11).text_color(t.dim))))
+        .when(Boolean(branch), el => el.child(h_flex().gap(4).items_center().text_size(11).text_color(selected ? t.muted : t.dim)
+          .child(icon("git-branch", 11)).child(label(branch))
+          .when(repo?.ahead > 0, row => row.child("↑" + repo.ahead))
+          .when(repo?.behind > 0, row => row.child("↓" + repo.behind)))))
+      .when(counts.blocked > 0, el => el.child(this.badge(t, node, "blocked")))
+      .when(counts.working > 0, el => el.child(this.badge(t, node, "working")))
+      .when(!counts.blocked && !counts.working && counts.done > 0, el => el.child(this.badge(t, node, "done")))
+      .when(closed && !counts.blocked && !counts.working && !counts.done, el => el.child(div().text_color(t.dim).text_size(11).child(String(counts.agents + counts.shells))));
+    return v_flex().h(branch ? 47 : 33).flex_none().justify_center().child(withCard(t, node, trigger, this.details));
+  }
+
+  cancelDrag(cx) {
+    if (!this.drag) return;
+    this.drag = null;
+    cx.notify();
+  }
+
+  session(t, node, depth, closed) {
+    const active = node.active || (closed && node.containsFocus);
+    const state = closed ? node.urgent : node.status;
+    const subtitle = [node.program?.name, node.label, titles[state]].filter(Boolean);
+    const pin = this.hover === node.key || node.pinned;
+    return h_flex().id(node.key).h(27).flex_none().items_center().rounded(5).gap(5).pr(9)
+      .pl(Math.min(depth * 16, Math.max(18, this.width - 150)))
+      .when(active, el => el.bg(t.list_selection ?? t.selected))
+      .when(!active, el => el.hover(s => s.bg(t.hover)))
+      .cursor_pointer().tooltip([...new Set(subtitle)].join(" · "))
+      .on_click(() => jump(node, run))
+      .on_hover((over, cx) => {
+        if (over) this.hover = node.key;
+        else if (this.hover === node.key) this.hover = null;
+        cx.notify();
+      })
+      .child(h_flex().h_full().border_l(1).border_color(t.border).items_center().child(this.chevron(t, node, closed)))
+      .child(programIcon(t, node))
+      .child(label(node.label).text_size(12.5).text_color(active || node.isAgent ? t.foreground : t.muted))
+      .when(node.reported && pin, el => el.child(
+        div().id("pin-" + node.key).p(2).rounded(4).flex_none().text_color(node.pinned ? t.accent : t.dim)
+          .hover(s => s.bg(t.hover).text_color(t.foreground))
+          .tooltip(node.pinned ? "Unpin" : "Pin in project")
+          .on_click((_e, cx) => { cx.stop_propagation(); run("terminal.pin", { terminal: node.address, pinned: !node.pinned }); })
+          .child(icon(node.pinned && this.hover === node.key ? "pin-off" : "pin", 12))))
+      .when(closed && node.children.length > 0, el => el.child(div().text_size(11).text_color(t.dim).child(String(node.counts.agents + node.counts.shells - 1))))
+      .when(Boolean(state), el => el.child(indicator(t, state)));
+  }
+
+  heading(t) {
+    const waiting = this.sessions.filter(n => n.status === "blocked");
+    return h_flex().h(30).flex_none().px(this.rail ? 0 : 14).gap(8).items_center().text_size(11.5).font_medium().text_color(t.dim)
+      .when(this.rail, el => el.justify_center())
+      .when(!this.rail, el => el.child(label("Projects")))
+      .when(!this.rail && waiting.length > 0, el => el.child(div().id("waiting").cursor_pointer().text_color(t.blocked)
+        .tooltip("Go to next waiting agent").on_click((_e, cx) => {
+          const next = waiting[(waiting.indexOf(this.focus) + 1) % waiting.length];
+          this.reveal(next, cx);
+          jump(next, run);
+        }).child(`${waiting.length} waiting`)))
+      .child(h_flex().id("new-project").size(24).rounded(6).items_center().justify_center()
+        .hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().tooltip("New project")
+        .on_click(() => run("space.new")).child(icon("plus", 14)));
+  }
+
+  render() {
+    const t = theme();
+    if (this.note) return this.note.render(t);
+    const all = spaces();
+    this.width = layout()?.children?.find(n => n.id === "sidebar")?.size?.px ?? 268;
+    this.rail = this.width < 160;
+    this.foldHelpers = layoutOptions().helpers === "folded";
+    const roots = projectTree(all, panes(), agents(), terminals(), focused(), this.list.git);
+    this.sessions = [];
+    this.active = this.focus = null;
+    walk(roots, node => {
+      node.owner = node.space || node.parent.owner;
+      for (const child of node.children) child.parent = node;
+      if (node.space) {
+        if (node.active) this.active = node;
+        node.noteKey = noteKey(node.space, this.environment);
+        node.note = shared(node.noteKey);
+      } else {
+        if (node.active) this.focus = node;
+        this.sessions.push(node);
+      }
+    });
+    setAgentOrder(this.sessions.filter(n => n.reported).map(n => n.address));
+    const colors = this.list.colors(all);
+    this.activeAt = -1;
+    const rows = this.list.grouped(t, this.rail, roots, (projects, offset) => {
+      const output = [];
+      walk(projects, (node, depth) => {
+        const closed = this.rail || this.folded(node);
+        if (node.active || (closed && node.containsFocus)) this.activeAt = offset + output.length;
+        output.push(node.space ? this.project(t, node, depth, closed, colors) : this.session(t, node, depth, closed));
+        return !closed;
+      });
+      return output;
+    });
+    const key = [this.rail, this.active?.key, this.focus?.key, this.activeAt].join("/");
+    if (key !== this.revealed) { this.revealed = key; this.scrollToActive(); }
+    return v_flex().size_full().min_h(0).text_size(13)
+      .on_window_mouse_move((e, cx) => { if (e.pressed_button !== "left") this.cancelDrag(cx); })
+      .child(this.heading(t))
+      .child(v_flex().id("projects").flex_1().min_h(0).px(this.rail ? 0 : 7)
+        .overflow_y_scrollbar().mode("hover").track_scroll(this.scroll)
+        .on_size_change((_size, cx) => { if (this.activeAt >= 0) { this.scrollToActive(); cx.notify(); } })
+        .on_mouse_up("left", (_e, cx) => this.cancelDrag(cx)).children(rows));
+  }
+
+  scrollToActive() {
+    if (this.activeAt >= 0) this.scroll.scroll_to_item(this.activeAt);
+  }
+}

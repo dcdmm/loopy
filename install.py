@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent
-MODS = ("better-icons", "file-editor", "project-search", "git-diff", "file-explorer", "loopy-usage")
+MODS = ("better-icons", "file-editor", "project-search", "git-diff", "file-explorer", "loopy-usage", "loopy-projects")
 
 
 def herdr_home():

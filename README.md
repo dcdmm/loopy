@@ -1,6 +1,6 @@
 # Loopy · Herdr 文件浏览器
 
-为 Windows 版 Herdr Desktop 添加彩色文件树、预览与编辑、项目搜索、[Git 源代码管理](docs/git.md) 和 AI 额度栏。**原生 Windows 和 WSL 模式共用一套配置，只需安装一次。**
+为 Windows 版 Herdr Desktop 添加项目侧栏、彩色文件树、预览与编辑、项目搜索、[Git 源代码管理](docs/git.md) 和 AI 额度栏。**原生 Windows 和 WSL 模式共用一套配置，只需安装一次。**
 
 ![Loopy Monokai 下的代码编辑器和文件树](preview.png)
 
@@ -10,7 +10,7 @@
 2. 在仓库根目录运行 [安装脚本](install.py)。PowerShell 用 `py -3 install.py`，WSL 用 `python3 install.py`，任选一个。
 3. 重新打开 Herdr，在 PowerShell 运行 `herdr-app.exe do layout.switch --name loopy`，点击右上角 **Files** 或 **Git**。
 
-脚本把 6 个模块、布局和主题装入 `%USERPROFILE%\.config\herdr-app`，保留已有快捷键并备份到 `keys.json.bak-loopy`。遇到同名文件或模块会停止。
+脚本把 7 个模块、布局和主题装入 `%USERPROFILE%\.config\herdr-app`，保留已有快捷键并备份到 `keys.json.bak-loopy`。遇到同名文件或模块会停止。
 
 深色模式默认使用 [Loopy Monokai](themes/loopy-monokai.json)。在 **Settings → Look** 中可切换主题，或运行 `herdr-app.exe do app.theme --name loopy-monokai`。字体优先使用 Inconsolata。
 
@@ -25,6 +25,8 @@ Files 只绘制可见行和附近几行。有 Python 3 时，本机目录由同�
 
 ## 使用
 
+- 左侧 [**Projects**](docs/projects.png) 展开项目、工作树和子 Agent，点终端或 Agent 定位。点 **!** 跳到等待处理的 Agent。示例图使用模拟会话。
+- 悬停项目看 Git、Agent 和本机进程的资源、监听端口快照（WSL 需要 Python 3）。点 **Add note…** 写本地备注，清空后保存即可删除。
 - 单击预览，双击保留标签。停止输入 1 秒后自动保存，`Ctrl + S` 立即保存。`Alt + Shift + F` 切换项目搜索，`Ctrl + Shift + L` 切换布局。
 - `Ctrl + F` 在文件内查找。`Ctrl + Shift + P` 搜索 `Toggle Line Wrap` 切换换行。与编辑器或 Git 并排时，鼠标移到终端上边缘可显示分屏按钮。
 - 右上角 **Git** 或 `Ctrl + Shift + G` 打开[源代码管理](docs/source-control.png)。点 `+` 暂存，`−` 取消暂存，填好说明后按 `Ctrl + Enter` 提交。

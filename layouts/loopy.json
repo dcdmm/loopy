@@ -262,7 +262,7 @@
     "helpers": {
       "kind": "choice",
       "label": "Helpers",
-      "description": "How an agent's helpers start in the agents list. Your own folds are kept.",
+      "description": "Show or fold sub-agents in Projects by default. Your own folds are kept.",
       "default": "show",
       "choices": [
         {
@@ -298,42 +298,9 @@
         },
         {
           "id": "sidebar-lists",
-          "type": "column",
-          "children": [
-            {
-              "id": "spaces",
-              "type": "block",
-              "content": {
-                "mod": "sheet-side",
-                "props": {
-                  "part": "spaces"
-                }
-              },
-              "size": {
-                "weight": 1
-              },
-              "min": 90
-            },
-            {
-              "id": "agents",
-              "type": "block",
-              "content": {
-                "mod": "sheet-side",
-                "props": {
-                  "part": "agents"
-                }
-              },
-              "size": {
-                "weight": 1
-              },
-              "min": 90
-            }
-          ],
-          "divider": {
-            "width": 1,
-            "color": "border",
-            "hover": "accent",
-            "active": "accent"
+          "type": "block",
+          "content": {
+            "mod": "loopy-projects"
           }
         },
         {

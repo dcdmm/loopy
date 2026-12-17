@@ -11,8 +11,11 @@ https://github.com/munza/herdr-mods/tree/35425e69d48523e8d90cfb7611524b0af8827e2
 The personal layout is a modified clone of the Herdr Desktop 0.1.21 main
 layout. The Git plugin adapts its tab strip, sidebar controls and terminal
 headers from Herdr's sheet-tabs and sheet-pane mods. File Explorer is based
-on Herdr's files mod. shortcut.js is derived
-from Herdr's sheet-side menu code. Herdr Desktop, Herdr Power Tools and
+on Herdr's files mod. shortcut.js is derived from Herdr's sheet-side menu code.
+Loopy Projects adapts the machine list, Git watches, project marks and sidebar
+controls from Herdr Desktop 0.1.21's sheet-side mod. It replaces the two lists
+with a unified project tree and adds hover cards, process samples and notes.
+Herdr Desktop, Herdr Power Tools and
 Herdr Mods are licensed under the Apache License, Version 2.0 (see LICENSE).
 https://github.com/herdrdev/herdr-app
 
