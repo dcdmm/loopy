@@ -87,7 +87,11 @@ test("the search portrait has transparency and the Windows launcher has multiple
   const ico = readFileSync(new URL("../mods/loopy-projects/loopy.ico", import.meta.url));
   assert.equal(ico.readUInt16LE(2), 1);
   const sizes = Array.from({ length: ico.readUInt16LE(4) }, (_, i) => ico[6 + i * 16] || 256);
-  for (const size of [16, 32, 48, 256]) assert.ok(sizes.includes(size));
+  for (const size of [16, 24, 32, 48, 64, 128, 256]) assert.ok(sizes.includes(size));
+  // The launcher should embed the same portrait that the search field loads.
+  const entry = 6 + sizes.indexOf(png.readUInt32BE(16)) * 16;
+  const offset = ico.readUInt32LE(entry + 12), length = ico.readUInt32LE(entry + 8);
+  assert.deepEqual(ico.subarray(offset, offset + length), png);
 });
 
 test("worktrees, split panes and unpaned helpers are placed once and rolled up through folds", () => {
