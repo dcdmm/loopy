@@ -26,6 +26,10 @@ test("Loopy uses a complete Monokai dark palette and retains the light layout", 
   assert.equal(theme.chrome, "#1e1f1c");
   assert.equal(layout.font, "Inconsolata");
   assert.equal(layout.font_size, 15.8);
+  // A different installed Inconsolata version can map the same glyph IDs
+  // to unrelated characters when the terminal draws bold directory names.
+  assert.equal(layout.font_weight, 400);
+  assert.equal(layout.font_weight_bold, layout.font_weight);
   assert.equal(textSize(), 17.4);
   assert.deepEqual(Array.from({ length: 6 }, (_, i) => tint(theme, i)),
     ["#ff6f04", "#f30694", "#f1cb09", "#03ef52", "#87cefa", "#ff6f04"]);

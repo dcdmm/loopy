@@ -7,6 +7,7 @@
   "font": "Inconsolata",
   "font_size": 15.8,
   "font_weight": 400,
+  "font_weight_bold": 400,
   "cloned_from": {
     "name": "main",
     "version": "0.1.21"
