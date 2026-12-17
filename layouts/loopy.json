@@ -432,13 +432,36 @@
               "resizable": false
             },
             {
-              "id": "codex-transcript",
-              "type": "block",
-              "content": {
-                "mod": "loopy-timeline",
-                "props": {
-                  "transcript": true
+              "id": "codex-history",
+              "type": "column",
+              "children": [
+                {
+                  "id": "codex-messages",
+                  "type": "block",
+                  "content": {
+                    "mod": "loopy-timeline",
+                    "props": {
+                      "transcript": true
+                    }
+                  },
+                  "min": 96
+                },
+                {
+                  "id": "codex-composer",
+                  "type": "block",
+                  "content": {
+                    "tab": "active"
+                  },
+                  "size": {
+                    "px": 144
+                  },
+                  "min": 126
                 }
+              ],
+              "divider": {
+                "width": 1,
+                "color": "border",
+                "hover": "accent"
               }
             }
           ]

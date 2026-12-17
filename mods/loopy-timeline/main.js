@@ -3,7 +3,7 @@ import { h_flex, v_flex, HoverCard, Scrollbar, VirtualListScrollHandle, v_virtua
 import { appHome, checking, exec, focused, home, panes, props, readTextFile, run, settings, terminalRows, terminals, theme } from "herdr";
 import { codexHistory, codexTranscript } from "./codex.js";
 import { Transcript } from "./transcript.js";
-import { codexItems, current, destination, inputLines, itemKey, railIndex, railSize, regularPrompts, sameRow, scan, target } from "./turns.js";
+import { codexBackVisible, codexItems, current, destination, inputLines, itemKey, railIndex, railSize, regularPrompts, sameRow, scan, target } from "./turns.js";
 
 const ROW = 29;
 const railY = event => event.local_position && event.bounds?.height
@@ -12,13 +12,23 @@ const active = () => target(focused(), panes(), terminals());
 const fullscreenCodex = pane => pane.agent === "codex" && !pane.scroll;
 const folders = { codex: ".codex", claude: ".claude", agy: ".gemini/antigravity-cli" };
 
-// The two stack children have independent module locals. Hand the snapshot
-// to the reader in memory only, never via layout clicks or shared.json.
+// The history layout shows the same active tab without a pane header.
+// Only the snapshot passes between views, in memory, never through shared.json.
 const transfer = Symbol.for("loopy-timeline.transcript");
 const select = child => run("layout.select", { stack: "session-view", child });
 function samePlace(session, focus) {
   return focus?.tab === session.tab && focus?.pane === session.pane &&
     (focus?.shown || focus?.terminal) === session.id;
+}
+
+function toBottom(pane) {
+  if (pane.scroll) return run("terminal.scroll", { terminal: pane.id, to: "bottom" });
+  // Only the focused local Codex with its scroll hint visible should get
+  // this shortcut. Esc would also interrupt a running task at the bottom.
+  if (fullscreenCodex(pane) && pane.codex &&
+      codexBackVisible((from, count) => terminalRows(pane.id, from, count))) {
+    run("terminal.send_key", { terminal: pane.id, keys: "ctrl-end" });
+  }
 }
 
 let client;
@@ -202,9 +212,12 @@ export default class Timeline extends View {
       this.dismissed = true;
       this.job = null;
       const retained = new Map(this.items.filter(p => p.row != null).map(p => [p.ordinal, p]));
-      const session = { tab: focus.tab, pane: focus.pane, id: pane.id, key: pane.key, cwd, items, index, retained };
+      const session = {
+        tab: focus.tab, pane: focus.pane, id: pane.id, key: pane.key, cwd, items, index, retained,
+        fullscreen: fullscreenCodex(pane), turn: pane.turn, status: pane.status,
+      };
       globalThis[transfer] = session;
-      try { select("codex-transcript"); }
+      try { select("codex-history"); }
       catch {
         delete globalThis[transfer];
         this.dismissed = false;
@@ -219,13 +232,15 @@ export default class Timeline extends View {
     this.reader.close();
     this.reset();
     select("work-body");
-    // Wait for the real terminal to reattach. A tab change must never
-    // scroll or steal keyboard focus from the newly selected terminal.
+    // The short composer hides Codex's scroll hint. Give the full-screen
+    // terminal time to repaint it before checking the footer.
     if (!session || !samePlace(session, focused())) return;
-    cx.timer.after(40, () => {
+    cx.timer.after(session.fullscreen && bottom ? 80 : 40, () => {
       if (this.reader.session || globalThis[transfer] || !samePlace(session, focused())) return;
+      const pane = active();
+      if (pane?.key !== session.key) return;
       run("pane.focus", { pane: session.pane });
-      if (bottom && active()?.scroll) run("terminal.scroll", { terminal: session.id, to: "bottom" });
+      if (bottom) toBottom(pane);
     });
   }
 
@@ -244,7 +259,7 @@ export default class Timeline extends View {
     if (this.reader) {
       const session = this.reader.session;
       if (!session || !samePlace(session, focused())) return;
-      if (!item) return this.latest(cx);
+      if (!item || (session.fullscreen && item === this.items.at(-1))) return this.latest(cx);
       const index = this.items.indexOf(item);
       if (index < 0) return;
       this.dismissed = true;
@@ -256,6 +271,14 @@ export default class Timeline extends View {
     const pane = active();
     if (!pane || pane.key !== key) return;
     this.loading = null;
+    // The live Codex screen can itself be scrolled away from the bottom.
+    if (fullscreenCodex(pane) && (!item || item === this.items.at(-1))) {
+      this.dismissed = true;
+      run("pane.focus", { pane: focused().pane });
+      toBottom(pane);
+      cx.notify();
+      return;
+    }
     if (item?.row === null && item.ordinal != null && this.history && pane.codex) {
       if (this.items.includes(item)) this.readFrom(pane, item, cx);
       return;
@@ -269,7 +292,7 @@ export default class Timeline extends View {
       }
       return;
     }
-    if (!item) run("terminal.scroll", { terminal: pane.id, to: "bottom" });
+    if (!item) toBottom(pane);
     else if (!this.scrollTo(pane, item)) {
       if (item.ordinal != null && this.history && pane.codex && this.items.includes(item))
         this.readFrom(pane, item, cx);
@@ -331,9 +354,13 @@ export default class Timeline extends View {
     if (this.reader) {
       const reading = globalThis[transfer] ?? this.reader.session;
       delete globalThis[transfer];
-      // A saved stack selection can outlive the in-memory transcript.
-      if (!reading || !samePlace(reading, focused())) {
-        if (!checking()) this.latest(cx);
+      // A saved layout can outlive the in-memory snapshot. Restore the
+      // full terminal on a tab/thread change or when a new turn starts.
+      const pane = active();
+      if (!reading || !samePlace(reading, focused()) || reading.key !== pane?.key ||
+          (reading.turn != null && pane.turn != null && pane.turn !== reading.turn) ||
+          (reading.status !== "working" && pane.status === "working")) {
+        if (!checking()) this.latest(cx, !!pane?.scroll);
         return div();
       }
       if (this.reader.session !== reading) {
@@ -344,7 +371,7 @@ export default class Timeline extends View {
       }
       const t = theme();
       return h_flex().size_full().bg(t.chrome)
-        .child(this.reader.render(t, this.latestButton(t, reading, "codex-live"), cx => this.latest(cx), cx))
+        .child(this.reader.render(t, this.latestButton(t, reading, "codex-live"), cx => this.jump(reading.key, null, cx), cx))
         .child(div().w(8).h_full().flex_none().child(this.rail(t, reading, this.reader.index)));
     }
     const pane = active();

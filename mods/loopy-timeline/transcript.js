@@ -1,7 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { settings } from "herdr";
-import { promptAt, transcriptLines } from "./turns.js";
+import { BACK_TO_BOTTOM, promptAt, transcriptLines } from "./turns.js";
 
 // Only the visible terminal lines are painted. This view never owns the PTY.
 export class Transcript {
@@ -135,6 +135,7 @@ export class Transcript {
     const font = s.font_family || "JetBrains Mono", zoom = s.zoom || 1;
     const cell = size * (font === "Inconsolata" ? 0.51 : 0.61);
     const height = Math.round(size * 1.3 * (s.terminal_line_height || 1));
+    const blue = t.light ? "#175eaa" : "#68abf8";
     const { items, cwd } = this.session;
     return v_flex().id("codex-history").track_focus(this.focus).flex_1().min_w(0).h_full()
       .rounded(11).overflow_hidden().bg(t.background).text_color(t.foreground)
@@ -152,6 +153,12 @@ export class Transcript {
           this.height = size.height;
           cx.notify();
         })
-        .child(this.lines(t, cell, height, zoom, cx)));
+        .child(this.lines(t, cell, height, zoom, cx)))
+      .child(h_flex().mt(6).h(height).flex_none().items_center().justify_center()
+        .child(h_flex().id("codex-bottom").h_full().px(cell).items_center().cursor_pointer()
+          .font_family(font).text_size(size).bg(t.input).text_color(blue).whitespace_nowrap()
+          .hover(s => s.bg(blue).text_color(t.background))
+          .on_click((_e, cx) => { cx.stop_propagation(); latest(cx); })
+          .child(BACK_TO_BOTTOM)));
   }
 }

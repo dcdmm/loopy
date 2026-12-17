@@ -123,6 +123,24 @@ function rowText(row) {
   return s.trimEnd();
 }
 
+export const BACK_TO_BOTTOM = "↓ Back to bottom · esc";
+
+// Fullscreen Codex scrolls inside the active screen. On an explicit return,
+// check only the footer for its own hint directly above the composer.
+export function codexBackVisible(read) {
+  const total = read(0, 1)?.total;
+  if (!total || total < 3) return false;
+  const count = Math.min(total, 16);
+  const view = read(total - count, count);
+  if (view?.total !== total) return false;
+  const { rows } = view;
+  for (let i = rows.length - 3; i >= 0; i--) {
+    if (rowText(rows[i]).trimStart() === BACK_TO_BOTTOM &&
+        !rowText(rows[i + 1]).trim() && rowText(rows[i + 2]).trimStart().startsWith("›")) return true;
+  }
+  return false;
+}
+
 function question(line, agent, known, nearEnd) {
   const body = line.replace(/^ {0,3}[│┃▌] ?/u, "").replace(/ [│┃]$/u, "");
   const match = /^ {0,3}([›❯>]|You:|User:)\s+(.+)$/u.exec(body);

@@ -21,14 +21,44 @@ const scroll = { offset: 100, len: 20, from_bottom: 80, total: 200 };
 const focus = { pane: "p", terminal: "t1", shown: "t1" };
 const pane = { pane: "p", terminal: "t1", scroll, program: { key: "codex" } };
 
-test("the timeline uses only the reserved right margin, leaving the terminal area intact", () => {
+function codexScreen() {
+  const screen = lines(34);
+  screen[28] = row("       ↓ Back to bottom · esc   ");
+  screen[29] = row("");
+  screen[30] = row(" › 草稿");
+  return screen;
+}
+
+test("Codex only recognizes the native return hint above the input on a stable screen", () => {
+  const screen = codexScreen();
+  assert.equal(turns.codexBackVisible(read(screen)), true);
+  assert.equal(turns.codexBackVisible(() => null), false);
+  assert.equal(turns.codexBackVisible(read([...screen, ...lines(25)])), false);
+  assert.equal(turns.codexBackVisible((i, n) => i ? read(screen.slice(1))(i, n) : read(screen)(i, n)), false);
+  for (const [i, text] of [[28, "· ↓ Back to bottom · esc"], [29, "…"], [30, "$ shell"]]) {
+    const changed = screen.slice();
+    changed[i] = row(text);
+    assert.equal(turns.codexBackVisible(read(changed)), false);
+  }
+});
+
+test("history keeps the active tab and its input without a second pane header or rail", () => {
   const layout = JSON.parse(readFileSync(new URL("../layouts/loopy.json", import.meta.url)));
   const session = layout.children.find(c => c.id === "work").children.find(c => c.id === "session-view");
   assert.equal(session.type, "stack");
-  assert.equal(session.active, "work-body");
-  const area = session.children.find(c => c.id === "work-body");
-  assert.deepEqual(session.children.find(c => c.id === "codex-transcript").content,
-    { mod: "loopy-timeline", props: { transcript: true } });
+  const [area, history] = session.children;
+  assert.equal(session.active, area.id);
+  assert.equal(area.id, "work-body");
+  const normal = area.children[0].children[0].children.find(c => c.id === "main");
+  assert.equal(normal.content.pane.header.content.mod, "git-diff");
+  assert.equal(history.id, "codex-history");
+  assert.equal(history.type, "column");
+  assert.equal(history.children.length, 2);
+  const [messages, composer] = history.children;
+  assert.deepEqual(messages.content, { mod: "loopy-timeline", props: { transcript: true } });
+  assert.deepEqual(composer.content, { tab: "active" });
+  assert.ok(composer.min >= 110 && composer.size.px >= 144, "reserve the input and both status lines");
+  assert.notEqual(history.resizable, false);
   const margin = area.children.at(-1);
   assert.equal(margin.content.mod, "loopy-timeline");
   assert.equal(margin.size.px, 8);
@@ -58,7 +88,8 @@ test("fullscreen Codex leaves native folding in place and jumps only on a prompt
   const model = turns.target(here, [full], []);
   assert.equal(model.agent, "codex");
   assert.notEqual(model.key, turns.target(here, [pane], []).key);
-  let timer, historyReads = 0, replyReads = 0, click, hover;
+  let timer, historyReads = 0, replyReads = 0, click, hover, screenReads = 0;
+  let screen = lines(34);
   cx.timer.after = (_ms, f) => { timer = f; return { cancel() { timer = null; } }; };
   const el = new Proxy({}, { get: (_, method) => arg => {
     if (method === "on_item_click") click = arg;
@@ -67,11 +98,15 @@ test("fullscreen Codex leaves native folding in place and jumps only on a prompt
   } });
   const mod = view(new URL("../mods/loopy-timeline/main.js", import.meta.url), {
     ...turns, props: () => ({}), focused: () => here, panes: () => [full], terminals: () => [],
-    checking: () => false, run: (name, args) => calls.push([name, args.child]),
+    checking: () => false, run: (name, args) => calls.push([name, args.child ?? args.keys ?? args.pane]),
     theme: () => ({}), div: () => el, h_flex: () => el, v_flex: () => el, svg: () => el,
     HoverCard: { new: () => el }, v_virtual_list: () => el,
     VirtualListScrollHandle: { new: () => ({ scroll_to_item() {} }) },
-    terminalRows: () => assert.fail("fullscreen has no scrollback"),
+    terminalRows(id, from, count) {
+      assert.equal(id, full.terminal);
+      screenReads++;
+      return read(screen)(from, count);
+    },
     codexHistory: async () => { historyReads++; return { thread, prompts }; },
     codexTranscript: async id => {
       assert.equal(id, thread);
@@ -93,11 +128,80 @@ test("fullscreen Codex leaves native folding in place and jumps only on a prompt
   assert.deepEqual(positions(mod), [[null, "第一条"], [null, "第二条"]]);
   hover(true, cx);
   assert.equal(replyReads, 0);
+  assert.equal(screenReads, 0);
   assert.deepEqual(calls, []);
+  click("prompt-9", cx);
+  await settle();
+  assert.equal(replyReads, 0);
+  assert.deepEqual(calls.splice(0), [["pane.focus", "p"]]);
+  screen = codexScreen();
+  click("prompt-9", cx);
+  assert.deepEqual(calls.splice(0), [["pane.focus", "p"], ["terminal.send_key", "ctrl-end"]]);
   click("prompt-3", cx);
   await settle();
   assert.equal(replyReads, 1);
-  assert.deepEqual(calls, [["layout.select", "codex-transcript"]]);
+  assert.deepEqual(calls, [["layout.select", "codex-history"]]);
+});
+
+test("Codex restores the full terminal on the last tick or a new turn", async () => {
+  const { cx, settle } = events(), calls = [], timers = [];
+  cx.timer.after = (_ms, fn) => { timers.push(fn); return { cancel() {} }; };
+  const full = { ...pane, scroll: null, app: "codex", cwd: "/work", title: "Code", status: "idle" };
+  const terminal = { address: full.terminal, turn: 1 };
+  const prompts = [1, 2, 3].map(ordinal => ({ ordinal, text: "问题" + ordinal }));
+  const el = new Proxy({}, { get: () => () => el });
+  let transcript = false;
+  const { Timeline } = functionsFrom(new URL("../mods/loopy-timeline/main.js", import.meta.url), {
+    ...turns, View: class {}, props: () => ({ transcript }), checking: () => false,
+    focused: () => focus, panes: () => [full], terminals: () => [terminal],
+    terminalRows: (_id, i, n) => read(codexScreen())(i, n),
+    codexTranscript: async () => prompts, VirtualListScrollHandle: { new: () => ({ scroll_to_item() {} }) },
+    div: () => el, h_flex: () => el, svg: () => el, theme: () => ({}),
+    run(name, arg) {
+      if (name === "layout.select") assert.equal(arg.stack, "session-view");
+      if (name === "terminal.send_key") assert.equal(arg.terminal, full.terminal);
+      calls.push([name, arg.child ?? arg.keys ?? arg.pane]);
+    },
+    Transcript: class {
+      open(session) { this.session = session; this.index = session.index; }
+      render() { return el; }
+      close() { this.session = null; }
+    },
+  }, ["Timeline"]);
+  const rail = new Timeline(), reader = new Timeline();
+  rail.init();
+  rail.reset(turns.target(focus, [full], [terminal]).key);
+  rail.items = turns.codexItems(prompts, []);
+  rail.history = { thread, prompts };
+  transcript = true;
+  reader.init();
+  reader.rail = () => el;
+  const open = async () => {
+    rail.jump(rail.key, rail.items[0], cx);
+    await settle();
+    reader.render(cx);
+    assert.equal(reader.reader.index, 0);
+  };
+  await open();
+  reader.jump(reader.key, reader.items.at(-1), cx);
+  timers.shift()(cx);
+  assert.deepEqual(calls.splice(0), [
+    ["layout.select", "codex-history"], ["layout.select", "work-body"], ["pane.focus", "p"],
+    ["terminal.send_key", "ctrl-end"],
+  ]);
+  await open();
+  terminal.turn++;
+  reader.render(cx);
+  assert.equal(reader.reader.session, null);
+  timers.shift()(cx);
+  assert.deepEqual(calls.splice(0), [
+    ["layout.select", "codex-history"], ["layout.select", "work-body"], ["pane.focus", "p"],
+  ]);
+  await open();
+  reader.jump(reader.key, null, cx);
+  full.title = "Another conversation";
+  timers.shift()(cx);
+  assert.deepEqual(calls, [["layout.select", "codex-history"], ["layout.select", "work-body"]]);
 });
 
 const piPane = { ...pane, app: "pi", scroll: null };
@@ -420,7 +524,7 @@ test("Codex populates without hover, scopes old replies to their thread, and scr
   const key = timeline.key, first = timeline.items[0];
   timeline.jump(key, first, cx);
   await settle();
-  assert.deepEqual(eventsSent, [["layout.select", "codex-transcript"]]);
+  assert.deepEqual(eventsSent, [["layout.select", "codex-history"]]);
   timeline.jump(key, timeline.items[123], cx);
   assert.deepEqual(eventsSent[1], ["terminal.scroll", -35]);
   currentPane = { ...namedPane, status: "done" };
@@ -584,7 +688,7 @@ test("inline jumps use one session, restore retained lines, and release history 
   reader.jump(reader.key, reader.items[2], cx);
   timers.shift()(cx);
   assert.deepEqual(sent, [
-    ["layout.select", "codex-transcript"], ["terminal.scroll", -36], ["layout.select", "work-body"], ["pane.focus", "p"],
+    ["layout.select", "codex-history"], ["terminal.scroll", -36], ["layout.select", "work-body"], ["pane.focus", "p"],
   ]);
   await open();
   buffer[65] = row("different");
@@ -594,7 +698,7 @@ test("inline jumps use one session, restore retained lines, and release history 
   reader.render(cx);
   assert.equal(reader.reader.session, null);
   assert.equal(timers.length, 0);
-  assert.deepEqual(sent.slice(4), [["layout.select", "codex-transcript"], ["layout.select", "work-body"]]);
+  assert.deepEqual(sent.slice(4), [["layout.select", "codex-history"], ["layout.select", "work-body"]]);
 });
 
 test("a click after late Codex replay rechecks physical rows before opening local replies", async () => {
@@ -633,6 +737,43 @@ test("the rail maps spaces between ticks and compressed histories without touchi
   assert.equal(turns.railIndex(2000, 420, end), 1999);
 });
 
+function testElements(ids) {
+  return function element() {
+    const handlers = {};
+    const el = new Proxy({}, { get: (_, k) => (a, b) => {
+      if (k === "id") ids.set(a, handlers);
+      if (k === "when" && a) b(el);
+      if (k === "child" && typeof a === "string") handlers.text = a;
+      if (k.startsWith("on_")) handlers[k] = k === "on_mouse_down" ? b : a;
+      return el;
+    } });
+    return el;
+  };
+}
+
+test("the history footer can return to the live terminal before messages finish loading", () => {
+  const ids = new Map(), element = testElements(ids);
+  const { Transcript } = functionsFrom(new URL("../mods/loopy-timeline/transcript.js", import.meta.url), {
+    ...turns, VirtualListScrollHandle: { new: () => ({}) }, settings: () => ({}),
+    div: element, h_flex: element, v_flex: element, svg: element,
+  }, ["Transcript"]);
+  const cx = { focus_handle: () => ({}), stop_propagation() {} };
+  const reader = new Transcript(cx);
+  reader.session = { items: [{ text: "之前" }, { text: "最后" }] };
+  reader.index = 0;
+  let exits = 0;
+  reader.render({}, element(), () => exits++, cx);
+  const footer = ids.get("codex-bottom");
+  assert.equal(footer.text, "↓ Back to bottom · esc");
+  assert.equal(footer.on_mouse_move, undefined);
+  assert.equal(footer.on_mouse_down, undefined);
+  assert.equal(exits, 0);
+  footer.on_click({}, cx);
+  assert.equal(exits, 1);
+  ids.get("codex-history").on_key_down({ key: "escape" }, cx);
+  assert.equal(exits, 2);
+});
+
 function hoverFixture(extra = {}) {
   const { cx, settle } = events(), queue = new Set(), ids = new Map(), actions = [], centers = [];
   cx.timer.after = (ms, fn) => {
@@ -640,16 +781,7 @@ function hoverFixture(extra = {}) {
     queue.add(entry);
     return { cancel() { queue.delete(entry); } };
   };
-  function element() {
-    const handlers = {};
-    const el = new Proxy({}, { get: (_, k) => (a, b) => {
-      if (k === "id") ids.set(a, handlers);
-      if (k === "when" && a) b(el);
-      if (k.startsWith("on_")) handlers[k] = k === "on_mouse_down" ? b : a;
-      return el;
-    } });
-    return el;
-  }
+  const element = testElements(ids);
   const buffer = lines(200);
   const items = [10, 50, 70, 125, 162].map((pos, i) => {
     const text = "Question " + i;
@@ -727,7 +859,7 @@ test("hovering over older prompts never loads replies or opens history before a 
   click();
   await settle();
   assert.equal(reads, 1);
-  assert.deepEqual(actions, [["layout.select", "codex-transcript"]]);
+  assert.deepEqual(actions, [["layout.select", "codex-history"]]);
 });
 
 test("a stationary Pi hover loads previews without changing its viewport", async () => {
