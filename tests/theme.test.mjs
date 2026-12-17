@@ -23,7 +23,9 @@ test("Loopy uses a complete Monokai dark palette and retains the light layout", 
   assert.deepEqual(layout.theme, { dark: "loopy-monokai", light: "paper" });
   assert.equal(ansi.length, 16);
   for (const color of Object.values(theme)) assert.match(color, /^#[0-9a-f]{6}$/i);
-  assert.equal(theme.background, "#1e1f1c");
+  assert.equal(terminal.background, "#252420");
+  assert.equal(terminal.foreground, "#cecdcd");
+  assert.equal(theme.foreground, "#dededa");
   assert.equal(theme.chrome, "#272822");
   assert.deepEqual(Array.from({ length: 6 }, (_, i) => tint(theme, i)),
     ["#ff6f04", "#f30694", "#f1cb09", "#03ef52", "#87cefa", "#ff6f04"]);
@@ -59,7 +61,7 @@ test("editor tabs and Git diffs share a background between the terminal and side
   assert.equal(editor.background, "#252620");
   assert.equal(editor.tab_active, editor.background);
   assert.equal(reviewColors(theme).background, editor.background);
-  assert.equal(theme.background, "#1e1f1c");
+  assert.equal(theme.background, terminal.background);
   assert.equal(theme.tab_active, theme.background);
 });
 
