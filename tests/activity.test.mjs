@@ -43,7 +43,7 @@ function fixture() {
       }
       if (name === "project-search.open") searchKeys.summon(search);
     },
-    icon: name => name, h_flex: element, v_flex: element, div: element,
+    icon: name => name, svg: element, h_flex: element, v_flex: element, div: element,
     nextCommand: () => new Promise(() => {}),
   };
   const searchKeys = view(source("project-search/main"), host);
