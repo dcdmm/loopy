@@ -215,3 +215,20 @@ test("single-terminal tabs share the color, splits and editor-only tabs stay neu
   assert.equal(colors.get("b"), theme.ansi9);
   assert.equal(colors.has("c"), false);
 });
+
+test("the active tab mark follows the selected terminal without assigning a split-wide color", () => {
+  const { api, menu, current } = host();
+  const { tabColors } = functionsFrom(file("tabs", "git-diff"), api, ["tabColors"]);
+  const palette = { ...theme, accent: "#66d9ef" };
+  const [first, second] = current;
+  const mark = pane => tabColors(palette, current, pane).get("a");
+  assert.equal(mark(first), palette.accent);
+  menu("t1").chooseColor("ansi4");
+  menu("t2").chooseColor("ansi1");
+  assert.equal(mark(first), theme.ansi12);
+  assert.equal(mark(second), theme.ansi9);
+  assert.equal(mark(), null);
+  const editor = { tab: "a", mod: "file-editor" };
+  assert.equal(tabColors(palette, [first, editor], editor).has("a"), false);
+  assert.equal(tabColors(palette, [first, editor], first).get("a"), theme.ansi12);
+});

@@ -15,7 +15,7 @@ const theme = { ...terminal, ...colors };
 const settings = { theme: layout.theme.dark, font_size: 14, font_family: "JetBrains Mono" };
 const load = (path, names) => functionsFrom(new URL("../mods/" + path + ".js", import.meta.url),
   { View: class {}, settings: () => settings, review }, names);
-const { textSize, editorSyntax } = load("file-editor/main", ["textSize", "editorSyntax"]);
+const { textSize, editorColors, editorSyntax } = load("file-editor/main", ["textSize", "editorColors", "editorSyntax"]);
 const { reviewColors } = load("git-diff/main", ["reviewColors"]);
 const { tint } = load("git-diff/graph-view", ["tint"]);
 
@@ -23,28 +23,43 @@ test("Loopy uses a complete Monokai dark palette and retains the light layout", 
   assert.deepEqual(layout.theme, { dark: "loopy-monokai", light: "paper" });
   assert.equal(ansi.length, 16);
   for (const color of Object.values(theme)) assert.match(color, /^#[0-9a-f]{6}$/i);
-  assert.equal(theme.background, "#272822");
-  assert.equal(theme.chrome, "#1e1f1c");
+  assert.equal(theme.background, "#1e1f1c");
+  assert.equal(theme.chrome, "#272822");
   assert.deepEqual(Array.from({ length: 6 }, (_, i) => tint(theme, i)),
     ["#ff6f04", "#f30694", "#f1cb09", "#03ef52", "#87cefa", "#ff6f04"]);
 });
 
-test("Files, Search and Git share the terminal surface at every pane spacing", () => {
+test("the terminal and active tab stay darker than the top bar and both sidebars at every pane spacing", () => {
   const find = (node, id) => node.id === id ? node : node.children?.map(child => find(child, id)).find(Boolean);
-  const sheet = find(layout, "sheet"), panel = find(sheet, "panel");
+  const sidebar = find(layout, "sidebar"), sheet = find(layout, "sheet"), panel = find(sheet, "panel");
   assert.equal(theme[layout.background], theme.tab_strip);
+  assert.equal(theme.tab_strip, theme.chrome);
+  assert.equal(theme[find(sidebar, "sidebar-top").background], theme.tab_strip);
   assert.equal(theme[sheet.background], theme.tab_active);
   assert.equal(theme[sheet.divider.color], "#34352f");
   for (const view of find(panel, "panel-body").children) {
     assert.equal(view.content.props.bare, true, view.id);
     assert.equal(view.background, undefined, view.id);
   }
-  for (const frame of find(sheet, "pane-frames").children) {
-    assert.equal(frame.content.pane.background, sheet.background);
-    for (const patch of [{}, ...Object.values(layout.options.pane_gaps.set)]) {
-      assert.equal(patch.panel?.background ?? panel.background, frame.content.pane.background);
+  for (const patch of [{}, ...Object.values(layout.options.pane_gaps.set)]) {
+    assert.equal(theme[patch.sidebar?.background ?? sidebar.background], theme.chrome);
+    assert.equal(theme[patch.panel?.background ?? panel.background], theme.chrome);
+    for (const frame of find(sheet, "pane-frames").children) {
+      const pane = { ...frame.content.pane, ...patch[frame.id]?.content?.pane };
+      assert.equal(theme[pane.background], theme.background);
+      assert.equal(pane.veil, 0.2);
+      assert.equal(pane.focus_lone, false);
     }
   }
+});
+
+test("editor tabs and Git diffs share a background between the terminal and sidebars", () => {
+  const editor = editorColors(theme);
+  assert.equal(editor.background, "#252620");
+  assert.equal(editor.tab_active, editor.background);
+  assert.equal(reviewColors(theme).background, editor.background);
+  assert.equal(theme.background, "#1e1f1c");
+  assert.equal(theme.tab_active, theme.background);
 });
 
 test("Loopy inherits Herdr's terminal font, size and weights, including real bold", () => {
@@ -70,9 +85,11 @@ test("editor and diff share the personalized syntax colors without changing term
 
 test("a standard Herdr theme keeps its editor, diff and graph defaults", () => {
   const stock = { ...terminal, dim: "#777777", muted: "#aaaaaa" };
+  assert.equal(editorColors(stock), stock);
   assert.equal(editorSyntax(stock).comment, stock.dim);
   assert.equal(editorSyntax(stock).keyword, stock.ansi5);
   const diff = reviewColors(stock);
+  assert.equal(diff.background, stock.background);
   assert.equal(diff.syntax.comment, stock.muted);
   assert.equal(diff.syntax.constant, stock.ansi5);
   assert.equal(diff.syntax.function, stock.foreground);

@@ -115,6 +115,7 @@ const parent = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/
 function reviewColors(t) {
   return {
     ...t,
+    background: t.editor_background ?? t.background,
     added: t.git_added ?? t.ansi2, deleted: t.git_deleted ?? t.ansi1, modified: t.git_modified ?? t.blocked,
     insertLine: t.diff_insert ? t.diff_insert + "40" : t.ansi2 + "24",
     removeLine: t.diff_remove ? t.diff_remove + "38" : t.ansi1 + "24",

@@ -91,6 +91,10 @@ function textSize() {
 // The editor and its change ruler use the same rounded row height.
 const rowHeight = (zoom, size) => Math.round(size * 1.618034 * zoom) / zoom;
 
+function editorColors(t) {
+  return t.editor_background ? { ...t, background: t.editor_background, tab_active: t.editor_background } : t;
+}
+
 function editorSyntax(t) {
   if (!t.syntax_keyword) return {
     keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6,
@@ -2607,7 +2611,7 @@ export default class FileEditor extends View {
     this.requests(cx);
     this.arrived(cx);
     this.tell(cx);
-    const t = theme(), g = this.csvDrag?.doc;
+    const t = editorColors(theme()), g = this.csvDrag?.doc;
     if (g && !(this.docs.includes(g) && this.shown(g) && (g.kind === "sheet" || (g.kind === "csv" && g.preview)))) this.csvDrag = null;
     const panning = this.mediaDrag?.doc;
     if (panning && (this.doc() !== panning || !zoomable(panning) || !mediaLayout(panning).canPan)) this.mediaDrag = null;

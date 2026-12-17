@@ -18,13 +18,15 @@ const PANEL_BUTTONS = [
 ];
 const PANEL_WIDTH = PANEL_BUTTONS.reduce((width, button) => width + button.width, 0);
 
-// A single terminal can share a tab with editors. Split terminals each
-// carry their own color in their pane header and the Projects tree.
-function tabColors(t, allPanes) {
+// Only a single terminal can give the whole tab a persistent color.
+// The active marker follows the visible terminal, even in a split.
+function tabColors(t, allPanes, current) {
   const { color } = terminalColors(t), marks = new Map();
   for (const p of allPanes) {
     if (p.terminal) marks.set(p.tab, marks.has(p.tab) ? null : color(p.terminal));
   }
+  if (current?.terminal) marks.set(current.tab, color(current.terminal) ?? t.accent);
+  else if (current) marks.delete(current.tab);
   return marks;
 }
 
@@ -260,7 +262,6 @@ export default class Tabs {
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
     const allPanes = panes();
-    const colors = tabColors(t, allPanes);
     const root = layout(), sidebar = findNode(root, SIDEBAR.id), w = window();
     if (!checking()) warmProject(this, cx, root, w);
     rememberWidth(root, sidebar);
@@ -304,27 +305,31 @@ export default class Tabs {
     // Herdr gives all panes in a tab the same frame. Terminal-only tabs keep the
     // native header and drag grip. An editor or review draws its own controls.
     const frames = findNode(root, "pane-frames");
-    if (frames && selected && !checking()) {
-      const child = paneFrame(onSheet);
-      if (frames.active !== child) run("layout.select", { stack: frames.id, child });
-    }
-    const sheetColor = (onSheet.find(p => p.zoomed) ?? (onSheet.length === 1 ? onSheet[0] : null))?.program_background ?? null;
+    const child = paneFrame(onSheet);
+    if (frames && selected && !checking() && frames.active !== child)
+      run("layout.select", { stack: frames.id, child });
+    const full = onSheet.find(p => p.zoomed) ?? (onSheet.length === 1 ? onSheet[0] : null);
+    const colors = tabColors(t, allPanes, full ?? onSheet.find(p => p.focused));
+    const sheetColor = full?.program_background ?? null;
+    const tabBackground = sheetColor ?? (full && child === "integrated" ? t.editor_background : null) ?? t.background;
     const sheetInk = sheetColor && inkOn(sheetColor);
     const closeInk = sheetColor && mix(sheetColor, sheetInk, 0.78);
-    const foot = side => svg(`mods/sheet-tabs/foot-${side}.svg`).size(9).absolute().bottom(0).text_color(sheetColor ?? t.background);
+    const foot = side => svg(`mods/sheet-tabs/foot-${side}.svg`).size(9).absolute().bottom(0).text_color(tabBackground);
     const item = (c, i) => {
       const lead = allPanes.find(p => p.tab === c.id && p.program?.agent) ?? allPanes.find(p => p.tab === c.id);
       const program = lead?.program;
       const name = label(c, lead);
-      const programSheet = c.active && sheetColor;
       const color = colors.get(c.id);
       const ink = c.active ? sheetInk ?? t.foreground : t.muted;
       const squeeze = c.active && narrowTab;
       const tab = h_flex().id(`tab-${c.id}`).h(TAB_HEIGHT).px(squeeze ? 4 : 13).gap(squeeze ? 4 : 7).rounded_t(9).items_center().flex_none().text_size(12.5)
-        .when(c.active, el => el.bg(sheetColor ?? t.background).font_medium()
+        .when(c.active, el => el.bg(tabBackground).font_medium()
           .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 18))).tooltip(name)))
-        .when(!programSheet, el => el.hover(s => s.bg(t.hover)))
-        .when(Boolean(color), el => el.relative()
+        .when(!c.active, el => el.hover(s => s.bg(t.hover)))
+        .when(c.active && Boolean(color), el => el.relative()
+          .child(h_flex().absolute().top(0).left(0).right(0).h(2).justify_center()
+            .child(div().w("40%").max_w(32).h(2).rounded(1).bg(color))))
+        .when(!c.active && Boolean(color), el => el.relative()
           .child(div().absolute().bottom(0).left(8).right(8).h(2).rounded(1).bg(color)))
         .text_color(ink)
         .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = c.id; if (e.click_count === 2) run("tab.rename", { id: c.id }); })

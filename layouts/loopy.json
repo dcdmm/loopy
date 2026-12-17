@@ -275,10 +275,12 @@
     {
       "id": "sidebar",
       "type": "column",
+      "background": "canvas",
       "children": [
         {
           "id": "sidebar-top",
           "type": "block",
+          "background": "chrome",
           "content": {
             "mod": "sheet-side",
             "props": {
@@ -381,7 +383,7 @@
                             "color": "accent"
                           },
                           "focus_lone": false,
-                          "veil": 0.15000000596046448,
+                          "veil": 0.2,
                           "gap": 1,
                           "lone": true
                         }
@@ -411,7 +413,7 @@
                             "color": "accent"
                           },
                           "focus_lone": false,
-                          "veil": 0.15000000596046448,
+                          "veil": 0.2,
                           "gap": 1,
                           "lone": true
                         }
@@ -424,7 +426,7 @@
                 {
                   "id": "panel",
                   "type": "column",
-                  "background": "background",
+                  "background": "canvas",
                   "children": [
                     {
                       "id": "panel-body",
