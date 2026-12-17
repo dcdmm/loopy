@@ -4,6 +4,10 @@
     "light": "paper",
     "dark": "loopy-monokai"
   },
+  "font": "JetBrains Mono",
+  "font_size": 15,
+  "font_weight": 400,
+  "font_weight_bold": 700,
   "cloned_from": {
     "name": "main",
     "version": "0.1.21"
