@@ -284,33 +284,13 @@ export default class Timeline extends View {
   }
 
   row(t, item, i, selected) {
+    const label = this.reader ? item.text.slice(0, 384).replace(/\s+/gu, " ") : item.text;
     return h_flex().w_full().h(ROW).rounded(5).px(8).gap(8).items_center().cursor_pointer()
       .bg(selected ? t.list_selection ?? t.selected : t.popover)
       .hover(s => s.bg(t.hover))
       .child(div().flex_none().w(23).text_size(11).text_color(selected ? t.accent : t.dim).child(String(i + 1)))
       .child(div().min_w(0).flex_1().truncate().text_size(12.5)
-        .text_color(selected ? t.foreground : t.muted).child(item.text));
-  }
-
-  openCodex(key, resume) {
-    const pane = active(), focus = focused();
-    if (checking() || !focus || pane?.key !== key || this.key !== key) return;
-    // Let the user choose the thread. --last could open a different session
-    // in the same folder. Never send input or exit the current Codex.
-    const argv = ["codex", "--no-daemon", "--no-alt-screen"];
-    if (resume) argv.push("resume");
-    run("tab.new", { space: focus.space, folder: focus.cwd, argv });
-  }
-
-  codexPanel(t, key) {
-    const button = (label, resume) => h_flex().id(resume ? "timeline-resume" : "timeline-new")
-      .rounded(4).h(25).px(8).cursor_pointer().items_center().text_color(t.accent)
-      .hover(s => s.bg(t.hover)).child(label).on_click(() => this.openCodex(key, resume));
-    return v_flex().id("timeline-codex").w(248).p(10).gap(5).bg(t.popover).rounded(8)
-      .border_1().border_color(t.border).text_size(12)
-      .child(div().px(6).text_color(t.muted).child("Codex · Fullscreen"))
-      .child(div().px(6).text_color(t.foreground).child("Open a new tab with the timeline"))
-      .child(h_flex().gap(5).child(button("Resume…", true)).child(button("New chat", false)));
+        .text_color(selected ? t.foreground : t.muted).child(label));
   }
 
   latestButton(t, pane, id) {
@@ -343,7 +323,7 @@ export default class Timeline extends View {
               if (item) this.jump(key, item, cx);
             })
           : div().px(7).py(5).text_size(12).text_color(t.dim)
-            .child(this.job ? "Reading history…" : this.error || (pane.agent === "pi" ? "No prompts yet" : "No prompts in scrollback"))))
+            .child(this.job ? "Reading history…" : this.error || (!pane.scroll || pane.agent === "pi" ? "No prompts yet" : "No prompts in scrollback"))))
         .when(rows.length * ROW > height, e => e.child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0())));
   }
 
@@ -358,7 +338,7 @@ export default class Timeline extends View {
       }
       if (this.reader.session !== reading) {
         this.reset(reading.key);
-        this.items = reading.items.map(({ ordinal, text }) => ({ ordinal, text: text.replace(/\s+/gu, " ") }));
+        this.items = reading.items;
         this.reader.open(reading, cx);
         this.list.scroll_to_item(reading.index, "center");
       }
@@ -369,7 +349,9 @@ export default class Timeline extends View {
     }
     const pane = active();
     if (pane?.key !== this.key) this.reset(pane?.key);
-    if (!pane) return div();
+    // Fullscreen Codex owns its transcript and its fold controls. Wait for
+    // an identifiable thread instead of offering to relaunch in inline mode.
+    if (!pane || (fullscreenCodex(pane) && !pane.codex)) return div();
     this.schedule(pane, cx);
     const t = theme(), at = fullscreenCodex(pane) ? this.items.length - 1 : current(this.items, pane.scroll ?? this.cache?.scroll);
     return this.rail(t, pane, at);
@@ -418,7 +400,7 @@ export default class Timeline extends View {
         if (checking()) return;
         if (this.dismissed) { this.dismissed = false; cx.notify(); }
         if (this.reader) return;
-        if (fullscreenCodex(pane) || (this.history && this.cache?.total === pane.scroll?.total)) return;
+        if (this.history && (fullscreenCodex(pane) || this.cache?.total === pane.scroll?.total)) return;
         this.delay = cx.timer.after(115, cx => {
           this.delay = null;
           this.refresh(pane, cx);
@@ -431,6 +413,6 @@ export default class Timeline extends View {
       .on_size_change((size, cx) => { this.height = size.height / (settings().zoom || 1); cx.notify(); })
       .child(this.dismissed ? rail : HoverCard.new("timeline-" + pane.id).anchor("right_center")
         .open_delay(140).close_delay(220).trigger(rail)
-        .content(fullscreenCodex(pane) && !this.history ? this.codexPanel(t, pane.key) : this.panel(t, pane, preview < 0 ? at : preview)));
+        .content(this.panel(t, pane, preview < 0 ? at : preview)));
   }
 }

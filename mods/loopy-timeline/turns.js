@@ -18,8 +18,8 @@ export function target(focus, panes, terminals) {
   }
   if (!agent) return null;
   if (agent === "pi" && !/^t[0-9a-z]+$/i.test(id)) return null;
-  // Pi exposes its viewport through its extension. Codex fullscreen can open
-  // a scrollback tab, but its visible screen alone is never a full timeline.
+  // Pi exposes its viewport through its extension. Fullscreen Codex uses
+  // the local thread history, independent of the visible terminal rows.
   if (!pane.scroll && agent !== "pi" && agent !== "codex") return null;
   const fg = term?.foreground;
   // Windows can report the parent pwsh.exe while the child Pi owns the UI.
@@ -227,43 +227,77 @@ export function destination(scroll, row) {
 
 // The inline reader has a fixed-height virtual list. Each question starts on
 // its own line, so even identical prompts remain distinct after a resize.
-const cluster = /(?:\p{Regional_Indicator}{2}|[^\u200d][\p{Grapheme_Extend}\p{Emoji_Modifier}]*(?:\u200d[^\u200d][\p{Grapheme_Extend}\p{Emoji_Modifier}]*)*|\u200d)/gu;
+const cluster = /(?:\p{Regional_Indicator}{2}|[^\u200d][\p{Grapheme_Extend}\p{Emoji_Modifier}]*(?:\u200d[^\u200d][\p{Grapheme_Extend}\p{Emoji_Modifier}]*)*|\u200d)/uy;
 const wide = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe6f\uff01-\uff60\uffe0-\uffe6\u{20000}-\u{3fffd}\p{Emoji_Presentation}\ufe0f]/u;
 
-export function transcriptLines(items, columns) {
-  const rows = [], starts = [];
-  function line(text, prompt, marker = "") {
+// Common ASCII and Han runs need no Unicode property lookups. A zero also
+// sends the preceding character through the cluster matcher (e.g. e + accent).
+function simpleWidth(c) {
+  if (c <= 0x7f) return 1;
+  if ((c >= 0x3400 && c <= 0x9fff) || (c >= 0xff01 && c <= 0xff60)) return 2;
+  return 0;
+}
+
+// Visit one logical line at a time. Even skipped fences count toward the
+// batch limit, and a long unbroken reply yields once per display row.
+function* messageLines(source, prompt, columns) {
+  let code = false;
+  for (let from = 0; from <= source.length;) {
+    const nl = source.indexOf("\n", from);
+    const end = nl < 0 ? source.length : nl;
+    let text = source.slice(from, nl > from && source[nl - 1] === "\r" ? nl - 1 : end);
+    from = end + 1;
+    if (!prompt && /^\s*`{3}/.test(text)) { code = !code; yield null; continue; }
+    if (!prompt && !code) text = text.replace(/^#{1,6} +/, "").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1");
+    if (text.includes("\t")) text = text.replace(/\t/g, "    ");
+    if (text.length * 2 <= columns) { yield text; continue; }
+
     let start = 0, width = 0;
-    if (text.length * 2 > columns) {
-      for (const { 0: glyph, index } of text.matchAll(cluster)) {
-        const size = wide.test(glyph) ? 2 : 1;
-        if (width && width + size > columns) {
-          rows.push({ text: text.slice(start, index), prompt, marker });
-          start = index;
-          width = 0;
-          marker = "";
-        }
-        width += size;
+    for (let i = 0; i < text.length;) {
+      let size = simpleWidth(text.charCodeAt(i)), next = i + 1;
+      if (!size || (next < text.length && !simpleWidth(text.charCodeAt(next)))) {
+        cluster.lastIndex = i;
+        const glyph = cluster.exec(text)[0];
+        next = cluster.lastIndex;
+        size = wide.test(glyph) ? 2 : 1;
       }
+      if (width && width + size > columns) {
+        yield text.slice(start, i);
+        start = i;
+        width = 0;
+      }
+      width += size;
+      i = next;
     }
-    rows.push({ text: text.slice(start), prompt, marker });
+    yield text.slice(start);
   }
+}
+
+// Herdr limits the time of each script callback. Bound both the amount
+// of text measured and the number of rows allocated before yielding.
+export async function transcriptLines(items, columns, pause) {
+  const rows = [], starts = [];
+  let chars = 0, lines = 0;
   for (const item of items) {
     starts.push(rows.length);
-    line("", true);
-    for (const [i, text] of item.text.replace(/\t/g, "    ").split(/\r?\n/).entries())
-      line(text, true, i ? "" : "›");
-    line("", true);
-    line("", false);
-    if (!item.answer) continue;
-    let code = false, marker = "•";
-    for (let text of item.answer.replace(/\t/g, "    ").split(/\r?\n/)) {
-      if (/^\s*`{3}/.test(text)) { code = !code; continue; }
-      if (!code) text = text.replace(/^#{1,6} +/, "").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1");
-      line(text, false, marker);
-      marker = "";
+    for (const prompt of [true, false]) {
+      rows.push({ text: "", prompt, marker: "" });
+      const source = prompt ? item.text : item.answer;
+      if (!prompt && !source) continue;
+      let marker = prompt ? "›" : "•";
+      for (const text of messageLines(source, prompt, columns)) {
+        if (text !== null) {
+          rows.push({ text, prompt, marker });
+          marker = "";
+          chars += text.length;
+        }
+        if (++lines >= 128 || chars >= 2048) {
+          if (!await pause()) return null;
+          chars = lines = 0;
+        }
+      }
+      rows.push({ text: "", prompt, marker: "" });
     }
-    line("", false);
   }
   return { starts, rows };
 }

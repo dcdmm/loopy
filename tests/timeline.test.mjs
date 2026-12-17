@@ -49,48 +49,55 @@ test("the target follows the focused terminal, never another agent in the same p
   assert.notEqual(instance(1).key, instance(2).key);
 });
 
-test("fullscreen Codex keeps the rail and opens a picker without reading other sessions or typing", async () => {
-  const full = { ...pane, scroll: null, app: "codex" };
-  const here = { ...focus, cwd: "/work/My project", space: "s" };
-  const p = turns.target(here, [full], []);
-  assert.equal(p.agent, "codex");
-  assert.notEqual(p.key, turns.target(here, [pane], []).key);
-  let current = here;
-  const ids = new Set(), clicks = {}, calls = [], ticks = [], { cx, settle } = events();
-  const element = () => {
-    let id;
-    const el = new Proxy({}, { get: (_, method) => a => {
-      if (method === "id") ids.add(id = a);
-      if (method === "on_click") clicks[id] = a;
-      if (method === "bg" && (a === "accent" || a === "dim")) ticks.push(a);
-      return el;
-    } });
+test("fullscreen Codex leaves native folding in place and jumps only on a prompt click", async () => {
+  const full = { ...pane, scroll: null, app: "codex", cwd: "/work/My project" };
+  const here = { ...focus, space: "s" };
+  const calls = [], { cx, settle } = events();
+  const prompts = [{ ordinal: 3, text: "第一条" }, { ordinal: 9, text: "第二条" }];
+  const thread = "aaaad100-0001-4432-b121-123456780000";
+  const model = turns.target(here, [full], []);
+  assert.equal(model.agent, "codex");
+  assert.notEqual(model.key, turns.target(here, [pane], []).key);
+  let timer, historyReads = 0, replyReads = 0, click, hover;
+  cx.timer.after = (_ms, f) => { timer = f; return { cancel() { timer = null; } }; };
+  const el = new Proxy({}, { get: (_, method) => arg => {
+    if (method === "on_item_click") click = arg;
+    if (method === "on_hover") hover = arg;
     return el;
-  };
+  } });
   const mod = view(new URL("../mods/loopy-timeline/main.js", import.meta.url), {
-    ...turns, props: () => ({}), focused: () => current, panes: () => [full], terminals: () => [],
-    checking: () => false, run: (...args) => calls.push(JSON.parse(JSON.stringify(args))),
-    theme: () => ({ accent: "accent", dim: "dim" }), div: element, h_flex: element, v_flex: element, HoverCard: { new: element },
-    VirtualListScrollHandle: { new: () => ({}) },
+    ...turns, props: () => ({}), focused: () => here, panes: () => [full], terminals: () => [],
+    checking: () => false, run: (name, args) => calls.push([name, args.child]),
+    theme: () => ({}), div: () => el, h_flex: () => el, v_flex: () => el, svg: () => el,
+    HoverCard: { new: () => el }, v_virtual_list: () => el,
+    VirtualListScrollHandle: { new: () => ({ scroll_to_item() {} }) },
+    terminalRows: () => assert.fail("fullscreen has no scrollback"),
+    codexHistory: async () => { historyReads++; return { thread, prompts }; },
+    codexTranscript: async id => {
+      assert.equal(id, thread);
+      replyReads++;
+      return prompts.map(p => ({ ...p, answer: "reply" }));
+    },
   });
   mod.init();
-  mod.render();
-  assert.ok(ids.has("timeline-rail") && ids.has("timeline-codex"));
-  assert.deepEqual(ticks, ["dim", "accent", "dim"]);
-  mod.refresh(p, cx);
-  mod.jump(p.key, null, cx);
+  mod.render(cx);
+  assert.equal(timer, undefined);
+  assert.equal(historyReads, 0);
+  assert.equal(click, undefined);
+  full.title = "示例 | My project";
+  mod.render(cx);
+  timer(cx);
   await settle();
-  assert.equal(mod.error, "");
+  mod.render(cx);
+  assert.equal(historyReads, 1);
+  assert.deepEqual(positions(mod), [[null, "第一条"], [null, "第二条"]]);
+  hover(true, cx);
+  assert.equal(replyReads, 0);
   assert.deepEqual(calls, []);
-  clicks["timeline-resume"]();
-  clicks["timeline-new"]();
-  current = { ...here, shown: "t2" };
-  clicks["timeline-resume"]();
-  const args = ["codex", "--no-daemon", "--no-alt-screen"];
-  assert.deepEqual(calls, [
-    ["tab.new", { space: "s", folder: here.cwd, argv: [...args, "resume"] }],
-    ["tab.new", { space: "s", folder: here.cwd, argv: args }],
-  ]);
+  click("prompt-3", cx);
+  await settle();
+  assert.equal(replyReads, 1);
+  assert.deepEqual(calls, [["layout.select", "codex-transcript"]]);
 });
 
 const piPane = { ...pane, app: "pi", scroll: null };
@@ -430,13 +437,13 @@ test("Codex populates without hover, scopes old replies to their thread, and scr
   assert.equal(timeline.history, null);
 });
 
-test("inline history wraps CJK and emoji, preserves code and locates adjacent duplicate questions", () => {
+test("inline history wraps CJK and emoji, preserves code and locates adjacent duplicate questions", async () => {
   const items = [
     { text: "问👩‍💻题\n第二行", answer: "第 **1** 轮\n\x60\x60\x60js\n2 ** 3\n\x60\x60\x60" },
     { text: "继续", answer: "again" },
     { text: "继续", answer: "" },
   ];
-  const { rows, starts } = turns.transcriptLines(items, 4);
+  const { rows, starts } = await turns.transcriptLines(items, 4, async () => true);
   assert.equal(rows[1].text, "问👩‍💻");
   assert.equal(rows[2].text, "题");
   assert.equal(rows[1].marker, "›");
@@ -447,6 +454,70 @@ test("inline history wraps CJK and emoji, preserves code and locates adjacent du
   assert.equal(turns.promptAt(starts, starts[2] - 1), 1);
   assert.equal(turns.promptAt(starts, starts[2]), 2);
   assert.equal(turns.promptAt(starts, rows.length + 15), 2);
+});
+
+test("long history yields inside a single reply and between short lines without losing text", async () => {
+  const glyphs = ["字", "e\u0301", "🇹🇼", "👩‍💻", "界", "a", "👍🏽"];
+  const answer = glyphs.join("").repeat(5000);
+  let pauses = 0;
+  const plan = await turns.transcriptLines([{ text: "问题", answer }], 2, async () => { pauses++; return true; });
+  assert.ok(pauses > 1);
+  const reply = plan.rows.filter(r => !r.prompt && r.text);
+  assert.equal(reply.map(r => r.text).join(""), answer);
+  assert.deepEqual(reply.slice(0, glyphs.length).map(r => r.text), glyphs);
+  assert.equal(reply.filter(r => r.marker).length, 1);
+
+  const items = Array.from({ length: 135 }, () => ({ text: "继续", answer: "- 行\r\n".repeat(24) }));
+  let stopped = 0;
+  assert.equal(await turns.transcriptLines(items, 90, async () => { stopped++; return false; }), null);
+  assert.equal(stopped, 1);
+  const all = await turns.transcriptLines(items, 90, async () => true);
+  assert.equal(all.starts.length, items.length);
+  assert.equal(all.rows.filter(r => r.text === "- 行").length, 135 * 24);
+});
+
+test("reader waits for measured width, cancels stale layouts and honors the latest click", async () => {
+  const { cx, settle } = events(), timers = new Set(), moves = [];
+  const el = new Proxy({}, { get: () => () => el });
+  const handle = {
+    content_size: () => ({ height: 0 }), viewport_size: () => ({ height: 20 }),
+    scroll_to_item: i => moves.push(i),
+  };
+  const { Transcript } = functionsFrom(new URL("../mods/loopy-timeline/transcript.js", import.meta.url), {
+    ...turns, VirtualListScrollHandle: { new: () => handle }, Scrollbar: { vertical: () => el },
+    div: () => el, h_flex: () => el, svg: () => el, v_virtual_list: () => el,
+  }, ["Transcript"]);
+  cx.timer.after = (_ms, fn) => { timers.add(fn); return { cancel: () => timers.delete(fn) }; };
+  cx.timer.every = () => ({ cancel() {} });
+  let reads = 0, exits = 0;
+  const items = [{ text: "a", get answer() { reads++; return "汉".repeat(4500); } }, { text: "b" }];
+  const reader = new Transcript({ focus_handle: () => ({ focus() {} }) });
+  const render = () => reader.lines({}, 10, 20, 1, cx);
+  reader.open({ items, index: 0 }, cx);
+  render();
+  assert.equal(reader.layout, null);
+  reader.width = 900;
+  reader.height = 500;
+  render();
+  reader.width = 600;
+  render();
+  render();
+  reader.seek(1, cx);
+  reader.key("pagedown", cx);
+  assert.equal(reads, 0);
+  await settle();
+  assert.equal(reads, 1);
+  assert.equal(reader.plan.rows[4].text.length, Math.floor(reader.columns / 2));
+  render();
+  for (const fn of timers) fn(cx);
+  assert.deepEqual(moves, [reader.plan.starts[1]]);
+  reader.width = 800;
+  render();
+  reader.key("escape", cx, () => { exits++; reader.close(); });
+  await settle();
+  assert.equal(exits, 1);
+  assert.equal(reader.plan, null);
+  assert.equal(reads, 1);
 });
 
 test("the measured Windows row height keeps long jumps aligned in both directions", () => {

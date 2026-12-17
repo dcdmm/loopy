@@ -27,8 +27,7 @@ Files 只绘制可见行和附近几行。有 Python 3 时，本机目录由同�
 
 - 左侧图标栏默认打开会话。再点当前图标收起侧栏，切回项目时恢复上次的视图。会话图标上的 **!** 表示有 Agent 正在等待。
 - **对话时间轴** 支持 Codex、Claude Code、agy 和 Pi。悬停右侧短线预览提问，点击短线或提问原地跳转。点击 **Latest** 回到最新。
-- **Codex** 优先滚动到终端原文。超出回滚区时，在原位置只读显示提问和最终回复，按 **Esc** 返回终端。旧记录需要 Python 3.9+ 和可唯一匹配的 Codex 本地索引。
-- Herdr 默认菜单启动 Codex 会保留回滚区。手输 `codex` 或 `codex resume` 时，PowerShell 7 可运行一次 `py -3 install.py --codex-shell`，WSL Bash 可运行一次 `python3 install.py --codex-shell`。仅对新开的 Herdr 终端生效，保留已有配置文件。也可直接用 `codex --no-alt-screen`。
+- **Codex** 全屏模式下，点击 `▸ Worked for …` 展开或收起执行过程。时间轴在原位置只读显示提问和最终回复，按 `Esc` 返回终端。需要 Python 3.9+ 和可唯一匹配的本地会话。
 - **Pi** 支持本机全屏和普通模式。安装时会在已使用 Pi 的环境中添加 `~/.pi/agent/extensions/loopy-timeline.js`，已打开的 Pi 执行一次 `/reload`。后装 Pi 可在对应环境运行 `py -3 install.py --pi` 或 `python3 install.py --pi`。需要 Node.js，只读取当前会话保留的提问，不联网。
 - [**Projects**](docs/projects.png) 展开项目、工作树和子 Agent，点终端或 Agent 定位。点 **!** 跳到等待处理的 Agent。示例图使用模拟会话。
 - 双击项目名称改名，回车保存，`Esc` 取消，清空后回车恢复自动命名。右键选 **Change Icon…** 更换图标。**Emoji** 下的 **Labels** 收录标签和进度标记，也可以直接粘贴表情。点 **Reset** 恢复默认。

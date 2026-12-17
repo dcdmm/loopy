@@ -44,51 +44,6 @@ def merge_keys(keys):
     return json.dumps(current, ensure_ascii=False, indent=2) + "\n"
 
 
-def codex_menu(path):
-    """Keep Herdr's own Codex flags and expose output to its scrollback."""
-    if path.is_symlink():
-        return None
-    data = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
-    if not isinstance(data, dict) or not isinstance(data.get("programs", {}), dict):
-        return None
-    entry = data.setdefault("programs", {}).setdefault("codex", {})
-    if not isinstance(entry, dict):
-        return None
-    # A user's wrapper, custom flags or deliberately disabled launcher wins.
-    command = entry.get("run", ["codex", "--no-daemon"])
-    if command not in (["codex"], ["codex", "--no-daemon"]):
-        return None
-    entry["run"] = [*command, "--no-alt-screen"]
-    return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-
-
-def install_codex_shell():
-    """Opt-in only. Never append to or overwrite someone's shell profile."""
-    if os.name == "nt":
-        path = subprocess.check_output(
-            ["pwsh.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
-             "$PROFILE.CurrentUserCurrentHost"], encoding="utf-8-sig", timeout=10,
-        ).strip()
-        dest = Path(path)
-        source = ROOT / "codex/herdr.ps1"
-    else:
-        dest = Path.home() / ".bash_aliases"
-        source = ROOT / "codex/herdr.bash"
-        rc = Path.home() / ".bashrc"
-        if not rc.is_file() or ".bash_aliases" not in rc.read_text(encoding="utf-8"):
-            raise SystemExit(f"找不到加载 .bash_aliases 的配置，请将 {source} 的内容添加到 {rc}。")
-    # Normalize Windows checkouts so Bash never sees CRLF.
-    script = source.read_text(encoding="utf-8").encode("utf-8")
-    if dest.is_symlink() or dest.exists():
-        if dest.is_symlink() or not dest.is_file() or dest.read_bytes() != script:
-            raise SystemExit(f"已保留 {dest}，可手动合并 {source} 的内容。")
-    else:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        with dest.open("xb") as stream:
-            stream.write(script)
-    print(f"已配置 {dest}，在 Herdr 新开终端即可生效。")
-
-
 def install_pi(profile):
     # Pi discovers personal extensions in the environment where the CLI runs.
     agent = profile / ".pi/agent"
@@ -142,10 +97,6 @@ def install(app):
     # Finish copying the icon pack and preparing the merged keys before publishing.
     with tempfile.TemporaryDirectory(dir=app, prefix=".loopy-") as tmp:
         stage = Path(tmp)
-        programs = app / "programs.json"
-        menu = codex_menu(programs)
-        if menu:
-            (stage / programs.name).write_text(menu, encoding="utf-8")
         (stage / "keys.json").write_text(merge_keys(keys), encoding="utf-8")
         shutil.copyfile(ROOT / "themes" / theme.name, stage / theme.name)
         shutil.copyfile(ROOT / "layouts/loopy.json", stage / "loopy.json")
@@ -160,31 +111,21 @@ def install(app):
 
         (app / "mods").mkdir(exist_ok=True)
         theme.parent.mkdir(exist_ok=True)
-        if menu and programs.exists():
-            with (app / "programs.json.bak-loopy").open("xb") as saved:
-                saved.write(programs.read_bytes())
         shutil.copyfile(keys, backup)
         for name in MODS:
             (stage / name).rename(app / "mods" / name)
         (stage / theme.name).rename(theme)
         (stage / "loopy.json").rename(layout)
         (stage / "keys.json").replace(keys)
-        if menu:
-            (stage / programs.name).replace(programs)
     print(f"已安装到 {app}，打开 Herdr 后切换到 loopy 布局即可。")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="安装 Loopy 到 Windows 版 Herdr Desktop")
-    options = parser.add_mutually_exclusive_group()
-    options.add_argument("--pi", action="store_true", help="仅安装当前环境的 Pi 时间轴扩展")
-    options.add_argument("--codex-shell", action="store_true",
-                         help="仅给当前环境的 PowerShell 7 或 Bash 添加 Herdr 内的 Codex 启动设置")
+    parser.add_argument("--pi", action="store_true", help="仅安装当前环境的 Pi 时间轴扩展")
     args = parser.parse_args()
     try:
-        if args.codex_shell:
-            install_codex_shell()
-        elif args.pi:
+        if args.pi:
             if not install_pi(Path.home()):
                 raise SystemExit("请先启动一次 Pi，并检查 ~/.pi/agent/extensions 目录。")
         else:

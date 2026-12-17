@@ -17,7 +17,7 @@ export class Transcript {
     cx.timer.after(0, () => { if (this.session === session) this.focus.focus(); });
     // Track wheel and scrollbar movement, without re-reading the database.
     this.tracker = cx.timer.every(100, cx => {
-      if (this.pending || !this.plan || !this.scroll.viewport_size().height) return;
+      if (this.pending || !this.count || !this.scroll.viewport_size().height) return;
       const at = promptAt(this.plan.starts, this.top());
       if (at !== this.index) { this.index = at; cx.notify(); }
     });
@@ -27,7 +27,34 @@ export class Transcript {
     this.pending?.cancel();
     this.pending = null;
     this.tracker?.cancel();
+    this.count = this.columns = 0;
+    this.layout = null;
     this.plan = this.session = null;
+  }
+
+  // Never wrap a conversation inside render. A resize or a new session
+  // invalidates the previous job, even when it returns to the same width.
+  reflow(columns, cx) {
+    if (this.columns === columns) return;
+    const { items } = this.session;
+    const job = this.layout = {};
+    this.columns = columns;
+    this.count = 0;
+    this.plan = null;
+    this.pending?.cancel();
+    this.pending = null;
+    cx.spawn(async cx => {
+      const pause = async () => {
+        await cx.sleep(0);
+        return this.layout === job;
+      };
+      if (!await pause()) return;
+      const plan = await transcriptLines(items, columns, pause).catch(() => null);
+      if (this.layout !== job) return;
+      this.layout = null;
+      this.plan = plan;
+      cx.notify();
+    });
   }
 
   // On Windows the native list rounds row heights to device pixels. Use
@@ -51,13 +78,14 @@ export class Transcript {
   seek(index, cx) {
     if (index < 0 || index >= this.session.items.length) return;
     this.index = index;
-    if (this.plan) this.reveal(this.plan.starts[index]);
+    if (this.count) this.reveal(this.plan.starts[index]);
     cx.timer.after(0, () => { if (this.session) this.focus.focus(); });
     cx.notify();
   }
 
   key(key, cx, latest) {
     if (key === "escape" || key === "end") return latest(cx);
+    if (!this.count) return;
     const page = Math.max(1, Math.floor(this.scroll.viewport_size().height / this.step()) - 1);
     const delta = { home: -this.top(), up: -1, down: 1, pageup: -page, pagedown: page }[key];
     if (typeof delta !== "number") return;
@@ -65,23 +93,16 @@ export class Transcript {
     cx.notify();
   }
 
-  render(t, latestButton, latest, cx) {
-    const s = settings(), size = Number(s.font_size) || 14;
-    const font = s.font_family || "JetBrains Mono", zoom = s.zoom || 1;
-    const cell = size * (font === "Inconsolata" ? 0.51 : 0.61);
-    const columns = Math.max(8, Math.floor(((this.width || 780) / zoom - 44) / cell) - 3);
-    const height = Math.round(size * 1.3 * (s.terminal_line_height || 1));
-    const { items, cwd } = this.session;
-    const reflow = !this.plan || this.columns !== columns || this.lineHeight !== height;
-    if (reflow) {
-      this.columns = columns;
-      this.lineHeight = height;
-      this.plan = transcriptLines(items, columns);
-    }
+  lines(t, cell, height, zoom, cx) {
+    if (!this.width) return div();
+    this.reflow(Math.max(8, Math.floor((this.width / zoom - 44) / cell) - 3), cx);
+    if (!this.plan) return h_flex().size_full().justify_center().items_center().text_color(t.muted)
+      .child(this.layout ? svg("mods/workspace-chrome/spinner.svg").size(16).spin(900) : "History unavailable");
     const { rows, starts } = this.plan;
     // Leave enough space to position even the last question near the top.
-    const count = Math.max(rows.length, starts[items.length - 1] + Math.ceil((this.height || 0) / zoom / height));
-    if (reflow || this.count !== count) {
+    const count = Math.max(rows.length, starts[starts.length - 1] + Math.ceil(this.height / zoom / height));
+    if (this.lineHeight !== height || this.count !== count) {
+      this.lineHeight = height;
       this.count = count;
       this.pending?.cancel();
       this.pending = cx.timer.after(16, cx => {
@@ -104,6 +125,17 @@ export class Transcript {
       }
       return result;
     }).size_full().track_scroll(this.scroll);
+    return div().absolute().inset_0()
+      .child(div().absolute().inset_0().px(18).child(lines))
+      .child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0());
+  }
+
+  render(t, latestButton, latest, cx) {
+    const s = settings(), size = Number(s.font_size) || 14;
+    const font = s.font_family || "JetBrains Mono", zoom = s.zoom || 1;
+    const cell = size * (font === "Inconsolata" ? 0.51 : 0.61);
+    const height = Math.round(size * 1.3 * (s.terminal_line_height || 1));
+    const { items, cwd } = this.session;
     return v_flex().id("codex-history").track_focus(this.focus).flex_1().min_w(0).h_full()
       .rounded(11).overflow_hidden().bg(t.background).text_color(t.foreground)
       .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.focus.focus(); })
@@ -120,7 +152,6 @@ export class Transcript {
           this.height = size.height;
           cx.notify();
         })
-        .child(div().absolute().inset_0().px(18).child(lines))
-        .child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0()));
+        .child(this.lines(t, cell, height, zoom, cx)));
   }
 }

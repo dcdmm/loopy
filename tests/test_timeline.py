@@ -2,6 +2,7 @@
 from contextlib import closing
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -86,3 +87,16 @@ class CodexReader(unittest.TestCase):
         with self.assertRaises(sqlite3.OperationalError):
             reader.read(empty, THREAD, self.cwd)
         self.assertEqual(list(empty.iterdir()), [])
+
+    def test_fullscreen_project_match_preserves_directory_boundaries(self):
+        if os.name != "nt":
+            self.assertIsNone(reader.read(self.home, THREAD, self.cwd.swapcase()))
+            return
+        for stored, shown in [
+            (r"\\?\C:\Work\示例", "c:/work/示例/"),
+            (r"\\?\UNC\server\share\Work", r"\\server\share\work"),
+        ]:
+            with closing(sqlite3.connect(self.home / "state_5.sqlite")) as db, db:
+                db.execute("UPDATE threads SET cwd=? WHERE id=?", (stored, THREAD))
+            self.assertEqual(len(reader.read(self.home, THREAD, shown)), 124)
+            self.assertIsNone(reader.read(self.home, THREAD, shown + "-other"))

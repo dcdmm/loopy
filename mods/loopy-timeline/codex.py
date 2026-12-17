@@ -22,12 +22,24 @@ def question(raw):
     return text or ("[Image]" if any(p.get("type") in ("image", "localImage") for p in content) else "")
 
 
+def project_path(cwd):
+    path = os.path.normcase(os.path.normpath(cwd))
+    # Codex can store a Windows extended path while Herdr reports the
+    # ordinary drive or UNC path. Keep the full project path in both cases.
+    if os.name == "nt" and path.startswith("\\\\?\\"):
+        if path.startswith("\\\\?\\unc\\"):
+            return "\\\\" + path[8:]
+        if path[5:7] == ":\\":
+            return path[4:]
+    return path
+
+
 def read(home, thread, cwd, transcript=False):
     if not re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", thread) or not cwd:
         return None
     with database(home, "state_5.sqlite") as db:
         entry = db.execute("SELECT cwd FROM threads WHERE id=? AND archived=0", (thread,)).fetchone()
-        if not entry or os.path.normcase(os.path.normpath(entry[0])) != os.path.normcase(os.path.normpath(cwd)):
+        if not entry or project_path(entry[0]) != project_path(cwd):
             return None
     with database(home, "thread_history_1.sqlite") as db:
         if not transcript:

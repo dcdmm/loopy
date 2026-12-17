@@ -13,7 +13,7 @@ async function query(thread, cwd, transcript = false) {
     try {
       const r = await exec(command, [...pre, ...args], { timeout: 4000 });
       if (!r.code) return JSON.parse(r.stdout);
-    } catch { /* No Python or unsupported local schema. Scrollback still works. */ }
+    } catch { /* Try the next available local Python launcher. */ }
   }
   return null;
 }
@@ -26,7 +26,7 @@ export async function codexHistory(session, live) {
   return Array.isArray(prompts) && prompts.length ? { thread, prompts } : null;
 }
 
-// Only fetch replies when a jump needs lines pruned from native scrollback.
+// Fetch replies only on a click, including when Codex owns the whole screen.
 export function codexTranscript(thread, cwd) {
   return query(thread, cwd, true);
 }
