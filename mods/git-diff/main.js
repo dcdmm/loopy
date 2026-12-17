@@ -32,7 +32,7 @@
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { fileIcon, followFileIcons, isLight } from "./file-icons.js";
 import { v_flex, h_flex, Scrollbar, ScrollHandle, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, props, openOverlay, run, shared, setShared, nextCommand, checking, appHome, window as app } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, props, openOverlay, run, layout, shared, setShared, nextCommand, checking, appHome, window as app } from "herdr";
 import { mkdir, unlink, writeFile } from "fs/promises";
 import * as diff from "./diff.js";
 import * as images from "./images.js";
@@ -44,13 +44,14 @@ import { guard } from "./git-guard.js";
 import FilePicker, { FILE_PICK } from "./file-picker.js";
 import ReviewNotes from "./notes.js";
 import GraphView from "./graph-view.js";
+import { fileLabel, lineCounts } from "./file-row.js";
 import GitPanel from "./source-control.js";
 import Tabs from "./tabs.js";
 import PaneHeader from "./pane-header.js";
 import GitDialog from "./git-dialog.js";
 import MergeEditor from "./merge-editor.js";
 import Blame from "./blame.js";
-import { navigate } from "./navigation.js";
+import { hasWorkList, navigate, WORK_LIST } from "./navigation.js";
 import { needsGit, sh } from "./sh.js";
 
 const MOD = "git-diff";
@@ -96,8 +97,8 @@ function fit() {
 const LIST = 250, FILES = 500, NARROW = 860;
 // A row of a file's history: the subject, and under it who and when.
 const STEP = 42;
-// Side by side by itself only in a pane at least this wide.
-const WIDE = 540, RULER = 12, DIVIDER = 5;
+// Leave enough columns to read short statements on both sides at the configured font size.
+const WIDE = 540, MIN_COLUMNS = 32, RULER = 10, DIVIDER = 3;
 // Lines around a change, and "all of them" for the whole file.
 const CONTEXT = 3, WHOLE = 100000;
 const GAP_LINES = 80, EXPANDED_LINES = 640;
@@ -341,7 +342,7 @@ export default class GitDiff extends View {
     let groups, from = null, range = null, head = null;
     if (s.kind === "work") {
       const [staged, unstaged, fresh, branch, tip] = await Promise.all([
-        files("Staged", "staged", ["--cached"]), files("Not staged", "unstaged", []),
+        files("Staged", "staged", ["--cached"]), files("Unstaged", "unstaged", []),
         this.gitOf(req, ["ls-files", "--others", "--exclude-standard", "-z"]),
         this.gitOf(req, ["symbolic-ref", "-q", "HEAD"]),
         this.gitOf(req, ["rev-parse", "-q", "--verify", "HEAD"]),
@@ -901,17 +902,22 @@ export default class GitDiff extends View {
   layout() {
     if (this.imageSlider && this.canSlide()) return "slider";
     if (this.mode !== "auto") return this.mode;
-    const room = this.diffWidth();
-    return room >= WIDE && this.doc && !this.doc.oneSided ? "split" : "unified";
+    const min = this.doc?.pictures ? WIDE : Math.max(WIDE, RULER + DIVIDER + 2 * (NUMBER + MIN_COLUMNS * CHAR));
+    return this.diffWidth() >= min && this.doc && !this.doc.oneSided ? "split" : "unified";
   }
 
   // The pane's width in its own pixels: the size comes in the window's, which at a zoom are
   // more of them.
   width() { return (this.size?.width ?? 0) / (Number(settings()?.zoom) || 1); }
 
+  height() { return (this.size?.height ?? 0) / (Number(settings()?.zoom) || 1); }
+
   narrow() { return this.size ? this.width() < NARROW : false; }
 
-  listShown() { return !this.narrow() && !this.listHidden && Boolean(this.hist ? this.hist.rows.length : this.groups.length); }
+  listShown() {
+    const show = this.sharedList && !this.hist ? this.showBoth : !this.listHidden;
+    return !this.narrow() && Boolean(show && (this.hist ? this.hist.rows.length : this.groups.length));
+  }
 
   diffWidth() { return this.width() - (this.listShown() ? LIST : 0); }
 
@@ -958,8 +964,11 @@ export default class GitDiff extends View {
     else if (name === "viewed") { if (!this.hist) this.mark(cx); }
     else if (name === "files") this.pickFile();
     else if (name === "toggle-list" && !this.narrow()) {
-      this.listHidden = !this.listHidden;
-      this.remember("listHidden", String(this.listHidden));
+      if (this.sharedList && !this.hist) this.showBoth = !this.showBoth;
+      else {
+        this.listHidden = !this.listHidden;
+        this.remember("listHidden", String(this.listHidden));
+      }
     } else if (name === "wrap") {
       this.wrap = !this.wrap;
       this.remember("wrap", String(this.wrap));
@@ -1104,8 +1113,9 @@ export default class GitDiff extends View {
   }
 
   button(t, id, icon, tip, name, o = {}) {
-    return h_flex().id(id).flex_none().h(24).px(o.label ? 7 : 5).gap(4).items_center().rounded(6).text_size(11).tooltip(tip).cursor_pointer()
-      .text_color(o.on ? t.foreground : t.muted).when(Boolean(o.on), (e) => e.bg(t.selected))
+    return h_flex().id(id).flex_none().h(23).px(o.label ? 6 : 5).gap(4).items_center().rounded(4).text_size(11.5)
+      .accessibility_label(tip).tooltip(tip).cursor_pointer()
+      .text_color(o.on ? t.accent : t.muted).when(Boolean(o.on), e => e.bg(t.accent + "1b"))
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_click((_e, cx) => {
         cx.stop_propagation();
@@ -1126,19 +1136,19 @@ export default class GitDiff extends View {
     const mode = this.layout(), compact = this.width() < 780;
     // A history counts its commits where the other views count the files viewed.
     const count = h ? `${h.steps.length}${h.more || h.full ? "+" : ""} ${h.steps.length === 1 ? "commit" : "commits"}` : `${seen} / ${all.length} viewed`;
-    return h_flex().flex_none().h(40).px(12).gap(8).items_center().border_b(1).border_color(t.border)
+    return h_flex().flex_none().h(36).px(9).gap(6).items_center().border_b(1).border_color(t.border)
       .when(Boolean(past && this.before), (e) => e.child(this.button(t, "gd-back", CHROME("chevron-left"), "Back to what was shown before (B)", "back")))
-      .when(Boolean(s), e => e.child(this.button(t, "gd-graph", CHROME("git-branch"), "Git Graph (G)", "graph", { label: compact ? "" : "Graph" })))
+      .when(Boolean(s), e => e.child(this.button(t, "gd-graph", ICON("graph"), "Git Graph (G)", "graph", { label: this.width() < 970 ? "" : "Graph" })))
       .when(Boolean(s && s.kind !== "work" && !past), e => e.child(this.button(t, "gd-work", CHROME("git-compare"), "Show uncommitted changes", "work")))
       .when(!this.narrow() && all.length > 0, (e) => e.child(this.button(t, "gd-toggle-list", CHROME("panel-left"),
-        `${this.listHidden ? "Show" : "Hide"} ${past ? "commit" : "file"} list`, "toggle-list", { label: past ? "Commits" : "Files", on: !this.listHidden })))
+        `${this.listShown() ? "Hide" : "Show"} ${past ? "commit" : "file"} list`, "toggle-list", { label: this.width() < 970 ? "" : past ? "Commits" : "Files", on: this.listShown() })))
       .child(div().id("gd-title").min_w(0).max_w("38%").truncate().font_semibold().tooltip(past ? String(s.path) : title).child(title))
       .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(sub))
       .when(all.length > 0, (e) => e
-        .when(!compact, (x) => x.child(div().flex_none().text_size(11).text_color(!h && seen === all.length ? t.ansi2 : t.dim).child(count)))
+        .when(!compact && (past || seen > 0), x => x.child(div().flex_none().text_size(11.5).text_color(!h && seen === all.length ? t.ansi2 : t.dim).child(count)))
         .child(compact
           ? this.button(t, "gd-mode", mode === "slider" ? null : ICON(mode), "Switch diff layout (S)", "mode", { label: mode === "split" ? "Split" : mode === "slider" ? "Slider" : "Unified", on: true })
-          : h_flex().flex_none().rounded(7).gap(1).p(2).bg(t.raised)
+          : h_flex().flex_none().rounded(5).gap(1).p(2).bg(t.chrome)
             .child(this.button(t, "gd-unified", ICON("unified"), "Show one column (S)", "unified", { label: "Unified", on: mode === "unified" }))
             .child(this.button(t, "gd-split", ICON("split"), "Show side by side (S)", "split", { label: "Split", on: mode === "split" }))
             .when(this.canSlide(), (x) => x.child(this.button(t, "gd-slider", null, "Drag to compare the images (S)", "slider", { label: "Slider", on: mode === "slider" })))
@@ -1164,27 +1174,26 @@ export default class GitDiff extends View {
   }
 
   list(t) {
-    const light = isLight(t.background);
     const out = [];
     let n = 0;
     for (const g of this.groups) {
-      if (this.groups.length > 1 || g.id !== "files") out.push(div().h(24).flex_none().px(8).flex().items_center().text_size(11).text_color(t.dim).child(`${g.label.toUpperCase()} · ${g.files.length}`));
+      if (this.groups.length > 1 || g.id !== "files") out.push(h_flex().h(28).flex_none().px(9).gap(6).items_center()
+        .child(div().truncate().font_medium().text_size(12).text_color(t.muted).child(g.label))
+        .child(div().flex_none().text_size(11.5).text_color(t.dim).child(String(g.files.length))));
       for (const f of g.files) {
         if (++n > FILES) break;
         const file = { ...f, group: g.id }, on = this.cur?.path === f.path && this.cur?.group === g.id, viewed = this.isViewed(file);
-        out.push(h_flex().id(`gd-f-${g.id}-${n}`).h(25).flex_none().px(8).gap(6).items_center().rounded(6).cursor_pointer().tooltip(f.path)
+        out.push(h_flex().id(`gd-f-${g.id}-${n}`).h(25).flex_none().px(8).gap(6).items_center().rounded(4).cursor_pointer().tooltip(f.path)
           .when(on, (e) => e.bg(t.list_selection ?? t.selected)).hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => { this.select(file, cx); this.handle.focus(); cx.notify(); })
-          .child(viewed ? svg(CHROME("check")).size(11).flex_none().text_color(t.ansi2) : div().w(11).flex_none())
-          .child(div().w(10).flex_none().text_size(11).text_color(markColor(t, f.mark)).child(f.mark))
-          .when(Boolean(this.fileIcons), el => el.child(image(fileIcon(this.fileIcons, f.path, { light })).size(14).flex_none()))
-          .child(div().flex_none().max_w(130).truncate().text_color(viewed ? t.muted : t.foreground).child(base(f.path)))
-          .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(parent(f.path)))
-          .child(this.counts(t, f)));
+          .child(this.fileGlyph(t, f.path))
+          .child(fileLabel(t, f.path, { viewed }))
+          .when(viewed, e => e.child(svg(CHROME("check")).size(12).flex_none().text_color(t.added)))
+          .child(div().w(13).flex_none().text_center().text_size(11.5).font_medium().text_color(markColor(t, f.mark)).child(f.mark)));
       }
     }
     if (n > FILES) out.push(div().px(8).h(22).text_size(11).text_color(t.dim).child(`and ${n - FILES} more`));
-    return div().w(LIST).flex_none().h_full().relative().border_r(1).border_color(t.border)
+    return div().w(LIST).flex_none().h_full().relative().bg(t.chrome).border_r(1).border_color(t.border)
       .child(v_flex().id("gd-files").absolute().inset_0().overflow_y_scroll().p(6).children(out))
       .child(Scrollbar.vertical("gd-files").absolute().inset_0());
   }
@@ -1235,7 +1244,7 @@ export default class GitDiff extends View {
     const h = this.hist, rows = h?.rows ?? [], at = rows.findIndex((r) => r.id === this.stepId), row = rows[at], f = this.file();
     if (!row || !f) return div();
     const narrow = this.narrow(), pick = !this.listShown(), compact = this.width() < 490;
-    return h_flex().flex_none().h(34).px(10).gap(7).items_center().border_b(1).border_color(t.border).bg(t.surface)
+    return h_flex().flex_none().h(31).px(10).gap(6).items_center().border_b(1).border_color(t.border).bg(t.chrome)
       .child(div().flex_none().text_size(11).text_color(markColor(t, f.mark)).child(f.mark))
       .child(h_flex().id("gd-current-step").flex_1().min_w(0).h(25).gap(5).items_center()
         .when(pick, (e) => e.px(4).rounded(5).cursor_pointer().hover((x) => x.bg(t.hover))
@@ -1251,11 +1260,7 @@ export default class GitDiff extends View {
       .when(f.mark !== "D", (e) => e.child(this.button(t, "gd-edit", ICON("edit"), "Open the file as it is now in the editor (O)", "edit")));
   }
 
-  counts(t, file) {
-    return h_flex().flex_none().gap(4).items_center().text_size(11)
-      .when(file.add > 0, (e) => e.child(div().text_color(t.added).child(`+${file.add}`)))
-      .when(file.del > 0, (e) => e.child(div().text_color(t.deleted).child(`−${file.del}`)));
-  }
+  counts(t, file) { return lineCounts(t, file); }
 
   // The bar over a file's diff: which file, how much changed, and what can be done with it.
   bar(t) {
@@ -1279,16 +1284,16 @@ export default class GitDiff extends View {
         .child(this.button(t, "gd-next", CHROME("chevron-right"), "The next file (J)", "next")))
       .when(f.mark !== "D", (e) => e.child(this.button(t, "gd-edit", ICON("edit"), "Open the file in the editor (O)", "edit")))
       .when(Boolean(this.historyOf(f)), (e) => e.child(this.button(t, "gd-history", CHROME("clock"), "Show the commits that changed this file (H)", "history")))
-      .child(this.button(t, "gd-viewed", CHROME("check"), viewed ? "Viewed: click to take the mark back (V)" : "Mark as viewed, and go to the next file (V)", "viewed", { label: "Viewed", on: viewed }));
+      .child(this.button(t, "gd-viewed", CHROME("check"), viewed ? "Unmark viewed (V)" : "Mark viewed and advance (V)", "viewed", { label: compact ? "" : "Viewed", on: viewed }));
   }
 
   // Keep the endpoints visible even when the hunk header has scrolled away.
   revisions(t, f) {
     const names = diff.revisions(this.req.source, f, this.step(), this.range);
     const label = (name, right) => h_flex().min_w(0).flex_1().flex_basis(0).h_full().items_center().gap(6).px(10)
-      .child(div().size(7).rounded(2).flex_none().bg(right ? t.added : t.deleted))
+      .child(div().size(6).rounded(3).flex_none().bg(right ? t.added : t.deleted))
       .child(div().truncate().child(name));
-    return h_flex().h(26).flex_none().pr(RULER).items_center().bg(t.surface).text_size(11).text_color(t.muted)
+    return h_flex().h(23).flex_none().pr(RULER).items_center().bg(t.chrome).text_size(11.5).text_color(t.muted)
       .border_b(1).border_color(t.border)
       .child(label(names[0], false))
       .child(div().w(DIVIDER).h_full().flex_none().bg(t.border))
@@ -1306,10 +1311,10 @@ export default class GitDiff extends View {
     const names = diff.revisions(this.req.source, this.file(), this.step(), this.range);
     const start = doc.unified[doc.edits.unified[doc.active].start];
     const detail = this.layout() === "split" ? `Line ${start.old ?? start.next}  ${doc.hunks[active.hunk]?.note || ""}` : names.join("  →  ");
-    return h_flex().h(29).flex_none().px(8).gap(5).items_center().border_b(1).border_color(t.border).text_size(11)
-      .child(this.button(t, "gd-up", null, "Previous change (Shift+F7)", "prev-change", { label: "↑" }))
+    return h_flex().h(27).flex_none().px(7).gap(4).items_center().border_b(1).border_color(t.border).text_size(11.5)
+      .child(this.button(t, "gd-up", ICON("up"), "Previous change (Shift+F7)", "prev-change"))
       .child(div().flex_none().text_color(t.muted).child(`${doc.active + 1} / ${count}${this.diffWidth() >= 460 ? count === 1 ? " change" : " changes" : ""}`))
-      .child(this.button(t, "gd-down", null, "Next change (F7)", "next-change", { label: "↓" }))
+      .child(this.button(t, "gd-down", ICON("down"), "Next change (F7)", "next-change"))
       .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(detail ?? ""))
       .when(Boolean(!busy && together > 1 && stage?.patches[active.hunk]), e => e.child(this.button(t, "gd-stage-edit", null,
         "Apply only the highlighted change", "stage-edit", { label: stage.staged ? "Unstage Change" : "Stage Change" })))
@@ -1321,8 +1326,7 @@ export default class GitDiff extends View {
   // so that a large patch does not generate thousands of native elements.
   overview(t, doc, plan, count) {
     const edits = this.changes(), markers = new Map();
-    const available = (this.size?.height ?? 0) / (Number(settings()?.zoom) || 1);
-    const visibleRows = Math.floor((available - (this.layout() === "split" ? 129 : 103)) / ROW);
+    const visibleRows = Math.floor((this.height() - (this.layout() === "split" ? 117 : 94)) / ROW);
     const position = i => (plan?.starts[i] ?? i) / Math.max(count, visibleRows);
     for (let i = 0; i < edits.length; i++) {
       const e = edits[i], key = Math.floor(position(e.start) * 240);
@@ -1374,7 +1378,7 @@ export default class GitDiff extends View {
 
   hunk(doc, row, t) {
     const active = doc.edits.unified[doc.active]?.hunk === row.hunk;
-    return h_flex().w_full().h(ROW).flex_none().px(10).gap(8).items_center().bg(active ? t.accent + "16" : t.surface)
+    return h_flex().w_full().h(ROW).flex_none().px(10).gap(8).items_center().bg(active ? t.accent + "10" : t.surface)
       .text_size(11).cursor_pointer()
       .child(div().flex_none().text_color(active ? t.accent : t.dim).child(`@@ −${row.old}  +${row.next} @@`))
       .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(hard(row.note || "")));
@@ -1385,8 +1389,8 @@ export default class GitDiff extends View {
   number(n, t, kind, active) {
     const c = kind === "+" ? t.added : kind === "-" ? t.deleted : null;
     return h_flex().w(NUMBER).h_full().flex_none().items_center()
-      .child(div().w(active ? 5 : 3).h_full().flex_none().when(Boolean(c), e => e.bg(active ? t.accent : c)))
-      .child(div().flex_1().pr(8).text_right().text_color(c || t.dim).child(n == null ? "" : String(n)));
+      .child(div().w(active ? 3 : 2).h_full().flex_none().when(Boolean(c), e => e.bg(active ? t.accent : c)))
+      .child(div().flex_1().pr(9).text_right().text_size(Math.max(10, SIZE - 1.5)).text_color(c || t.dim).child(n == null ? "" : String(n)));
   }
 
   unifiedRow(doc, row, t, part, ends, active) {
@@ -1578,7 +1582,7 @@ export default class GitDiff extends View {
     return v_flex().size_full()
       .child(this.changeBar(t))
       .when(side && !!this.req, e => e.child(this.revisions(t, f)))
-      .child(div().flex_1().relative().min_h(0).font_family(settings().font_family ?? "JetBrains Mono").text_size(SIZE)
+      .child(div().flex_1().relative().min_h(0).font_family(t.mono).text_size(SIZE)
         .child(body).child(this.overview(t, doc, plan, count).absolute().top(0).right(0)))
       .when(scrollSplit, (e) => e.child(h_flex().id("gd-split-x").w_full().h(12).flex_none()
         .overflow_x_scrollbar().mode("always").track_scroll(this.splitScroll)
@@ -1613,7 +1617,10 @@ export default class GitDiff extends View {
     this.filePicked(cx);
     this.arrived(cx);
     this.refreshFromPanel(shared("loopy-git.status"), cx);
+    this.sharedList = !this.graphOpen && this.req?.source?.kind === "work"
+      && hasWorkList(layout(), shared(WORK_LIST), this.req, settings()?.wsl);
     const t = reviewColors(theme());
+    t.mono = settings()?.font_family ?? "JetBrains Mono";
     const root = v_flex().id("git-diff").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(12.5)
       .track_focus(this.handle)
       .on_size_change((size, cx) => { this.size = size; cx.notify(); })

@@ -1,0 +1,17 @@
+// Keep filenames readable ahead of the less important directory in every Git list.
+import { div } from "gpui-kit";
+import { h_flex } from "gpui-base";
+
+export function fileLabel(t, path, { grouped, viewed } = {}) {
+  const slash = path.lastIndexOf("/");
+  const folder = !grouped && slash > 0 ? path.slice(0, slash) : "";
+  return h_flex().min_w(0).flex_1().gap(6).items_center().overflow_hidden()
+    .child(div().min_w(0).truncate().text_color(viewed ? t.muted : t.foreground).child(path.slice(slash + 1)))
+    .when(Boolean(folder), el => el.child(div().min_w(0).flex_1().truncate().text_size(11.5).text_color(t.dim).child(folder)));
+}
+
+export function lineCounts(t, { add, del }) {
+  return h_flex().flex_none().gap(5).items_center().text_size(11)
+    .when(add > 0, e => e.child(div().text_color(t.git_added ?? t.ansi2).child("+" + add)))
+    .when(del > 0, e => e.child(div().text_color(t.git_deleted ?? t.ansi1).child("−" + del)));
+}

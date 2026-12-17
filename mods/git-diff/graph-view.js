@@ -2,18 +2,34 @@
 // Git objects. Opening a comparison hands immutable endpoints to the diff viewer.
 import { div, svg, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
+import { fileLabel } from "./file-row.js";
 import { parseNumstat } from "./diff.js";
 import { navigate } from "./navigation.js";
 import { tracks, source, parseLog, logArgs, historyPage, PAGE, LIMIT, DISPLAY_LANES } from "./graph.js";
 
-const ROW = 32, STEP = 16;
+const ROW = 27, STEP = 14, FILE_ROW = 25;
+const icon = name => "mods/git-diff/" + name + ".svg";
+
+// Keep the message column usable when the window is split. A short log also
+// needs a few complete rows above the selected commit's files.
+function graphLayout(width, height, lanes) {
+  const side = width >= 920 && height >= 320 ? Math.min(380, Math.round(width * 0.31)) : 0;
+  const grid = width - side;
+  const author = grid >= 580 ? Math.min(142, Math.round(grid * 0.16)) : 0;
+  const date = grid >= 640 ? 80 : 0;
+  const sha = grid >= 420 ? 66 : 0;
+  const track = Math.max(30, Math.min(28 + (Math.min(DISPLAY_LANES, lanes) - 1) * STEP, Math.floor(grid * 0.26)));
+  const available = grid - track - author - date - sha - 50;
+  return { side, author, date, sha, track, labels: available >= 430 ? 2 : available >= 200 ? 1 : 0 };
+}
+
 const chrome = name => `mods/workspace-chrome/${name}.svg`;
 const ellipsis = text => div().min_w(0).truncate().child(text);
 // Loopy Monokai uses the five VS Code bracket colors for branch lanes.
 const tint = (t, n) => t[`branch${n % 5 + 1}`] ?? [t.ansi4, t.ansi5, t.ansi2, t.ansi3, t.ansi6, t.ansi1][n % 6];
 
 function lanes(row, t, width, selected) {
-  const x = i => i * STEP + 15;
+  const x = i => i * STEP + 14;
   const color = tint(t, row.color);
   const strip = div().w(width).h(ROW).flex_none().relative().overflow_hidden();
   for (const edge of row.edges) {
@@ -21,13 +37,13 @@ function lanes(row, t, width, selected) {
     const end = edge.half === "top" ? ROW / 2 : ROW;
     const a = x(edge.from), b = x(edge.to);
     if (Math.min(a, b) >= width) continue;
-    const p = PathBuilder.stroke(2).move_to(a, start);
+    const p = PathBuilder.stroke(1.6).move_to(a, start);
     if (a === b) p.line_to(b, end);
-    else p.cubic_bezier_to(b, end, a, start + 10, b, end - 10);
+    else p.cubic_bezier_to(b, end, a, start + 8, b, end - 8);
     strip.child(globalThis.window.paint_path(p.build(), tint(t, edge.color)).absolute().inset_0());
   }
   const ring = row.parents.length > 1 || row.refs.some(r => r.type === "head");
-  const size = ring || selected ? 12 : 9;
+  const size = ring || selected ? 10 : 8;
   if (x(row.node) >= width) return strip.child(div().absolute().right(0).top(7).text_color(color).child("…"));
   return strip.child(div().absolute().top((ROW - size) / 2).left(x(row.node) - size / 2)
     .size(size).rounded(8).border_2().border_color(color).bg(ring ? t.background : color)
@@ -36,9 +52,9 @@ function lanes(row, t, width, selected) {
 
 function badge(ref, t) {
   const c = ref.type === "head" ? t.accent : ref.type === "tag" ? t.ansi3 : ref.type === "remote" ? t.ansi5 : t.ansi6;
-  return h_flex().max_w(145).min_w(0).h(19).gap(4).items_center().px(6).rounded(4).text_size(11)
+  return h_flex().max_w(136).min_w(0).h(18).gap(4).items_center().px(5).rounded(4).text_size(11)
     .text_color(c).bg(c + "20")
-    .when(ref.type !== "tag", e => e.child(svg(chrome("git-branch")).size(11).flex_none()))
+    .child(svg(ref.type === "tag" ? icon("tag") : ref.type === "remote" ? icon("remote") : chrome("git-branch")).size(11).flex_none())
     .child(ellipsis(ref.name));
 }
 
@@ -165,31 +181,33 @@ export default class GraphView {
 
   render(t, viewer) {
     const w = viewer.width(), small = w < 650, slim = w < 460;
-    const button = (cmd, label, icon, tip, on = false) =>
-      viewer.button(t, "graph-" + cmd, icon && chrome(icon), tip, cmd, { label, on });
+    const columns = graphLayout(w, viewer.height(), this.width);
+    const button = (cmd, label, glyph, tip, on = false) =>
+      viewer.button(t, "graph-" + cmd, glyph, tip, cmd, { label, on });
     const root = this.repo.root.split(/[\\/]/).pop();
-    const top = h_flex().h(40).flex_none().items_center().gap(6).px(10).border_b(1).border_color(t.border)
-      .child(button("graph", "", "chevron-left", "Back to diff (G)"))
-      .child(svg(chrome("git-branch")).size(15).flex_none().text_color(t.accent))
-      .child(div().flex_none().font_semibold().child("Git Graph"))
+    const top = h_flex().h(36).flex_none().items_center().gap(5).px(9).border_b(1).border_color(t.border)
+      .child(button("graph", "", chrome("chevron-left"), "Back to diff (G)"))
+      .when(w >= 390, e => e.child(svg(icon("graph")).size(15).flex_none().text_color(t.accent)))
+      .child(div().min_w(0).truncate().font_semibold().child(w >= 390 ? "Git Graph" : "Graph"))
       .child(ellipsis(small ? "" : root).flex_1().text_color(t.dim))
       .child(button("scope", this.all ? "All refs" : "HEAD", null, "Switch between all refs and the current history", !this.all))
-      .child(button("files", small ? "" : "Find", "search", "Find a commit by message, author, ref or SHA (F)"))
-      .child(button("refresh", "↻", null, "Refresh history (R)"))
-      .when(!slim, e => e.child(button("work", "Changes", "git-compare", "Show uncommitted changes")))
+      .child(button("files", small ? "" : "Find", chrome("search"), "Find a commit by message, author, ref or SHA (F)"))
+      .child(button("refresh", "", icon("fetch"), "Refresh history (R)"))
+      .when(!slim, e => e.child(button("work", "Changes", chrome("git-compare"), "Show uncommitted changes")))
       .child(viewer.paneControls(t));
     const rows = this.rows, selected = this.selected;
-    const width = Math.max(36, Math.min(30 + (Math.min(DISPLAY_LANES, this.width) - 1) * STEP, Math.floor(w * 0.34)));
-    const graph = v_flex().flex_1().min_h(0).min_w(0).child(top);
+    const graph = v_flex().size_full().min_h(0).min_w(0).child(top);
     if (this.error || !rows.length) return graph.child(div().p(16).text_color(this.error ? t.ansi1 : t.muted)
       .child(this.error || (this.loading ? "Reading history…" : "No commits in this repository yet.")));
-    const current = rows.find(r => r.refs.some(ref => ref.type === "head"));
-    const summary = h_flex().h(27).flex_none().px(12).gap(8).items_center().bg(t.surface).text_size(11).text_color(t.muted)
-      .child(ellipsis(this.loading ? "Reading…" : `${rows.length}${this.more ? "+" : ""} commits`).flex_none())
-      .child(ellipsis(current?.refs[0]?.name ?? "").text_color(t.accent).flex_1())
-      .when(Boolean(this.base), e => e.child(ellipsis("Base " + this.base.slice(0, 8)).text_color(t.ansi3)))
-      .when(!small, e => e.child(div().w(125).child("Author")).child(div().w(88).child("Date")))
-      .child(div().w(66).child("Commit"));
+    const summary = h_flex().h(27).flex_none().pl(12).pr(12).gap(8).items_center().bg(t.chrome)
+      .border_b(1).border_color(t.border).text_size(11.5).text_color(t.muted)
+      .child(div().font_medium().child("Commits"))
+      .child(ellipsis(this.loading ? "…" : String(rows.length) + (this.more ? "+" : "")).text_color(t.dim))
+      .child(div().flex_1())
+      .when(Boolean(this.base), e => e.child(ellipsis("Base " + this.base.slice(0, 8)).text_color(t.accent)))
+      .when(columns.author > 0, e => e.child(div().w(columns.author).flex_none().child("Author")))
+      .when(columns.date > 0, e => e.child(div().w(columns.date).flex_none().child("Date")))
+      .when(columns.sha > 0, e => e.child(div().w(columns.sha).flex_none().child("Hash")));
     const list = v_virtual_list("graph-list", rows.length + Number(this.more), ROW, i => rows[i]?.sha ?? "more", range => {
       const out = [];
       for (let i = range.start; i < range.end; i++) {
@@ -200,17 +218,19 @@ export default class GraphView {
           continue;
         }
         const active = selected?.sha === row.sha;
-        const refs = row.refs.slice(0, small ? 1 : 2);
-        out.push(h_flex().w_full().h(ROW).flex_none().pr(12).gap(8).items_center().cursor_pointer()
-          .when(active, e => e.bg(t.list_selection ?? t.selected))
-          .child(lanes(row, t, width, active))
-          .when(this.base === row.sha, e => e.child(div().flex_none().text_size(10).text_color(t.ansi3).child("BASE")))
-          .children(refs.map(ref => badge(ref, t)))
-          .when(row.refs.length > refs.length, e => e.child(div().text_size(10).text_color(t.muted).child("+" + (row.refs.length - refs.length))))
+        const refs = row.refs.slice(0, columns.labels);
+        out.push(h_flex().id("graph-commit-" + row.sha).w_full().h(ROW).flex_none().pr(12).gap(8).items_center().cursor_pointer()
+          .tooltip(row.subject).when(active, e => e.bg(t.list_selection ?? t.selected)).when(!active, e => e.hover(s => s.bg(t.hover)))
+          .child(lanes(row, t, columns.track, active))
+          .when(this.base === row.sha, e => e.child(div().flex_none().text_size(10.5).text_color(t.accent).child("Base")))
+          .when(refs.length > 0, e => e.child(h_flex().max_w("32%").min_w(0).gap(4).items_center().overflow_hidden()
+            .children(refs.map(ref => badge(ref, t)))
+            .when(row.refs.length > refs.length, x => x.child(div().flex_none().text_size(10.5).text_color(t.muted).child("+" + (row.refs.length - refs.length))))))
           .child(ellipsis(row.subject).flex_1().when(active, e => e.font_medium()))
-          .when(!small, e => e.child(ellipsis(row.author).w(125).flex_none().text_size(11.5).text_color(t.muted))
-            .child(div().w(88).flex_none().text_size(11).text_color(active ? t.muted : t.dim).child(row.day)))
-          .child(div().w(66).flex_none().text_size(11.5).text_color(t.muted).child(row.sha.slice(0, 8))));
+          .when(columns.author > 0, e => e.child(ellipsis(row.author).w(columns.author).flex_none().text_size(12).text_color(t.muted)))
+          .when(columns.date > 0, e => e.child(div().w(columns.date).flex_none().text_size(11.5).text_color(active ? t.muted : t.dim).child(row.day)))
+          .when(columns.sha > 0, e => e.child(div().w(columns.sha).flex_none().font_family(t.mono).text_size(11.5)
+            .text_color(active ? t.accent : t.muted).child(row.sha.slice(0, 8)))));
       }
       return out;
     }).track_scroll(this.scroll).size_full().on_item_click((id, cx) => {
@@ -229,42 +249,69 @@ export default class GraphView {
         selectedOlder: rows.indexOf(selected) > rows.indexOf(row),
       });
     });
-    graph.child(summary).child(div().flex_1().min_h(0).relative()
+    const body = (columns.side ? h_flex() : v_flex()).flex_1().min_h(0).min_w(0).items_stretch();
+    body.child(v_flex().flex_1().min_w(0).min_h(0).child(summary).child(div().flex_1().min_h(0).relative()
       .on_scroll_wheel((_e, cx) => this.nearEnd(cx))
-      .child(list).child(Scrollbar.vertical("graph-list").viewport_from_layout().absolute().inset_0()));
-    if (!selected) return graph;
+      .child(list).child(Scrollbar.vertical("graph-list").viewport_from_layout().absolute().inset_0())));
+    if (selected) body.child(this.inspector(t, viewer, button, columns.side));
+    return graph.child(body);
+  }
+
+  // The same selected commit and file list survive changes of window size.
+  inspector(t, viewer, button, side) {
+    const selected = this.selected, files = this.files;
     const choosing = this.base === selected.sha, compare = this.base && !choosing;
-    const title = [selected.author, selected.day, selected.sha.slice(0, 8), ...selected.refs.map(r => r.name)].join("  ·  ");
-    const total = this.files?.length;
-    const bar = v_flex().flex_none().px(12).py(6).gap(4).border_t(1).border_color(t.border).bg(t.surface)
-      .child(h_flex().items_center().gap(6)
-        .child(ellipsis(selected.subject).font_semibold().flex_1())
-        .when(!this.base && selected.parents.length > 1, e => e.child(button("parent",
-          `Parent ${this.parent + 1}/${selected.parents.length}`, null, "Compare to the next merge parent")))
-        .child(button("base", this.base ? "Clear base" : "Set base", null, "Pick one commit, then another to compare", !!this.base))
-        .when(!choosing, e => e.child(button("open", compare ? "Compare" : "Open Diff",
-          slim ? null : "git-compare", "Open these changes (Enter)", true))))
-      .child(h_flex().items_center().gap(6)
-        .child(ellipsis(choosing ? "Choose another commit to compare" : title).flex_1().text_size(11.5).text_color(t.muted))
-        .when(!choosing && !slim && total > 0, e => e.child(div().text_size(11).text_color(t.muted)
-          .child(`${total} file${total === 1 ? "" : "s"}`)))
-        .child(button("copy", this.copied === selected.sha ? "Copied" : "Copy SHA", null, selected.sha)));
-    graph.child(bar);
-    if (choosing) return graph;
-    const files = this.files;
-    if (!files?.length) return graph.child(div().px(12).py(8).text_color(t.dim)
-      .child(this.problem || (files ? "No file changes" : "Reading changes…")));
-    const fileRows = v_virtual_list("graph-files", files.length, 26, i => String(i), range =>
-      files.slice(range.start, range.end).map(file => h_flex().w_full().h(26).items_center().gap(7).px(14).cursor_pointer()
-        .child(viewer.fileGlyph(t, file.path))
-        .child(ellipsis(file.path).flex_1().text_size(12)).child(viewer.counts(t, file))))
-      .track_scroll(this.filesScroll).size_full().on_item_click((key, cx) => {
-        if (this.files !== files) return;
-        viewer.handle.focus();
-        viewer.take({ ...this.repo, source: this.source(), path: files[Number(key)].path }, cx);
-        cx.notify();
-      });
-    return graph.child(div().h(Math.min(136, 26 * files.length)).max_h("27%").flex_none().relative()
-      .child(fileRows).child(Scrollbar.vertical("graph-files").viewport_from_layout().absolute().inset_0()));
+    const multiple = !this.base && selected.parents.length > 1;
+    const compact = !side && viewer.width() < 510;
+    const copy = button("copy", this.copied === selected.sha ? "Copied" : selected.sha.slice(0, 8),
+      icon("copy"), "Copy SHA · " + selected.sha);
+    const actions = h_flex().items_center().gap(4).flex_none()
+      .when(multiple, e => e.child(button("parent", "Parent " + (this.parent + 1) + "/" + selected.parents.length,
+        null, "Compare to the next merge parent")))
+      .child(button("base", this.base ? "Clear base" : "Set base", null, "Choose two commits to compare", !!this.base))
+      .when(!choosing, e => e.child(button("open", compare ? "Compare" : "Open Diff",
+        compact || multiple ? null : chrome("git-compare"), "Open these changes (Enter)", true)));
+    const title = ellipsis(selected.subject).id("graph-subject").tooltip(selected.subject).font_semibold().flex_1();
+    const meta = h_flex().min_w(0).gap(6).items_center().text_size(11.5).text_color(t.muted)
+      .child(ellipsis(selected.author).flex_1())
+      .child(div().flex_none().text_color(t.dim).child(selected.day))
+      .child(copy);
+    const details = v_flex().flex_none().min_w(0).px(12).py(7).gap(4).border_t(1).border_color(t.border)
+      .child(h_flex().gap(6).items_center().child(title).when(!side && !compact, e => e.child(actions)))
+      .child(meta)
+      .when(Boolean((side || !compact) && selected.refs.length), e => e.child(h_flex().id("graph-refs").gap(4).min_w(0).overflow_hidden()
+        .tooltip(selected.refs.map(r => r.name).join(" · "))
+        .children(selected.refs.slice(0, 2).map(r => badge(r, t)))
+        .when(selected.refs.length > 2, x => x.child(div().flex_none().text_size(11).text_color(t.dim).child("+" + (selected.refs.length - 2))))))
+      .when(Boolean(side || compact), e => e.child(actions));
+    const box = v_flex().flex_none().min_h(0).min_w(0).bg(t.chrome);
+    if (side) {
+      box.id("graph-details-right").w(side).border_l(1).border_color(t.border);
+      box.child(h_flex().h(27).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
+        .text_size(11.5).text_color(t.muted).child(div().font_medium().child(compare ? "Compared files" : "Changed files"))
+        .when(Boolean(files && !choosing), e => e.child(div().text_color(t.dim).child(String(files.length)))));
+    } else box.id("graph-details-bottom").child(details);
+    if (choosing || !files?.length) {
+      box.child(div().px(12).py(10).text_color(this.problem ? t.ansi1 : t.muted).text_size(12)
+        .child(choosing ? "Choose another commit to compare" : this.problem || (files ? "No file changes" : "Reading changes…")));
+    } else {
+      const fileRows = v_virtual_list("graph-files", files.length, FILE_ROW, i => String(i), range =>
+        files.slice(range.start, range.end).map(file => h_flex().id("graph-file-" + file.path)
+          .w_full().min_w(0).h(FILE_ROW).items_center().gap(6).px(12).cursor_pointer().tooltip(file.path)
+          .hover(s => s.bg(t.hover)).child(viewer.fileGlyph(t, file.path))
+          .child(fileLabel(t, file.path)).child(viewer.counts(t, file))))
+        .track_scroll(this.filesScroll).size_full().on_item_click((key, cx) => {
+          if (this.files !== files) return;
+          viewer.handle.focus();
+          viewer.take({ ...this.repo, source: this.source(), path: files[Number(key)].path }, cx);
+          cx.notify();
+        });
+      const limit = side ? Math.min(viewer.height() - 192, viewer.height() * 0.60) : Math.min(130, viewer.height() * 0.24);
+      const height = Math.max(FILE_ROW, Math.min(Math.floor(limit), FILE_ROW * files.length));
+      box.child(div().relative().min_h(0).h(height).flex_none()
+        .child(fileRows).child(Scrollbar.vertical("graph-files").viewport_from_layout().absolute().inset_0()));
+    }
+    if (side) box.child(details);
+    return box;
   }
 }
