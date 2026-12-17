@@ -42,30 +42,6 @@ def merge_keys(keys):
     return json.dumps(current, ensure_ascii=False, indent=2) + "\n"
 
 
-def update_icons(app):
-    relative = Path("mods/loopy-projects")
-    target = app / relative
-    if not (target / "mod.json").is_file():
-        raise SystemExit("找不到已安装的 Loopy 项目侧栏，请先安装 Loopy。")
-    # Stage both files first, so an incomplete checkout leaves the old pair intact.
-    with tempfile.TemporaryDirectory(dir=app, prefix=".loopy-icons-") as tmp:
-        names = ("loopy.png", "loopy.ico")
-        for name in names:
-            shutil.copyfile(ROOT / relative / name, Path(tmp) / name)
-        for name in names:
-            staged, current = Path(tmp) / name, target / name
-            # Refreshing the Windows cache alone shouldn't hot-reload the sidebar.
-            if not current.is_file() or current.read_bytes() != staged.read_bytes():
-                staged.replace(current)
-    print("已更新 Loopy 头像。")
-
-
-def refresh_shortcuts():
-    # PowerShell runs on the Windows desktop even when installation runs in WSL.
-    script = (ROOT / "install-icons.ps1").read_text(encoding="utf-8")
-    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], check=True)
-
-
 def install(app):
     keys = app / "keys.json"
     backup = app / "keys.json.bak-loopy"
@@ -109,20 +85,8 @@ def install(app):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="安装 Loopy 到 Windows 版 Herdr Desktop")
-    parser.add_argument("--icons", action="store_true", help="只更新 Loopy 头像和 Windows 快捷方式图标")
-    args = parser.parse_args()
+    parser.parse_args()
     try:
-        app = herdr_home()
-        if args.icons:
-            update_icons(app)
-        else:
-            install(app)
+        install(herdr_home())
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
         raise SystemExit(f"安装失败，请检查 Windows 或 WSL 环境及配置文件。\n{error}")
-    try:
-        refresh_shortcuts()
-    except (OSError, subprocess.CalledProcessError):
-        message = "头像已复制，但未能刷新 Windows 图标。请检查当前用户的 Herdr.lnk 快捷方式。"
-        if args.icons:
-            raise SystemExit(message) from None
-        print(message)

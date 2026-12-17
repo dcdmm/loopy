@@ -7,7 +7,6 @@ import { SpaceList, projectMark } from "./spaces.js";
 import { projectTree, noteKey, jump, walk, titles } from "./tree.js";
 import { Details } from "./details.js";
 import { editNote, icon, Note, withCard } from "./card.js";
-import { sidebarHeader } from "./header.js";
 
 const stop = (_e, cx) => cx.stop_propagation();
 const label = value => div().flex_1().min_w(0).truncate().child(value);
@@ -42,7 +41,6 @@ function indicator(t, state, count) {
 export default class Projects extends View {
   init(_props, cx) {
     const options = props();
-    if (options?.part === "top") { this.header = true; return; }
     if (options?.note) { this.note = new Note(options); return; }
     this.list = new SpaceList(cx, !checking());
     this.details = new Details();
@@ -208,7 +206,6 @@ export default class Projects extends View {
 
   render() {
     const t = theme();
-    if (this.header) return sidebarHeader(t);
     if (this.note) return this.note.render(t);
     const all = spaces();
     this.width = layout()?.children?.find(n => n.id === "sidebar")?.size?.px ?? 268;

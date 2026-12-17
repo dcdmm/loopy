@@ -286,7 +286,7 @@
           "id": "sidebar-top",
           "type": "block",
           "content": {
-            "mod": "loopy-projects",
+            "mod": "sheet-side",
             "props": {
               "part": "top"
             }

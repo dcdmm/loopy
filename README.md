@@ -12,8 +12,6 @@
 
 脚本把 7 个模块、布局和主题装入 `%USERPROFILE%\.config\herdr-app`，保留已有快捷键并备份到 `keys.json.bak-loopy`。遇到同名文件或模块会停止。
 
-安装时会同步搜索框、Windows 启动快捷方式和任务栏的 Loopy 头像。以后只换头像，在安装命令后加 `--icons` 即可。
-
 深色模式默认使用 [Loopy Monokai](themes/loopy-monokai.json)。在 **Settings → Look** 中可切换主题，或运行 `herdr-app.exe do app.theme --name loopy-monokai`。字体优先使用 Inconsolata。
 
 ## Windows 和 WSL
