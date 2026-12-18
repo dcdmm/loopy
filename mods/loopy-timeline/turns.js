@@ -1,6 +1,6 @@
 // Positions are physical rows in one attached terminal. Even two processes
 // running the same agent in the same folder have separate scrollback.
-export function target(focus, panes, terminals) {
+export function target(focus, panes, terminals, warm) {
   const pane = panes.find(p => p.pane === focus?.pane);
   const id = focus?.shown || focus?.terminal;
   if (!id || pane?.terminal !== id) return null;
@@ -16,6 +16,19 @@ export function target(focus, panes, terminals) {
     if (/^(?:agy|antigravity|gemini)(?:[- ]cli)?$/.test(key)) agent = "agy";
     if (agent) break;
   }
+  // Herdr may publish the shell before it publishes the foreground CLI.
+  // Accept a same-tty check only for this exact launch, until the host
+  // reports a process. Never override a shell, another agent or a selection.
+  let confirmed;
+  if (warm?.foregroundPid && term && !focus.selection && (!agent || agent === "codex") &&
+      warm.id === id && term.created_ms === warm.created && term.pid === warm.shellPid &&
+      focus.tab === warm.tab && focus.pane === warm.pane) {
+    const hint = resumeHint(focus, panes, terminals);
+    if (hint?.shellPid && hint.thread === warm.thread && hint.cwd === warm.cwd && hint.turn === warm.turn) {
+      confirmed = warm.foregroundPid;
+      agent = "codex";
+    }
+  }
   if (!agent) return null;
   if (agent === "pi" && !/^t[0-9a-z]+$/i.test(id)) return null;
   // Pi exposes its viewport through its extension. Fullscreen Codex uses
@@ -25,12 +38,44 @@ export function target(focus, panes, terminals) {
   // Windows can report the parent pwsh.exe while the child Pi owns the UI.
   const pid = /^pi(?:\.exe)?$/i.test(fg?.name) ? fg.pid : undefined;
   const codex = agent === "codex" && !id.includes("/") ? codexSession(pane, term, focus) : null;
-  const key = JSON.stringify([id, pane.pane, agent, term?.created_ms, fg?.pid, !!pane.scroll, codex]);
-  return { key, id, agent, pid, scroll: pane.scroll, codex, status: pane.status, turn: term?.turn };
+  const key = JSON.stringify([id, pane.pane, agent, term?.created_ms, fg?.pid ?? confirmed, !!pane.scroll, codex]);
+  // Herdr can report the foreground CLI several hundred ms before its
+  // first idle event. A parent shell or a matching title is not proof.
+  const explicit = /^codex(?:\.exe)?$/i.test(fg?.name) && fg.cwd === codex?.cwd &&
+    Array.isArray(fg.argv) && !fg.argv.includes("--no-alt-screen");
+  const resuming = !!codex?.thread && !pane.scroll && pane.status == null && term.turn === 0 &&
+    (!!confirmed || explicit);
+  return { key, id, agent, pid, scroll: pane.scroll, codex, status: pane.status, turn: term?.turn, resuming };
 }
 
 const normalize = s => s.trim().replace(/\s+/gu, " ");
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+
+// The shell can report an explicit resume argv before the CLI paints its
+// first frame. Never infer a thread from a name, directory or shell text.
+export function resumeHint(focus, panes, terminals) {
+  const id = focus?.shown || focus?.terminal;
+  if (!id || id.includes("/") || !focus.pane) return null;
+  const pane = panes.find(p => p.pane === focus.pane && p.terminal === id);
+  const term = terminals.find(t => t.address === id);
+  if (!pane || !term || pane.status != null || term.turn > 0) return null;
+  for (const argv of [term.foreground?.argv, term.argv]) {
+    if (!Array.isArray(argv) || argv.includes("--no-alt-screen")) continue;
+    const i = argv.indexOf("resume");
+    if (i <= 0 || !uuid.test(argv[i + 1])) continue;
+    if (!argv.slice(0, i).some(arg => /(?:^|[\\/.-])codex(?:\.(?:exe|cmd|ps1|sh|js))?$/i.test(arg))) continue;
+    const cwd = pane.cwd || term.cwd || focus.cwd;
+    if (!cwd) continue;
+    const hint = { id, cwd, thread: argv[i + 1], turn: term.turn };
+    const age = Date.now() - term.created_ms;
+    if (!term.foreground && !term.report && term.turn === 0 && !pane.scroll && cwd.startsWith("/") &&
+        age >= 0 && age < 5000 && Number.isSafeInteger(term.pid) && term.pid > 1) {
+      Object.assign(hint, { shellPid: term.pid, created: term.created_ms, tab: focus.tab, pane: focus.pane });
+    }
+    return hint;
+  }
+  return null;
+}
 
 function codexSession(pane, term, focus) {
   // The resume picker can chdir into the selected project. A parent shell
@@ -133,46 +178,57 @@ export const BACK_TO_BOTTOM = "↓ Back to bottom · esc";
 export function transcriptMetrics(settings) {
   const size = Number(settings.font_size) || 14;
   const font = settings.font_family || settings.font || "JetBrains Mono";
-  const cell = size * (font === "Inconsolata" ? 0.51 : 0.61);
+  const cell = size * (font === "Loopy Mono SC" ? 500 / 833 : font === "Inconsolata" ? 0.51 : 0.61);
   const height = Math.round(size * 1.3 * (settings.terminal_line_height || 1));
   return { size, font, cell, height, zoom: settings.zoom || 1 };
 }
 
-export const transcriptColumns = (width, cell) => Math.max(8, Math.floor((width - 24) / cell) - 3);
+export function transcriptColumns(width, cell, grid) {
+  if (grid) return Math.max(8, Math.min(grid.columns, Math.floor((width - 18) / cell)) - 2);
+  return Math.max(8, Math.floor((width - 24) / cell) - 3);
+}
 
-// null means Codex hasn't painted the history yet.
-function idleCodexScreen(view) {
-  if (!view || !view.total) return null;
-  if (view.rows.length !== view.total || view.total < 7) return false;
+// null means Codex hasn't painted the history yet. Until the restore
+// marker disappears, sample just that row instead of copying every cell.
+const RESUMING = "Resuming session…";
+export function codexFrame(read, items, probe = {}) {
+  if (probe.marker >= 0) {
+    const row = read(probe.marker, 1)?.rows[0];
+    if (row && rowText(row).trimStart() === RESUMING) return null;
+  }
+  const view = read(0, 128);
+  if (!view?.total) return null;
+  if (view.total < 9 || view.rows.length !== view.total) return false;
   const lines = view.rows.map(r => rowText(r).trimStart());
-  if (!lines.some(Boolean) || lines.includes("Resuming session…")) return null;
+  probe.marker = lines.indexOf(RESUMING);
+  if (probe.marker >= 0 || !lines.some(Boolean)) return null;
   // Typing removes the idle hints. Narrow panes may show just the first.
   const footer = lines.at(-1);
   if ((!footer.includes("? for shortcuts") && !footer.includes("← for agents")) ||
       !lines.at(-4).startsWith("› ") ||
       lines.some(s => s.includes(BACK_TO_BOTTOM) || s.startsWith("▾ "))) return false;
-  return lines;
-}
-
-// The history window is never shown over an editor, a draft, an expanded
-// native turn, or a terminal that was already scrolled away from the bottom.
-export function codexViewport(read, items) {
-  const view = read(0, 128);
-  if (!view?.total) return null;
-  if (view.total < 9 || view.rows.length !== view.total) return false;
-  const lines = idleCodexScreen(view);
-  if (!lines) return lines;
   const body = lines.slice(0, -4);
   const labels = body.filter(line => /^(?:▸ )?Worked for /.test(line)).reverse();
   const prompt = body.slice(0, 3).find(line => line.startsWith("› "));
   if (!prompt && !labels.length) return false;
+  let native = false;
   if (items) {
     const latest = items.at(-1);
     if (!latest?.work || !latest.answer) return false;
     if (!labels.length && prompt !== "› " + latest.text.split("\n", 1)[0].trim()) return false;
     if (labels.some((label, i) => label.replace(/^▸ /, "") !== items.at(-1 - i)?.work?.label)) return false;
+    native = labels.length
+      ? labels.every((label, i) => !items.at(-1 - i)?.work?.expandable || label.startsWith("▸ "))
+      : !latest.work.expandable;
   }
-  return view.total;
+  return { rows: view.total, native };
+}
+
+// The history window is never shown over an editor, a draft, an expanded
+// native turn, or a terminal that was already scrolled away from the bottom.
+export function codexViewport(read, items, native = false) {
+  const frame = codexFrame(read, items);
+  return frame && (!native || frame.native) && frame.rows;
 }
 
 // Typically just one row per check. A multiline draft, command picker or
@@ -373,11 +429,27 @@ function* messageLines(source, prompt, columns) {
 
 // Herdr limits the time of each script callback. Bound both the amount
 // of text measured and the number of rows allocated before yielding.
-export async function transcriptLines(items, columns, pause) {
+export async function transcriptLines(items, columns, pause, cache) {
   const rows = [], starts = [], slots = [];
   let chars = 0, lines = 0;
   for (const item of items) {
-    starts.push(rows.length);
+    const start = rows.length, slot = slots.length;
+    starts.push(start);
+    // Cache only folded, immutable rows. An ordinal alone can be reused
+    // after a rollback, and a final answer may change during replay.
+    const old = cache?.get(item.ordinal);
+    if (old) {
+      cache.delete(item.ordinal);
+      cache.cost -= old.cost;
+      if (old.columns === columns && old.text === item.text && old.answer === item.answer &&
+          old.label === item.work?.label && old.expandable === item.work?.expandable) {
+        cache.set(item.ordinal, old);
+        cache.cost += old.cost;
+        for (const row of old.rows) rows.push(row);
+        if (old.slot != null) slots.push(start + old.slot);
+        continue;
+      }
+    }
     for (const prompt of [true, false]) {
       rows.push({ text: "", prompt, marker: "" });
       if (!prompt && item.work?.expandable) {
@@ -402,6 +474,19 @@ export async function transcriptLines(items, columns, pause) {
     }
     // A turn with only a final answer has a timestamp below it, no toggle.
     if (item.work && !item.work.expandable) rows.push({ text: item.work.label, marker: "", muted: true }, {});
+    if (cache) {
+      const cost = item.text.length + (item.answer?.length ?? 0) + (rows.length - start) * 64;
+      if (cost > 128 * 1024) continue;
+      cache.set(item.ordinal, { columns, text: item.text, answer: item.answer,
+        label: item.work?.label, expandable: item.work?.expandable, rows: rows.slice(start),
+        slot: slots.length > slot ? slots[slot] - start : null, cost });
+      cache.cost = (cache.cost || 0) + cost;
+      while (cache.size > 256 || cache.cost > 1024 * 1024) {
+        const id = cache.keys().next().value;
+        cache.cost -= cache.get(id).cost;
+        cache.delete(id);
+      }
+    }
   }
   return { starts, rows, slots };
 }

@@ -27,7 +27,7 @@ Files 只绘制可见行和附近几行。有 Python 3 时，本机目录由同�
 
 - 左侧图标栏默认打开会话。再点当前图标收起侧栏，切回项目时恢复上次的视图。会话图标上的 **!** 表示有 Agent 正在等待。
 - **对话时间轴** 支持 Codex、Claude Code、agy 和 Pi。悬停右侧短线预览提问，点击短线或提问原地跳转。点击 **Latest** 回到最新。
-- **Codex** 本地全屏会话空闲时，插件在原生输入框上方显示折叠历史，默认停在最新回复。点 `▸ Worked for …` 查看步骤，点 **↓ Back to bottom** 回到底部。运行任务时显示原终端。需要 Python 3.9+ 和能唯一匹配的本地会话。分屏或旧版 `--no-alt-screen` 可点时间轴查看历史。
+- **Codex** 本地全屏会话保留原生输入框。能一次载入的短会话优先原生滚动，较长会话按轮折叠并在内存中缓存近期回复。点击右侧便签跳转，点 `▸ Worked for …` 展开，点 **↓ Back to bottom** 返回。需要 Python 3.9+ 和能唯一匹配的本地会话。分屏或旧版 `--no-alt-screen` 可点时间轴查看历史。
 - **Pi** 支持本机全屏和普通模式。安装时会在已使用 Pi 的环境中添加 `~/.pi/agent/extensions/loopy-timeline.js`，已打开的 Pi 执行一次 `/reload`。后装 Pi 可在对应环境运行 `py -3 install.py --pi` 或 `python3 install.py --pi`。需要 Node.js，只读取当前会话保留的提问，不联网。
 - [**Projects**](docs/projects.png) 展开项目、工作树和子 Agent，点终端或 Agent 定位。点 **!** 跳到等待处理的 Agent。示例图使用模拟会话。
 - 双击项目名称改名，回车保存，`Esc` 取消，清空后回车恢复自动命名。右键选 **Change Icon…** 更换图标。**Emoji** 下的 **Labels** 收录标签和进度标记，也可以直接粘贴表情。点 **Reset** 恢复默认。

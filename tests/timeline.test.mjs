@@ -155,7 +155,7 @@ test("both clipped and already folded pages use one in-place list, no terminal k
     const panel = new Timeline();
     const panelCx = {
       focus_handle: () => ({}), notify() {}, spawn() { assert.fail("late first layout"); },
-      timer: { every(_ms, fn) { paint = fn; return { cancel() {} }; } },
+      timer: { every(ms, fn) { assert.ok(ms < 50); paint = fn; return { cancel() {} }; } },
     };
     panel.init({}, panelCx);
     panel.render(panelCx);
@@ -170,6 +170,11 @@ test("both clipped and already folded pages use one in-place list, no terminal k
     paint(panelCx);
     tick(cx);
     assert.equal(mod.layer.index, 0);
+    // Different ranges can center two distant clicks at the same local row.
+    mod.layer.first = 27;
+    tick(cx);
+    assert.equal(mod.layer.activeIndex, 27);
+    mod.layer.first = 0;
     mod.jump(model.key, mod.items[1], cx);
     paint(panelCx);
     assert.deepEqual(actions.splice(0), [0, "end"]);
@@ -177,6 +182,7 @@ test("both clipped and already folded pages use one in-place list, no terminal k
     assert.equal(mod.layer.view.reader, reader);
     assert.deepEqual(actions, []);
     mod.schedule({ ...model, status: "working" }, cx);
+    panel.close();
     assert.equal(tick, null);
     assert.deepEqual(actions.splice(0), ["close"]);
     split = true;
@@ -236,6 +242,513 @@ test("a long transcript is folded from the newest row to the first before any sc
     }
   }
   assert.equal(count, 500);
+});
+
+test("one snapshot provides the initial viewport, older replies and the full prompt index", async () => {
+  const calls = [];
+  const { codexHistory, codexRange } = functionsFrom(new URL("../mods/loopy-timeline/codex.js", import.meta.url), {
+    ...turns, appHome: () => "/test", settings: () => ({ wsl: true }), readTextFile: async () => "reader",
+    async exec(_cmd, args) {
+      const mode = args.slice(7);
+      calls.push(mode);
+      return { code: 0, stdout: JSON.stringify(mode[0] === "snapshot"
+        ? { prompts: projected, items: projected.slice(1), cache: projected.slice(0, 1) } : projected.slice(0, 1)) };
+    },
+  }, ["codexHistory", "codexRange"]);
+  const data = await codexHistory({ thread, cwd: "/work" }, () => true, false, 36);
+  assert.equal(data.prompts.length, 2);
+  assert.equal(data.items.length, 1);
+  assert.equal(data.cache[0].answer, projected[0].answer);
+  await codexRange(thread, "/work", 1, 12);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [["snapshot", "12"], ["range", "1", "12"]]);
+});
+
+test("only a WSL launch includes a shell PID in the existing snapshot call", async () => {
+  for (const wsl of [null, "Ubuntu"]) {
+    const calls = [];
+    const { codexHistory } = functionsFrom(new URL("../mods/loopy-timeline/codex.js", import.meta.url), {
+      ...turns, appHome: () => "/test", settings: () => ({ wsl }), app: () => ({ platform: "linux" }),
+      readTextFile: async () => "reader", async exec(_cmd, args) {
+        calls.push(args.slice(7));
+        return { code: 0, stdout: JSON.stringify({ prompts: projected, items: projected }) };
+      },
+    }, ["codexHistory"]);
+    await codexHistory({ thread, cwd: "/work", shellPid: 120 }, () => true, false, 36);
+    assert.deepEqual(JSON.parse(JSON.stringify(calls)), [wsl ? ["resume", "12", "120"] : ["snapshot", "12"]]);
+  }
+});
+
+test("a resume hint needs explicit local UUID arguments and never parses shell text", () => {
+  const here = { ...pane, cwd: "/work", status: null };
+  const check = argv => turns.resumeHint(focus, [here], [{ address: "t1", argv, turn: 0 }]);
+  const argv = ["/bin/bash", "-lic", '"$@"', "/bin/bash", "/usr/bin/codex", "resume", thread];
+  assert.deepEqual(check(argv), { id: "t1", thread, cwd: "/work", turn: 0 });
+  assert.equal(check(["codex.exe", "resume", thread]).thread, thread);
+  assert.equal(check(["bash", "-c", "codex resume " + thread]), null);
+  assert.equal(check(["other", "resume", thread]), null);
+  assert.equal(check(["codex", "resume", "--last"]), null);
+  assert.equal(check(["codex", "--no-alt-screen", "resume", thread]), null);
+  assert.equal(turns.resumeHint({ ...focus, shown: "remote/t1" }, [here], [{ address: "t1", argv }]), null);
+  here.status = "working";
+  assert.equal(check(argv), null);
+});
+
+test("only a foreground local Codex resume can start before the first idle report", () => {
+  const full = { ...pane, cwd: "/work", scroll: null, status: null };
+  const fg = { name: "codex", cwd: "/work", argv: ["codex", "resume", thread] };
+  const term = { address: "t1", turn: 0, argv: fg.argv, foreground: fg };
+  const canStart = (p = {}, t = {}) => turns.target(focus, [{ ...full, ...p }], [{ ...term, ...t }]).resuming;
+  assert.equal(canStart(), true);
+  for (const status of ["working", "blocked", "done", "idle"]) assert.equal(canStart({ status }), false);
+  assert.equal(canStart({ scroll }), false);
+  assert.equal(canStart({}, { turn: 1 }), false);
+  for (const change of [{ name: "bash" }, { argv: undefined }, { cwd: null },
+    { argv: ["codex", "resume", "--last"] }, { argv: [...fg.argv, "--no-alt-screen"] }]) {
+    assert.equal(canStart({}, { foreground: { ...fg, ...change } }), false);
+  }
+});
+
+test("WSL can confirm only the original launch while Herdr has no foreground report", () => {
+  const here = { ...focus, tab: "a" };
+  const full = { pane: "p", terminal: "t1", cwd: "/work", title: "Demo", status: null };
+  const argv = ["codex", "--no-daemon", "resume", thread];
+  const term = { address: "t1", turn: 0, created_ms: Date.now() - 200, pid: 120, argv };
+  const hint = turns.resumeHint(here, [full], [term]);
+  assert.equal(hint.shellPid, 120);
+  const warm = { ...hint, foregroundPid: 140 };
+  const model = (p, t, f) => turns.target({ ...here, ...f }, [{ ...full, ...p }], [{ ...term, ...t }], warm);
+  assert.equal(turns.target(here, [full], [term], hint), null);
+  const early = model();
+  assert.equal(early.resuming, true);
+  const foreground = { pid: 140, name: "codex", cwd: "/work", argv };
+  assert.equal(model({ status: "idle" }, { foreground }).key, early.key);
+  assert.notEqual(model({}, { foreground: { ...foreground, pid: 150 } }).key, early.key);
+  for (const t of [{ pid: 130 }, { turn: 1 }, { argv: ["codex", "resume", other] }, { report: {} },
+    { created_ms: term.created_ms + 1 }, { foreground: { name: "bash" } }]) assert.equal(model({}, t), null);
+  for (const p of [{ status: "working" }, { cwd: "/other" }, { scroll }]) assert.equal(model(p), null);
+  assert.equal(model({}, {}, { tab: "b" }), null);
+  assert.equal(model({}, {}, { selection: true }), null);
+  assert.equal(model({ app: "pi" }).agent, "pi");
+  for (const created_ms of [undefined, Date.now() - 10000, Date.now() + 10000])
+    assert.equal(turns.resumeHint(here, [full], [{ ...term, created_ms }]).shellPid, undefined);
+});
+
+test("a verified WSL page starts wrapping immediately but only covers matching native history", async () => {
+  for (const mode of ["ok", "draft", "selection", "stale", "pending", "denied", "other"]) {
+    const here = { ...focus, tab: "a" };
+    const full = { pane: "p", terminal: "t1", cwd: "/work", title: "Demo", status: null };
+    const argv = ["codex", "resume", thread];
+    const term = { address: "t1", turn: 0, created_ms: Date.now() - 50, pid: 120, argv };
+    const { cx, settle } = events();
+    const screen = partialScreen();
+    let reads = 0, opened = 0;
+    const mod = view(new URL("../mods/loopy-timeline/main.js", import.meta.url), {
+      ...turns, props: () => ({}), checking: () => false, focused: () => here, settings: () => ({}),
+      panes: () => [full], terminals: () => [term], terminalRows: (_id, i, n) => read(screen)(i, n),
+      async codexHistory(session) {
+        reads++;
+        assert.equal(session.shellPid, 120);
+        if (mode === "selection") here.selection = true;
+        if (mode === "pending") mod.preload(null, cx);
+        if (mode === "draft") screen[17] = row("  enter to submit");
+        if (mode === "stale") screen[9] = row("▸ Worked for 1s • 09:32");
+        return { thread: mode === "other" ? other : thread, items: projected, prompts: projected,
+          foregroundPid: mode === "denied" ? null : 140 };
+      },
+    });
+    mod.list = { scroll_to_item() {} };
+    mod.fit = () => {
+      mod.layer.width = 850;
+      if (mod.layer.base && !mod.layer.visible) { mod.layer.visible = true; opened++; }
+    };
+    cx.timer.after = (_ms, fire) => { fire(cx); return { cancel() {} }; };
+    cx.timer.every = () => ({ cancel() {} });
+    mod.preload(turns.resumeHint(here, [full], [term]), cx);
+    await settle();
+    assert.equal(reads, 1);
+    assert.equal(opened, mode === "ok" ? 1 : 0, mode);
+    if (mode !== "ok") continue;
+    const initial = mod.layer;
+    full.status = "idle";
+    term.foreground = { name: "codex", cwd: "/work", pid: 140, argv };
+    const live = turns.target(here, [full], [term]);
+    assert.equal(live.key, mod.key);
+    mod.schedule(live, cx);
+    await settle();
+    assert.equal(mod.layer, initial);
+    assert.equal(reads, 1);
+    assert.equal(opened, 1);
+    assert.equal(mod.warm, null);
+  }
+});
+
+test("a resume reads just the marker while waiting and verifies the complete new screen once", () => {
+  const screen = partialScreen(), probe = {}, calls = [];
+  const sample = (i, n) => { calls.push([i, n]); return read(screen)(i, n); };
+  screen[3] = row("  Resuming session…");
+  assert.equal(turns.codexFrame(sample, projected, probe), null);
+  assert.equal(turns.codexFrame(sample, projected, probe), null);
+  screen[3] = row("• 上一轮回复");
+  screen[12] = row(turns.BACK_TO_BOTTOM);
+  assert.equal(turns.codexFrame(sample, projected, probe), false);
+  assert.deepEqual(calls, [[0, 128], [3, 1], [3, 1], [0, 128]]);
+});
+
+test("a refresh racing the preload timer starts exactly one local reader", async () => {
+  const job = { id: "t1", turn: 0, cwd: "/work", thread };
+  let start, reads = 0;
+  const mod = view(new URL("../mods/loopy-timeline/main.js", import.meta.url), {
+    ...turns, terminalRows: () => ({ total: 34 }),
+    codexHistory: async () => ({ thread, items: projected, reads: ++reads }),
+  });
+  mod.preload(job, { timer: { after(_ms, fn) { start = fn; } } });
+  const first = mod.snapshot({ ...job, codex: job }, () => true, 34);
+  start();
+  assert.equal((await first).reads, 1);
+  assert.equal(reads, 1);
+});
+
+test("an overlapping read is single-use and belongs to this terminal, directory, thread and turn", async () => {
+  const job = { id: "t1", turn: 0, cwd: "/work", thread };
+  const pane = { ...job, codex: job };
+  for (const change of [{}, { id: "t2" }, { cwd: "/next" }, { thread: other }, { turn: 1 }, { expired: true }]) {
+    const { cx } = events();
+    cx.timer.after = (_ms, fn) => fn(cx);
+    let reads = 0;
+    const mod = view(new URL("../mods/loopy-timeline/main.js", import.meta.url), {
+      ...turns, terminalRows: () => ({ total: 34 }),
+      codexHistory: async session => ({ thread: session.thread, items: projected, reads: ++reads }),
+    });
+    mod.preload(job, cx);
+    mod.preload(job, cx);
+    if (change.expired) mod.warm.at -= 10000;
+    const current = { ...pane, ...change, codex: { ...job, ...change } };
+    const history = await mod.snapshot(current, () => true, 34);
+    assert.equal(history.reads, Object.keys(change).length ? 2 : 1);
+    assert.equal(history.thread, current.codex.thread);
+    await mod.snapshot(current, () => true, 34);
+    assert.equal(reads, history.reads + 1);
+  }
+});
+
+test("an explicit resume validates the screen before idle and keeps the same layer through idle", async () => {
+  const here = { ...focus, tab: "a" };
+  for (const mode of ["early", "pending", "short", "stale", "scroll", "working", "selection"]) {
+    const full = { ...pane, tab: "a", scroll: null, cwd: "/work", title: "Demo", status: null };
+    const foreground = { name: "codex", cwd: "/work", argv: ["codex", "resume", thread] };
+    const term = { address: "t1", turn: 0, foreground };
+    const model = () => turns.target(here, [full], [term]);
+    const screen = partialScreen();
+    const ready = screen[3];
+    screen[3] = row("Resuming session…");
+    const { cx, settle } = events();
+    let reads = 0, opened = 0, timer, release;
+    const data = { thread, prompts: projected, items: projected, native: mode === "short", eventCount: 8 };
+    const mod = view(new URL("../mods/loopy-timeline/main.js", import.meta.url), {
+      ...turns, props: () => ({}), checking: () => false, focused: () => here,
+      panes: () => [full], terminals: () => [term], settings: () => ({}),
+      terminalRows: (_id, i, n) => read(screen)(i, n),
+      async codexHistory(_session, live) {
+        reads++;
+        if (mode === "pending") await new Promise(resolve => { release = resolve; });
+        return live() ? data : null;
+      },
+    });
+    mod.list = { scroll_to_item() {} };
+    mod.fit = () => {
+      mod.layer.width = 850;
+      if (mod.layer.base && !mod.layer.visible) {
+        mod.layer.visible = true;
+        opened++;
+      }
+    };
+    cx.timer.after = (_ms, f) => { timer = f; return { cancel() {} }; };
+    cx.timer.every = () => ({ cancel() {} });
+    cx.sleep = async () => {
+      assert.equal(opened, 0);
+      screen[3] = ready;
+      if (mode === "short") screen[5] = row("▸ " + recent[1].label);
+      if (mode === "stale") screen[9] = row("▸ Worked for 5s • 11:27");
+      if (mode === "scroll") screen[12] = row(turns.BACK_TO_BOTTOM);
+      if (mode === "working") full.status = "working";
+      if (mode === "selection") here.selection = true;
+    };
+    mod.reset(model().key);
+    mod.preload(turns.resumeHint(here, [full], [term]), cx);
+    mod.schedule(model(), cx);
+    timer(cx);
+    if (mode === "pending") {
+      full.status = "idle";
+      mod.schedule(model(), cx);
+      release();
+    }
+    await settle();
+    delete here.selection;
+    assert.equal(reads, 1, mode);
+    if (mode === "early" || mode === "pending") {
+      const layer = mod.layer;
+      assert.equal(opened, 1);
+      layer.index = 0;
+      full.status = "idle";
+      mod.schedule(model(), cx);
+      assert.equal(mod.layer, layer);
+      assert.equal(layer.index, 0);
+      assert.equal(mod.warm, null);
+      assert.equal(reads, 1);
+      full.status = "working";
+      mod.schedule(model(), cx);
+      assert.equal(mod.layer, null);
+    } else {
+      assert.equal(opened, 0, mode);
+      assert.equal(mod.layer, null, mode);
+      assert.equal(!!mod.native, mode === "short", mode);
+    }
+  }
+});
+
+test("a verified short thread stays native until an explicit jump, then returns without injecting keys", async () => {
+  const here = { ...focus, tab: "a" }, full = { ...pane, scroll: null, tab: "a", title: "Demo", status: "idle", cwd: "/work" };
+  const term = { address: "t1", turn: 0, foreground: { name: "codex", argv: ["codex", "resume", thread] } };
+  const model = turns.target(here, [full], [term]);
+  const screen = partialScreen();
+  screen[5] = row("▸ " + recent[1].label);
+  screen[0] = row("");
+  const { cx, settle } = events();
+  cx.timer.every = () => ({ cancel() {} });
+  const actions = [];
+  const mod = view(new URL("../mods/loopy-timeline/main.js", import.meta.url), {
+    ...turns, focused: () => here, panes: () => [full], terminals: () => [term],
+    settings: () => ({}), terminalRows: (_id, i, n) => read(screen)(i, n),
+    run(name) { assert.fail(name); },
+  });
+  mod.reset(model.key);
+  mod.fit = () => {
+    mod.layer.width = 800;
+    if (mod.layer.base) actions.push(mod.layer.index);
+  };
+  mod.items = turns.codexItems(projected, []);
+  mod.history = { thread, prompts: projected };
+  const snapshot = { ...mod.history, native: true, eventCount: 8, items: projected, cache: [] };
+  mod.prepare(model, 18);
+  mod.attach(model, snapshot, cx);
+  await settle();
+  assert.equal(mod.layer, null);
+  assert.deepEqual(actions, []);
+  mod.jump(model.key, mod.items[0], cx);
+  await settle();
+  assert.deepEqual(actions, [0]);
+  assert.equal(mod.layer.follow, false);
+  mod.layer.returnToNative();
+  assert.equal(mod.layer, null);
+  // A page boundary or a visibly unfolded activity requires the folded reader.
+  for (const count of [55, 8]) {
+    if (count === 8) screen[5] = row(recent[1].label);
+    mod.prepare(model, 18);
+    mod.attach(model, { ...snapshot, eventCount: count }, cx);
+    await settle();
+    assert.equal(mod.layer.index, 1);
+    mod.reveal();
+  }
+});
+
+test("a new answer reuses unchanged folded rows, never stale text, widths or disclosure state", async () => {
+  const cache = new Map();
+  const wrap = (items, width = 80) => turns.transcriptLines(items, width, async () => true, cache);
+  const original = await wrap(projected);
+  const extra = { ...projected[0], ordinal: 7 };
+  const next = await wrap([...projected, extra]);
+  assert.equal(next.rows[next.slots[0]], original.rows[original.slots[0]]);
+  assert.equal(next.rows[next.slots[1]], original.rows[original.slots[1]]);
+  const changed = await wrap([{ ...extra, answer: "changed", work: { ...recent[1], expandable: false } }]);
+  assert.ok(changed.rows.some(row => row.text === "changed"));
+  assert.equal(changed.slots.length, 0);
+  const narrow = await wrap(projected, 4);
+  assert.notEqual(narrow.rows[0], original.rows[0]);
+  await wrap(Array.from({ length: 520 }, (_, ordinal) => ({ ...extra, ordinal })));
+  assert.ok(cache.size <= 256);
+  assert.ok(!cache.has(0));
+});
+
+async function pagedReader() {
+  const { cx, settle } = events();
+  const all = Array.from({ length: 500 }, (_, i) => ({
+    text: "问题 " + i, answer: "回复 " + i, work: recent[0], ordinal: 2 * i,
+  }));
+  const tail = all.slice(-12), cache = new Map(), columns = 96;
+  const session = {
+    embedded: true, thread, cwd: "/work", prompts: all.map(({ ordinal, text }) => ({ ordinal, text })),
+    first: all.length - tail.length, items: tail, tail, index: tail.length - 1, cache, columns,
+    base: await turns.transcriptLines(tail, columns, async () => true, cache), height: 198,
+  };
+  const el = testElements(new Map()), calls = [];
+  let extent, y, tick, read = (a, b) => all.slice(a / 2, b / 2 + 1);
+  const handle = {
+    viewport_size: () => ({ height: 198 }), content_size: () => ({ height: extent }),
+    offset: () => ({ y }), scroll_to_bottom() { y = extent - 198; },
+    scroll_to_item(i) { y = (i - 5) * 18; },
+  };
+  const { Transcript } = functionsFrom(new URL("../mods/loopy-timeline/transcript.js", import.meta.url), {
+    ...turns, div: el, h_flex: el, Scrollbar: { vertical: el }, VirtualListScrollHandle: { new: () => handle },
+    v_virtual_list: el,
+    codexRange: async (_thread, _cwd, a, b) => { calls.push([a, b]); return read(a, b); },
+  }, ["Transcript"]);
+  cx.timer.every = (_ms, fn) => { tick = () => fn(cx); return { cancel() {} }; };
+  const reader = new Transcript({ focus_handle: () => ({}) });
+  reader.open(session, cx);
+  reader.width = (columns + 3) * 10 + 24;
+  function render() {
+    extent = reader.plan.rows.length * 18;
+    reader.lines({}, 10, 18, 1, cx);
+  }
+  render();
+  return { reader, session, calls, cx, settle, render, tick, all, setRead(fn) { read = fn; },
+    wheel(row) { y = row * 18; tick(); }, jump(i) { session.jump = i; tick(); } };
+}
+
+test("a stationary reader polls only its offset and a move samples each dimension once", async () => {
+  const { reader, tick, wheel, session, all, jump } = await pagedReader();
+  session.buffer = all;
+  const counts = {};
+  for (const name of ["viewport_size", "content_size", "offset"]) {
+    const native = reader.scroll[name];
+    counts[name] = 0;
+    reader.scroll[name] = () => { counts[name]++; return native(); };
+  }
+  tick();
+  for (let i = 0; i < 60; i++) tick();
+  assert.deepEqual(counts, { viewport_size: 1, content_size: 1, offset: 61 });
+  wheel(20);
+  assert.deepEqual(counts, { viewport_size: 2, content_size: 2, offset: 62 });
+  jump(session.first + 1);
+  assert.equal(reader.index, 1);
+});
+
+test("a cached history needs no subprocess for fast scrolling, distant clicks or return", async () => {
+  const { reader, session, all, calls, settle, wheel, render, jump } = await pagedReader();
+  session.buffer = all;
+  wheel(15);
+  await settle();
+  render();
+  assert.equal(session.first, 464);
+  for (const i of [0, 312, 115, 499]) {
+    jump(i);
+    await settle();
+    render();
+    assert.equal(session.items[reader.index], all[i]);
+  }
+  assert.deepEqual(calls, []);
+  session.buffer = all.slice(-80);
+  jump(25);
+  await settle();
+  render();
+  assert.equal(session.items[reader.index], all[25]);
+  assert.deepEqual(calls, [[26, 72]]);
+});
+
+test("prepending pages preserves the same message while the reader scrolls during the read", async () => {
+  const { reader, session, calls, settle, wheel, render, jump } = await pagedReader();
+  wheel(50);
+  assert.deepEqual(calls, []);
+  wheel(15);
+  wheel(9);
+  const old = reader.plan.rows[reader.top()];
+  await settle();
+  render();
+  assert.equal(session.first, 464);
+  assert.equal(reader.plan.rows[reader.top()], old);
+  assert.deepEqual(calls, [[928, 974]]);
+  for (let i = 0; i < 6; i++) {
+    wheel(8 + i);
+    await settle();
+    render();
+    assert.ok(session.items.length <= 96);
+  }
+  assert.ok(reader.more());
+  const previous = session.first;
+  wheel(reader.count - 11);
+  await settle();
+  render();
+  assert.ok(session.first > previous);
+  jump(23);
+  await settle();
+  render();
+  assert.equal(session.items[reader.index].ordinal, 46);
+  assert.equal(reader.top(), reader.plan.starts[reader.index]);
+  jump(200);
+  await settle();
+  render();
+  assert.equal(session.items[reader.index].ordinal, 400);
+  assert.equal(reader.top(), reader.plan.starts[reader.index]);
+  const pages = calls.length;
+  jump(499);
+  await settle();
+  render();
+  assert.equal(calls.length, pages);
+  assert.equal(session.items.at(-1).ordinal, 998);
+  assert.equal(reader.atBottom(), true);
+});
+
+test("late page replies, rolled back ordinals and failures cannot replace the last readable frame", async () => {
+  const { session, reader, setRead, settle, jump, all } = await pagedReader();
+  const original = reader.plan;
+  let release;
+  setRead(() => new Promise(resolve => { release = resolve; }));
+  jump(12);
+  jump(499);
+  release(all.slice(0, 24));
+  await settle();
+  assert.equal(reader.plan, original);
+  setRead(() => all.slice(1, 25));
+  jump(12);
+  await settle();
+  assert.equal(reader.plan, original);
+  setRead(() => all.slice(0, 24).map(p => ({ ...p, text: p.text + " changed" })));
+  jump(12);
+  await settle();
+  assert.equal(reader.plan, original);
+  setRead(() => null);
+  jump(12);
+  await settle();
+  assert.equal(session.first, 488);
+  assert.equal(reader.plan, original);
+});
+
+test("paging keeps an expanding tool alive and releases it once its turn leaves the window", async () => {
+  const { reader, session, cx, settle, wheel, jump, render } = await pagedReader();
+  const item = session.items[1], key = "work-" + item.ordinal;
+  const fold = { ordinal: item.ordinal, open: true, data: "指令输出".repeat(2500) };
+  reader.folds.set(key, fold);
+  reader.update(cx);
+  wheel(15);
+  await settle();
+  render();
+  assert.ok(fold.block?.rows.length > 50);
+  assert.equal(fold.wrapping, null);
+  assert.ok(reader.plan.rows.some(r => r.text?.includes("指令输出")));
+  jump(10);
+  await settle();
+  assert.equal(reader.folds.size, 0);
+});
+
+test("a resize keeps the answer on screen and restores its text position at the new width", async () => {
+  const { reader, session, cx, settle, render } = await pagedReader();
+  session.items[5].answer = "abcdefghij".repeat(500);
+  reader.base = reader.plan = await turns.transcriptLines(session.items, 96, async () => true);
+  render();
+  reader.follow = false;
+  reader.scroll.scroll_to_item(reader.plan.starts[5] + 20);
+  const before = reader.anchor();
+  const old = reader.plan;
+  reader.width = 534;
+  render();
+  assert.equal(reader.plan, old);
+  await settle();
+  render();
+  const after = reader.anchor();
+  assert.equal(after.columns, 48);
+  assert.equal(after.ordinal, before.ordinal);
+  assert.equal(after.chars, before.chars);
+  assert.equal(turns.transcriptColumns(752, 8.4, { columns: 87 }), 85);
 });
 
 test("the composer may use an empty separator or a horizontal rule above a draft", () => {

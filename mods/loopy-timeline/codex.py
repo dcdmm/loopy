@@ -136,8 +136,31 @@ def work(db, thread, ordinal, detail):
     return steps if detail is None else None
 
 
-def read(home, thread, cwd, transcript=False, *, inline=False, ordinal=None, detail=None):
+CACHE_ITEMS = 512
+CACHE_CHARS = 768 * 1024
+
+
+def native_events(db, thread, prompts):
+    # Stop at the first record beyond a native page. Don't count or read
+    # potentially enormous tool outputs across the whole thread.
+    count, users, turns = db.execute("""SELECT COUNT(*), SUM(item_type='userMessage'),
+        COUNT(DISTINCT turn_id) FROM (SELECT item_type, turn_id FROM thread_items
+        WHERE thread_id=? LIMIT 101)""", (thread,)).fetchone()
+    if count > 100 or users != prompts or turns != prompts:
+        return 0
+    # A turn without a user item is also an uncertain restore.
+    total = db.execute("""SELECT COUNT(*) FROM (SELECT 1 FROM thread_turns
+        WHERE thread_id=? LIMIT 51)""", (thread,)).fetchone()[0]
+    return count if total == prompts else 0
+
+
+def read(home, thread, cwd, transcript=False, *, inline=False, ordinal=None, detail=None,
+         window=None, span=None, snapshot=False):
     if not re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", thread) or not cwd:
+        return None
+    if (snapshot and window is None) or (window is not None and window < 1):
+        return None
+    if span is not None and not 0 <= span[0] <= span[1]:
         return None
     with database(home, "state_5.sqlite") as db:
         entry = db.execute("SELECT cwd FROM threads WHERE id=? AND archived=0", (thread,)).fetchone()
@@ -147,12 +170,35 @@ def read(home, thread, cwd, transcript=False, *, inline=False, ordinal=None, det
         db.create_function("has_commentary", 1, has_commentary)
         if ordinal is not None:
             return work(db, thread, ordinal, detail)
-        if not transcript and not inline:
+        if window is not None or span is not None:
+            # The rail, page and steering check must see one SQLite snapshot.
+            db.execute("BEGIN")
+            transcript = True
+        if window is not None or (not transcript and not inline):
             # Codex indexes userMessage separately from tools and model output.
             rows = db.execute("""SELECT rollout_ordinal, item_json FROM thread_items
                 WHERE thread_id=? AND item_type='userMessage' ORDER BY rollout_ordinal""", (thread,))
             prompts = [{"ordinal": pos, "text": text[:384]} for pos, raw in rows if (text := question(raw))]
-            return prompts
+            if window is None:
+                return prompts
+            if not prompts:
+                empty = {"prompts": [], "items": []}
+                if snapshot:
+                    empty.update(cache=[], native=False)
+                return empty
+            count = window + (CACHE_ITEMS if snapshot else 0)
+            span = (prompts[max(0, len(prompts) - count)]["ordinal"], prompts[-1]["ordinal"])
+        # Read backwards so steering belongs to the last visible prompt in
+        # each turn, even when a range ends just before the follow-up.
+        following = object()
+        if span and window is None:
+            rows = db.execute("""SELECT turn_id, item_json FROM thread_items
+                WHERE thread_id=? AND item_type='userMessage' AND rollout_ordinal>?
+                ORDER BY rollout_ordinal""", (thread, span[1]))
+            for turn, raw in rows:
+                if question(raw):
+                    following = turn
+                    break
         # Older stores may lack timings. Keep their answers readable.
         columns = {c[1] for c in db.execute("PRAGMA table_info(thread_turns)")}
         timing_fields = ", ".join("t." + name if name in columns else "NULL"
@@ -160,6 +206,7 @@ def read(home, thread, cwd, transcript=False, *, inline=False, ordinal=None, det
         # Inline terminals have inert scrollback. Mark only prompts that need
         # the interactive reader, without fetching replies on a rail refresh.
         reply_field = "a.item_json" if transcript else "NULL"
+        bounds = "AND q.rollout_ordinal BETWEEN ? AND ?" if span else ""
         rows = db.execute(f"""SELECT q.rollout_ordinal, q.turn_id, q.item_json, {reply_field},
               {timing_fields}, EXISTS(SELECT 1 FROM thread_items i
                 WHERE i.thread_id=t.thread_id AND i.turn_id=t.turn_id AND ({VISIBLE}))
@@ -167,38 +214,128 @@ def read(home, thread, cwd, transcript=False, *, inline=False, ordinal=None, det
               ON t.thread_id=q.thread_id AND t.turn_id=q.turn_id
             LEFT JOIN thread_items a ON a.thread_id=t.thread_id AND a.turn_id=t.turn_id
               AND a.item_id=t.final_agent_item_id AND a.item_type='agentMessage'
-            WHERE q.thread_id=? AND q.item_type='userMessage' ORDER BY q.rollout_ordinal""", (*TOOLS, thread))
+            WHERE q.thread_id=? AND q.item_type='userMessage' {bounds}
+            ORDER BY q.rollout_ordinal DESC""", (*TOOLS, thread, *(span or ())))
         items = []
-        previous = None
+        remaining = CACHE_CHARS
+        # Every eligible turn has at least one user item and one reply.
+        native = snapshot and len(prompts) <= 50
+        seen = set()
         for pos, turn, raw, reply, status, duration, completed, expandable in rows:
             text = question(raw)
             if not text:
                 continue
-            if items and previous == turn:
-                items[-1]["answer"] = ""
-                items[-1].pop("work", None)
-            item = {"ordinal": pos, "text": text, "answer": json.loads(reply).get("text", "") if reply else ""}
-            label = timing(status, duration, completed)
-            if label:
-                item["work"] = {"label": label, "expandable": bool(expandable)}
+            cached = snapshot and len(items) >= window
+            item = {"ordinal": pos, "text": text, "answer": ""}
+            if turn != following:
+                try:
+                    final = json.loads(reply) if reply else {}
+                    answer = final.get("text", "")
+                except (ValueError, TypeError, AttributeError):
+                    if cached:
+                        break  # A bad older reply must not hide the first page.
+                    raise
+                if isinstance(answer, str):
+                    item["answer"] = answer
+                label = timing(status, duration, completed)
+                if label:
+                    item["work"] = {"label": label, "expandable": bool(expandable)}
+                if native:
+                    native = bool(turn is not None and turn not in seen and status == "completed"
+                                  and isinstance(completed, int) and completed > 0 and label
+                                  and item["answer"].strip() and final.get("phase") in (None, "final_answer"))
+                    seen.add(turn)
+            else:
+                native = False
+            if cached:
+                remaining -= len(text) + len(item["answer"])
+                if remaining < 0:
+                    break
             items.append(item)
-            previous = turn
+            following = turn
+        items.reverse()
+        if snapshot:
+            events = native_events(db, thread, len(prompts)) if native and len(items) == len(prompts) else 0
+            page = {"prompts": prompts, "items": items[-window:], "cache": items[:-window], "native": bool(events)}
+            if events:
+                page["eventCount"] = events
+            return page
+        if window is not None:
+            return {"prompts": prompts, "items": items}
         if not transcript:
             return [{"ordinal": p["ordinal"], "text": p["text"][:384],
                      "foldable": p.get("work", {}).get("expandable", False)} for p in items]
         return items
 
 
+def resume_pid(shell, thread, cwd, proc=Path("/proc")):
+    """Check just this terminal's foreground group during the first WSL snapshot."""
+    if sys.platform != "linux" or shell <= 1:
+        return None
+
+    def tty(pid):
+        # comm can contain spaces and parentheses. Fields 6–8 are the
+        # session, controlling tty and foreground process group.
+        fields = (proc / str(pid) / "stat").read_bytes().rsplit(b")", 1)[1].split()
+        return tuple(map(int, fields[3:6]))
+
+    try:
+        session, device, pid = tty(shell)
+        if session != shell or not device or pid <= 1 or tty(pid) != (session, device, pid):
+            return None
+        child = proc / str(pid)
+        if child.stat().st_uid != os.getuid() or (child / "exe").readlink().name != "codex":
+            return None
+        if (child / "cwd").readlink() != Path(cwd):
+            return None
+        # Do not infer the thread from a shell wrapper or a free-form
+        # prompt. Only accept a plain, explicit, full-screen resume.
+        args = (child / "cmdline").read_bytes().split(b"\0")[1:]
+        resume = [b"resume", thread.encode(), b""]
+        if args in (resume, [b"--no-daemon", *resume]) and tty(shell) == (session, device, pid):
+            return pid
+    except (OSError, ValueError, IndexError):
+        pass  # A process exit or restricted procfs leaves normal detection in charge.
+    return None
+
+
+def request(home, thread, cwd, mode="", *args):
+    if not args and mode in ("", "transcript", "inline"):
+        return read(home, thread, cwd, mode == "transcript", inline=mode == "inline")
+    if not all(re.fullmatch("[0-9]{1,16}", s) and int(s) < 2**53 for s in args):
+        return None
+    ids = tuple(map(int, args))
+    if mode == "resume" and len(ids) == 2:
+        page = read(home, thread, cwd, window=ids[0], snapshot=True)
+        if page and page["items"] and not page["native"]:
+            pid = resume_pid(ids[1], thread, cwd)
+            if pid:
+                page["foregroundPid"] = pid
+        return page
+    if mode in ("window", "snapshot") and len(ids) == 1:
+        return read(home, thread, cwd, window=ids[0], snapshot=mode == "snapshot")
+    if mode == "range" and len(ids) == 2:
+        return read(home, thread, cwd, span=ids)
+    if mode == "work" and len(ids) in (1, 2):
+        return read(home, thread, cwd, ordinal=ids[0], detail=ids[1] if len(ids) == 2 else None)
+    return None
+
+
+def encode(result, limit=8 * 1024 * 1024):
+    def dump(value):
+        return json.dumps(value, ensure_ascii=False).encode("utf-8", "replace")
+
+    payload = dump(result)
+    # Never let optional prefetch push a usable window past Herdr's exec limit.
+    if len(payload) > limit and isinstance(result, dict) and result.get("cache"):
+        return dump({"prompts": result["prompts"], "items": result["items"], "cache": [], "native": False})
+    return payload
+
+
 if __name__ == "__main__":
     try:
         base = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-        args = sys.argv[3:]
-        if args[:1] == ["work"] and len(args) in (2, 3):
-            result = read(base, sys.argv[1], sys.argv[2], ordinal=int(args[1]),
-                          detail=int(args[2]) if len(args) == 3 else None)
-        else:
-            result = read(base, sys.argv[1], sys.argv[2], args == ["transcript"],
-                          inline=args == ["inline"])
+        result = request(base, *sys.argv[1:])
     except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, OverflowError, AttributeError):
         result = None
-    sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8", "replace"))
+    sys.stdout.buffer.write(encode(result))

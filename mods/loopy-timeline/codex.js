@@ -17,21 +17,33 @@ async function query(thread, cwd, ...mode) {
   return null;
 }
 
-export async function codexHistory(session, live, inline, startup) {
+export async function codexHistory(session, live, inline, rows) {
   const index = session.thread ? null : await readTextFile(home() + "/.codex/session_index.jsonl");
   const thread = codexThread(session, index);
   if (!thread || !live()) return null;
-  // One indexed read supplies both the rail and the folded viewport.
-  // No command output is fetched until the user opens a tool.
-  if (startup && !inline) {
-    const items = await codexTranscript(thread, session.cwd);
+  // Wrap just the last few screens. The same trip to the local core can
+  // also bring back a bounded suffix of older replies, without tool output.
+  if (rows && !inline) {
+    const limit = Math.max(6, Math.ceil((rows - 5) * 3 / 8));
+    const mode = session.shellPid && settings()?.wsl
+      ? ["resume", String(limit), String(session.shellPid)] : ["snapshot", String(limit)];
+    const page = await query(thread, session.cwd, ...mode);
     if (!live()) return null;
-    if (Array.isArray(items) && items.length) {
-      return { thread, items, prompts: items.map(({ ordinal, text }) => ({ ordinal, text: text.slice(0, 384) })) };
+    if (page?.items?.length && page.prompts?.length) return { thread, ...page };
+    if (!page) {
+      // Fall back if the host truncated the payload or the reader is older.
+      const small = await query(thread, session.cwd, "window", String(limit));
+      if (live() && small?.items?.length && small.prompts?.length) return { thread, ...small };
     }
+    if (!live() || page?.prompts?.length === 0) return null;
   }
   const prompts = await query(thread, session.cwd, ...(inline ? ["inline"] : []));
   return Array.isArray(prompts) && prompts.length ? { thread, prompts } : null;
+}
+
+export function codexRange(thread, cwd, first, last) {
+  if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first < 0 || last < first) return null;
+  return query(thread, cwd, "range", String(first), String(last));
 }
 
 // Full-screen history and explicit jumps use the same local projection.

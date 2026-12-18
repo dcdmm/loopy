@@ -3,13 +3,14 @@ import { h_flex, v_flex, HoverCard, Scrollbar, VirtualListScrollHandle, v_virtua
 import { appHome, checking, closeOverlay, exec, focused, home, layout, openOverlay, panes, props, readTextFile, run, settings, terminalRows, terminals, theme } from "herdr";
 import { codexHistory, codexTranscript } from "./codex.js";
 import { Transcript } from "./transcript.js";
-import { codexBackVisible, codexItems, codexViewport, composerRows, current, destination, inputLines, itemKey, railIndex, railSize, regularPrompts, sameRow, scan, target, transcriptColumns, transcriptLines, transcriptMetrics } from "./turns.js";
+import { codexBackVisible, codexFrame, codexItems, codexViewport, composerRows, current, destination, inputLines, itemKey, railIndex, railSize, regularPrompts, resumeHint, sameRow, scan, target, transcriptColumns, transcriptLines, transcriptMetrics } from "./turns.js";
 
 const ROW = 29;
 const railY = event => event.local_position && event.bounds?.height
   ? (event.local_position.y - event.bounds.height / 2) / (settings().zoom || 1) : NaN;
-const active = () => target(focused(), panes(), terminals());
+const active = warm => target(focused(), panes(), terminals(), warm);
 const fullscreenCodex = pane => pane.agent === "codex" && !pane.scroll;
+const restingCodex = pane => fullscreenCodex(pane) && (pane.status === "idle" || pane.status === "done");
 const folders = { codex: ".codex", claude: ".claude", agy: ".gemini/antigravity-cli" };
 
 // Match the active layout, including saved sidebar width, header visibility
@@ -115,6 +116,8 @@ export default class Timeline extends View {
     this.pending = null;
     this.revision = null;
     this.history = null;
+    this.native = null;
+    this.measured = null;
     this.loading = null;
     this.delay?.cancel();
     this.delay = null;
@@ -146,12 +149,24 @@ export default class Timeline extends View {
     if (visible.length !== 1 && !visible.some(p => p.pane === layer.pane && p.zoomed)) return this.reveal();
     const size = globalThis.window.viewport_size();
     const zoom = settings().zoom || 1;
-    const bounds = historyBounds(layout(), size, zoom, layer.rows, layer.reserve);
+    const root = layout();
+    const bounds = historyBounds(root, size, zoom, layer.rows, layer.reserve);
+    // Read one real row only on resize. Spacer cells after wide glyphs
+    // are omitted by the host. Ignore an old grid during a PTY resize.
+    if (bounds && (bounds.width !== layer.width || bounds.height !== layer.height)) {
+      const row = terminalRows(layer.id, 0, 1)?.rows[0];
+      const columns = row?.cells.reduce((n, c) => n + (c.wide ? 2 : 1), 0);
+      const height = (bounds.height - (root.terminal_padding?.[0] ?? 0)) / (layer.rows - layer.reserve);
+      const metrics = transcriptMetrics(settings());
+      layer.grid = Math.abs(columns * metrics.cell - bounds.width + 18) < bounds.width * 0.08 &&
+        Math.abs(height - metrics.height) < metrics.height * 0.2 ? { columns, height } : null;
+      layer.width = bounds.width;
+      layer.height = bounds.height;
+    }
     // Opening an empty overlay and notifying it from the rail can leave
     // Herdr displaying its first (empty) frame indefinitely.
     if (!layer.base) {
       if (!bounds) return this.reveal();
-      layer.width = bounds.width;
       return;
     }
     const signature = JSON.stringify([bounds, zoom]);
@@ -160,6 +175,7 @@ export default class Timeline extends View {
     layer.viewport = size;
     const reader = layer.view?.reader;
     if (reader?.session) {
+      layer.anchor = reader.anchor();
       layer.index = reader.index;
       layer.follow = reader.follow;
       layer.folds = reader.folds;
@@ -167,7 +183,6 @@ export default class Timeline extends View {
     if (this.cover) closeOverlay(this.cover);
     this.cover = null;
     if (!bounds) return;
-    layer.width = bounds.width;
     layers.set(layer.token, layer);
     this.cover = openOverlay({
       mod: "loopy-timeline", kind: "window", frame: "none", props: { historyLayer: layer.token }, ...bounds,
@@ -185,37 +200,130 @@ export default class Timeline extends View {
 
   close() {
     if (this.panel?.view === this) this.panel.view = null;
+    this.warm = null;
     this.reveal();
     this.reader?.close();
   }
 
-  attach(pane, history, cx) {
+  // A bounded, one-use read can overlap an explicit local resume. Do not
+  // mount anything until the foreground CLI confirms the UUID and cwd.
+  preload(hint, cx) {
+    if (!hint) { this.warm = null; return; }
+    if (this.warm?.id === hint.id && this.warm.thread === hint.thread && this.warm.cwd === hint.cwd &&
+        this.warm.turn === hint.turn && (!hint.shellPid || (this.warm.shellPid === hint.shellPid &&
+        this.warm.created === hint.created && this.warm.tab === hint.tab && this.warm.pane === hint.pane))) return;
+    const warm = this.warm = { ...hint, at: Date.now() };
+    // A refresh may run before the zero-delay timer. Both paths must
+    // await the same read, including the trip through the WSL host.
+    warm.start = () => {
+      if (this.warm !== warm) return;
+      if (warm.result) return warm.result;
+      const rows = terminalRows(hint.id, 0, 1)?.total;
+      warm.result = codexHistory(hint, () => this.warm === warm, false,
+        rows >= 9 && rows <= 128 ? rows : 36).catch(() => null);
+      return warm.result;
+    };
+    cx.timer.after(0, tick => {
+      const read = warm.start();
+      if (!read || !hint.shellPid) return;
+      tick.spawn(async task => {
+        const page = await read;
+        if (this.warm !== warm || page?.thread !== hint.thread || !Number.isSafeInteger(page.foregroundPid) ||
+            page.foregroundPid <= 1) return;
+        warm.foregroundPid = page.foregroundPid;
+        // Start layout on this task instead of waiting for a second host
+        // notification. The usual screen check still gates the first paint.
+        const pane = active(warm);
+        if (!this.key && pane?.resuming && pane.id === warm.id && pane.codex.thread === warm.thread) {
+          this.reset(pane.key);
+          this.schedule(pane, task);
+        }
+        task.notify();
+      });
+    });
+  }
+
+  async snapshot(pane, live, rows) {
+    const warm = this.warm;
+    if (warm && !pane.scroll && warm.thread === pane.codex.thread && warm.id === pane.id &&
+        warm.cwd === pane.codex.cwd && warm.turn === pane.turn && Date.now() - warm.at < 5000) {
+      const data = await warm.start();
+      if (!live()) return null;
+      // On startup the title may still change from a terminal ID to
+      // the project name. Retain the read through that single transition.
+      if (rows && this.warm === warm && (!pane.resuming || warm.idle)) this.warm = null;
+      if (data?.items?.length && data.thread === pane.codex.thread) return data;
+    }
+    return codexHistory(pane.codex, live, !!pane.scroll, rows);
+  }
+
+  attach(pane, history, cx, targetIndex) {
     const layer = this.layer;
     if (!history?.items?.length || !layer) return this.reveal();
+    const clicked = targetIndex != null;
+    const buffer = history.cache?.length ? history.cache.concat(history.items) : history.items;
+    const read = (from, count) => terminalRows(pane.id, from, count);
+    // If the whole session fits in Codex's own initial history, retain its
+    // real scroll, selection, links and composer. A rail click is opt-in.
+    const native = !clicked && history.native && buffer.length === history.prompts.length;
+    // Avoid wrapping even a single long answer when the native page is
+    // already complete. An unfinished restore is checked again below.
+    if (native && history.eventCount <= Math.min(100, layer.rows * 3) && codexViewport(read, history.items, true)) {
+      this.native = history;
+      return this.reveal();
+    }
+    // A launch title can change during the restore. Reuse only rows from
+    // this same read. transcriptLines also rechecks text and width.
+    if (this.measured?.thread !== history.thread) {
+      const warm = pane.resuming && this.warm?.thread === history.thread ? this.warm : null;
+      this.measured = { thread: history.thread, rows: warm ? (warm.rows ??= new Map()) : new Map() };
+    }
+    layer.cache = this.measured.rows;
     cx.spawn(async task => {
-      const columns = transcriptColumns(layer.width, transcriptMetrics(settings()).cell);
-      const base = await transcriptLines(history.items, columns, async () => {
+      const columns = transcriptColumns(layer.width, transcriptMetrics(settings()).cell, layer.grid);
+      const items = clicked ? buffer : history.items;
+      const base = await transcriptLines(items, columns, async () => {
         await task.sleep(0);
         return this.layer === layer;
-      }).catch(() => null);
+      }, layer.cache).catch(() => null);
       if (this.layer !== layer) return;
       if (!base?.rows.length) return this.reveal();
       // The native terminal remains usable during the read and wrap. Check
       // it again just before showing anything, including scroll and drafts.
-      for (let i = 0; i < 32; i++) {
-        if (this.layer !== layer) return;
-        const here = active(), focus = focused();
-        if (here?.key !== pane.key || here.turn !== pane.turn || !samePlace(layer, focus) ||
-            focus.selection || (here.status !== "idle" && here.status !== "done")) break;
-        const rows = codexViewport((from, count) => terminalRows(pane.id, from, count), history.items);
-        if (rows === false) break;
-        if (rows) {
+      const probe = {};
+      const until = Date.now() + 1000;
+      while (this.layer === layer) {
+        const frame = clicked && codexBackVisible(read)
+          ? { rows: read(0, 1)?.total } : codexFrame(read, history.items, probe);
+        if (frame === false) break;
+        if (frame?.rows) {
+          const { rows } = frame;
+          const here = active(this.warm), focus = focused();
+          if (here?.key !== pane.key || here.turn !== pane.turn || !samePlace(layer, focus) ||
+              focus.selection || (!restingCodex(here) && !(pane.resuming && here.resuming))) break;
+          if (native && frame.native && history.eventCount <= Math.min(100, rows * 3)) {
+            this.native = history;
+            return this.reveal();
+          }
           layer.rows = rows;
           layer.thread = history.thread;
-          layer.items = history.items;
+          layer.items = items;
+          layer.prompts = history.prompts;
+          layer.first = history.prompts.length - items.length;
+          layer.buffer = buffer;
+          layer.tail = history.items;
           layer.columns = columns;
           layer.base = base;
-          layer.index = layer.items.length - 1;
+          layer.index = targetIndex ?? (layer.items.length - 1);
+          if (clicked) {
+            layer.follow = false;
+            layer.returnToNative = () => {
+              if (this.layer !== layer || active()?.key !== pane.key) return;
+              this.reveal();
+              toBottom(pane);
+            };
+          }
+          layer.activeIndex = layer.first + layer.index;
           layer.failed = () => { if (this.layer === layer) this.reveal(); };
           this.fit();
           if (this.layer !== layer) return;
@@ -232,11 +340,16 @@ export default class Timeline extends View {
               this.fit();
             }
             const index = layer.view?.reader.index;
-            if (index != null && layer.index !== index) { layer.index = index; tick.notify(); }
+            if (index != null && layer.activeIndex !== layer.first + index) {
+              layer.activeIndex = layer.first + index;
+              tick.notify();
+            }
+            if (index != null) layer.index = index;
           });
           return;
         }
-        await task.sleep(32);
+        if (Date.now() >= until) break;
+        await task.sleep(probe.marker >= 0 ? 16 : 32);
       }
       if (this.layer === layer) this.reveal();
     });
@@ -248,8 +361,15 @@ export default class Timeline extends View {
     if (!cx || checking() || pane.agent !== "codex") return;
     // Some restores report done and then idle for the same turn. Keep the
     // mounted list and its scroll position through that transition.
-    const resting = fullscreenCodex(pane) && (pane.status === "idle" || pane.status === "done");
+    const resting = restingCodex(pane);
     const revision = JSON.stringify([resting ? "idle" : pane.status, pane.turn]);
+    // An explicit resume can already have a verified first page. Keep its
+    // scroll anchor and pending layout when the idle report catches up.
+    if (resting && (this.layer || this.native) && this.revision === JSON.stringify([null, pane.turn])) {
+      this.revision = revision;
+      if (this.warm && this.job) this.warm.idle = true;
+      else if (!this.pending) this.warm = null;
+    }
     if (this.revision === revision) {
       if (this.layer) this.fit();
       return;
@@ -258,15 +378,23 @@ export default class Timeline extends View {
     this.pending?.cancel();
     const initial = fullscreenCodex(pane) && this.revision == null;
     this.revision = revision;
+    this.native = null;
+    if (pane.status === "working" || pane.status === "blocked") this.warm = null;
     this.reveal();
-    if (resting && pane.codex) {
+    if ((resting || pane.resuming) && pane.codex) {
       const read = (from, count) => terminalRows(pane.id, from, count);
-      const rows = codexViewport(read);
+      // A resume is already reading the snapshot. Only its grid height is
+      // needed for wrapping. attach() checks the live screen after layout.
+      const rows = pane.resuming && this.warm ? null : codexViewport(read);
       this.prepare(pane, rows === null ? read(0, 1)?.total : rows);
+    }
+    if (pane.resuming && this.warm?.foregroundPid && this.layer) {
+      this.pending = null;
+      return this.refresh(pane, cx, false, { sync: true });
     }
     this.pending = cx.timer.after(initial || this.layer ? 0 : 220, cx => {
       this.pending = null;
-      const here = active();
+      const here = active(this.warm);
       if (here?.key === pane.key && this.key === pane.key) this.refresh(here, cx, false, { sync: true });
     });
   }
@@ -283,7 +411,7 @@ export default class Timeline extends View {
     cx.notify();
     cx.spawn(async cx => {
       const show = items => {
-        const here = active();
+        const here = active(this.warm);
         if (!live() || here?.key !== pane.key) return;
         // The scan prepends older turns. Keep the reader's place if they have
         // started scrolling through the first page while more is arriving.
@@ -314,8 +442,8 @@ export default class Timeline extends View {
         }
         if (pane.codex && (!this.history || request.sync || force)) {
           const startup = request.sync && !!this.layer;
-          const history = await codexHistory(pane.codex, live, !!pane.scroll, startup).catch(() => null);
-          if (!live() || active()?.key !== pane.key) return;
+          const history = await this.snapshot(pane, live, startup && this.layer.rows).catch(() => null);
+          if (!live() || active(this.warm)?.key !== pane.key) return;
           if (history) this.history = { thread: history.thread, prompts: history.prompts };
           if (startup) this.attach(pane, history, cx);
         }
@@ -463,6 +591,21 @@ export default class Timeline extends View {
     // Old --no-alt-screen sessions can only print plain timestamps. Don't
     // send a foldable turn back to those inert rows on a timeline click.
     if ((item?.row === null || item?.foldable) && item.ordinal != null && this.history && pane.codex) {
+      if (this.native && this.native.thread === this.history.thread && fullscreenCodex(pane) &&
+          (pane.status === "idle" || pane.status === "done")) {
+        const index = this.items.indexOf(item);
+        const read = (i, n) => terminalRows(pane.id, i, n);
+        const rows = codexBackVisible(read) ? read(0, 1)?.total : codexViewport(read, this.native.items);
+        if (index >= 0 && rows) {
+          this.prepare(pane, rows);
+          if (this.layer) {
+            this.dismissed = true;
+            this.attach(pane, this.native, cx, index);
+            cx.notify();
+            return;
+          }
+        }
+      }
       if (this.items.includes(item)) this.readFrom(pane, item, cx);
       return;
     }
@@ -562,12 +705,18 @@ export default class Timeline extends View {
         .child(this.reader.render(t, cx => this.jump(reading.key, null, cx), cx))
         .child(div().w(8).h_full().flex_none().child(this.rail(t, reading, this.reader.index)));
     }
-    const pane = active();
+    const focus = focused(), visible = panes(), terms = terminals();
+    const pane = target(focus, visible, terms, this.warm);
     if (pane?.key !== this.key) this.reset(pane?.key);
+    if ((!pane || (pane.agent === "codex" && pane.status == null)) && cx && !checking())
+      this.preload(resumeHint(focus, visible, terms), cx);
+    if (pane && this.warm && (pane.id !== this.warm.id || pane.agent !== "codex")) this.warm = null;
     // Do not attach a local transcript to an unidentified thread.
     if (!pane || (fullscreenCodex(pane) && !pane.codex)) return div();
     this.schedule(pane, cx);
-    const t = theme(), at = fullscreenCodex(pane) ? this.layer?.index ?? this.items.length - 1 : current(this.items, pane.scroll ?? this.cache?.scroll);
+    const t = theme(), at = fullscreenCodex(pane)
+      ? this.layer?.activeIndex ?? this.items.length - 1
+      : current(this.items, pane.scroll ?? this.cache?.scroll);
     return this.rail(t, pane, at);
   }
 
