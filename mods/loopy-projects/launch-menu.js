@@ -1,11 +1,26 @@
 // Adapted from Herdr Desktop 0.1.21 new-menu (Apache-2.0, see NOTICE).
 import { div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, run, spaces, panes, knownAgents, openOverlay, closeOverlay, props, window, keys, shared, setShared } from "herdr";
+import { theme, run, spaces, panes, knownAgents, openOverlay, closeOverlay, props, window, keys, settings, shared, setShared } from "herdr";
 import { startTerminal } from "./launch.js";
 import { formatShortcut } from "./shortcut.js";
 
 const KNOWN = "new-menu.agents";
+
+// Numeric shortcuts follow the list order. Program fields are scalar except
+// for the command's argv, and a restored snapshot can have different key order.
+function sameAgents(cached, agents) {
+  return Array.isArray(cached) && cached.length === agents.length && agents.every((agent, i) => {
+    const prev = cached[i];
+    const fields = Object.keys(agent);
+    return prev && fields.length === Object.keys(prev).length && fields.every(key => {
+      if (key !== "run") return prev[key] === agent[key];
+      return Array.isArray(prev.run) && prev.run.length === agent.run.length &&
+        agent.run.every((arg, j) => arg === prev.run[j]);
+    });
+  });
+}
+
 function shortcut(name) {
   const k = keys().find(b => b.section === "global" && b.action === name);
   return formatShortcut(k?.keys, window()?.platform === "macos");
@@ -14,14 +29,22 @@ function shortcut(name) {
 export class LaunchMenu {
   constructor(cx) {
     const machine = spaces().find(s => s.active)?.machine;
+    const wsl = settings().wsl;
     const where = machine ?? "";
-    this.agents = shared(KNOWN)?.[where] ?? [];
+    const cached = shared(KNOWN)?.[where];
+    this.agents = Array.isArray(cached) ? cached : [];
+    this.sameHost = () => wsl === settings().wsl && machine === spaces().find(s => s.active)?.machine;
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.spawn(async cx => {
       try {
-        this.agents = await knownAgents({ on: machine });
-        setShared(KNOWN, { ...shared(KNOWN), [where]: this.agents });
+        // Herdr caches installation checks and refreshes the command list and
+        // ranking. Only broadcast a changed result, since setShared redraws all mods.
+        const agents = await knownAgents({ on: machine });
+        if (sameAgents(this.agents, agents) || !this.sameHost()) return;
+        this.agents = agents;
+        const current = shared(KNOWN);
+        if (!sameAgents(current?.[where], agents)) return setShared(KNOWN, { ...current, [where]: agents });
       }
       catch { this.failed = true; }
       cx.notify();
@@ -36,7 +59,7 @@ export class LaunchMenu {
   }
   render(t) {
     const space = spaces().find(s => s.active);
-    const startAgent = agent => startTerminal("tab.new", { space: space?.id, argv: agent.run });
+    const startAgent = agent => this.sameHost() && startTerminal("tab.new", { space: space?.id, argv: agent.run });
     const installed = this.agents.filter(a => a.installed);
     const choices = this.failed ? installed : [...installed, ...this.agents.filter(a => !a.installed).slice(0, 2)];
     return v_flex().min_h(0).w_full().h(Math.min(491, 167 + Math.max(1, choices.length + (this.failed ? 1 : 0)) * 31)).bg(t.popover).p(5).text_size(12.8)
