@@ -34,11 +34,14 @@ function select(view) {
 // Palette commands only reach visible copies. Forward a command to the
 // Projects list once it is visible and has the current space and terminal.
 const request = "loopy-projects.action";
-export function listenForActions(cx) {
+export function listenForActions(cx, launcher) {
   if (checking()) return;
   cx.spawn(async () => {
     for (;;) {
       const command = await nextCommand();
+      // Every visible Projects view receives the command. Only the activity bar
+      // owns the launcher, even when the sidebar is open or the tool changes.
+      launcher?.shortcut(command);
       if (!["reveal", "icon", "note", "terminal-color"].includes(command)) continue;
       const at = Date.now(), previous = shared(request);
       if (previous?.command === command && at - previous.at < 200) continue;

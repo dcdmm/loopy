@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { functionsFrom } from "./mod-view.mjs";
 
 const file = new URL("../mods/loopy-projects/launch.js", import.meta.url);
+const { formatShortcut } = functionsFrom(new URL("../mods/loopy-projects/shortcut.js", import.meta.url), {}, ["formatShortcut"]);
 const rc = "/mnt/c/Program Files/Herdr/mods/loopy-projects/startup.bash";
 
 test("WSL probe recognizes Conda and NVM independently without sourcing Bash startup", {
@@ -17,13 +18,13 @@ test("WSL probe recognizes Conda and NVM independently without sourcing Bash sta
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const script = join(home, "plugin startup.bash"), bashrc = join(home, ".bashrc");
   writeFileSync(script, "");
-  const check = (enabled, overrides = {}) => {
+  const check = (enabled, overrides = {}, warm = false) => {
     const result = spawnSync("/bin/sh", ["-c", probe, "loopy", script], {
       cwd: home, encoding: "utf8", timeout: 3000,
       env: { HOME: home, SHELL: "/bin/bash", PATH: "/usr/bin:/bin", ...overrides },
     });
     assert.equal(result.status, enabled ? 0 : 1, result.stderr || result.error?.message);
-    assert.equal(result.stdout, enabled ? script : "");
+    assert.equal(result.stdout, enabled ? (warm ? "warm:" : "") + script : "");
   };
   const conda = "# >>> conda initialize >>>";
   const standard = 'export NVM_DIR="$HOME/.nvm"';
@@ -32,6 +33,20 @@ test("WSL probe recognizes Conda and NVM independently without sourcing Bash sta
   const set = contents => writeFileSync(bashrc, "echo must-not-run\n" + contents + "\n");
   check(false);
   set(conda);
+  check(true);
+  const cache = join(home, ".cache/loopy/wsl-bash");
+  mkdirSync(cache, { recursive: true, mode: 0o700 });
+  const record = join(cache, "miniconda3");
+  utimesSync(join(home, ".bashrc"), 500, 500);
+  writeFileSync(join(cache, "nvm-default-login"), "v2-hash keep-v20.1.0\n");
+  writeFileSync(record, "v1-old base\n");
+  check(true);
+  writeFileSync(record, "v2-hash base\n");
+  check(true, {}, true);
+  check(true, { XDG_CACHE_HOME: join(home, "other") });
+  utimesSync(record, 100, 100);
+  check(true);
+  symlinkSync(join(cache, "nvm-default-login"), join(cache, "nvm-default"));
   check(true);
   for (const declaration of [standard, xdg]) {
     for (const line of [load, load.replace("\\.", ".")]) {
@@ -60,20 +75,29 @@ test("WSL probe recognizes Conda and NVM independently without sourcing Bash sta
   check(false);
 });
 
-async function host(wsl = "Ubuntu", path = rc) {
+const defaults = [
+  { section: "global", keys: "ctrl-shift-t", action: "tab.new" },
+  { section: "global", keys: "ctrl-shift-o", action: "pane.split:right" },
+  { section: "global", keys: "ctrl-shift-e", action: "pane.split:down" },
+];
+
+async function host(wsl = "Ubuntu", path = rc, keymap = defaults, layout = "loopy", warm = true) {
   const config = { wsl };
   const space = { id: "local", active: true, tabs: [{ id: "old", active: true }] };
-  const source = { tab: "old", space: "local", pane: "p1", cwd: "/tmp/a b$()" };
+  const source = { tab: "old", space: "local", pane: "p1", terminal: "t1", cwd: "/tmp/a b$()" };
   const list = [{ pane: "p1", tab: "old", terminal: "t1" }];
   const commands = [], tasks = [];
   const cx = { spawn: f => tasks.push(f(cx)), notify() {}, sleep: async () => {} };
-  const state = { config, space, source, list, commands, cx, probes: 0, failed: 0 };
+  const state = { config, space, source, list, commands, cx, probes: 0, failed: 0, bindings: [], warm };
+  state.render = async () => { if (state.owner.recheck) state.owner.detect(cx, true); await Promise.all(tasks); };
+  cx.bind_keys = list => state.bindings.push(...list.map(key => ({ ...key })));
   const api = {
+    shared: key => key === "layout" ? layout : null, keys: () => keymap, formatShortcut,
     spaces: () => [space], focused: () => source, panes: () => list,
     settings: () => config, checking: () => false, machines: () => [{ name: null, layout: "ready" }],
     appHome: () => "C:\\Program Files\\Herdr", exec: async () => {
       state.probes++;
-      return { code: path ? 0 : 1, stdout: path };
+      return { code: path ? 0 : 1, stdout: state.warm ? "warm:" + path : path };
     },
     run: (key, args) => {
       commands.push([key, JSON.parse(JSON.stringify(args))]);
@@ -169,4 +193,85 @@ test("a split only gets the private Bash args for its own local pane", async () 
   h.start("pane.split", { direction: "down", pane: "other" });
   assert.deepEqual(h.commands[1], ["pane.split", { direction: "down", pane: "other" }]);
   assert.equal(h.probes, 1);
+});
+
+test("only the stock terminal shortcuts in a compatible Loopy WSL layout are bound", async () => {
+  const h = await host();
+  assert.deepEqual(h.bindings, defaults.slice(1).map(({ keys }, i) => ({
+    keystroke: keys, context: "layout == loopy > Terminal",
+    action: "loopy-projects." + ["split-right", "split-down"][i],
+  })));
+  for (const other of [await host(null), await host("Ubuntu", ""), await host("Ubuntu", rc, defaults, "main")]) {
+    assert.deepEqual(other.bindings, []);
+  }
+  for (const conflict of [
+    { section: "terminal", keys: "ctrl-shift-o", action: "terminal" },
+    { section: "layout:loopy", keys: "shift-ctrl-o", action: "file-editor.close" },
+    { section: "global", keys: "ctrl-O ctrl-y", action: "picker.show" },
+  ]) {
+    const custom = await host("Ubuntu", rc, [...defaults, conflict]);
+    assert.deepEqual(custom.bindings, h.bindings.slice(1));
+  }
+  assert.deepEqual((await host("Ubuntu", rc, [
+    { ...defaults[1], action: "my.launcher" }, { ...defaults[2], keys: "ctrl-alt-p" },
+  ])).bindings, []);
+});
+
+test("keyboard launches use the existing private Bash and leave the split target implicit", async () => {
+  const h = await host();
+  h.owner.shortcut("unrelated");
+  h.owner.shortcut("new-terminal"); // Native tab handling must keep its original focus behavior.
+  h.owner.shortcut("split-right");
+  h.owner.shortcut("split-down");
+  const argv = ["/bin/bash", "--noprofile", "--rcfile", rc, "-i"];
+  assert.deepEqual(h.commands, [
+    ["pane.split", { direction: "right", argv }], ["pane.split", { direction: "down", argv }],
+  ]);
+});
+
+test("a cold cache keeps native entries intact until a normal menu launch verifies the shell", async () => {
+  const cold = () => host("Ubuntu", rc, defaults, "loopy", false);
+  const h = await cold();
+  const args = { pane: "p1", direction: "right" };
+  assert.equal(h.bindings.length, 0);
+  h.owner.split(args);
+  h.owner.shortcut("split-down");
+  assert.deepEqual(h.commands, [["pane.split", args], ["pane.split", { direction: "down" }]]);
+  assert.equal(h.owner.recheck, false);
+  h.start("pane.split", args);
+  h.start("pane.split", args);
+  assert.equal(h.owner.recheck, true);
+  h.warm = true;
+  await h.render();
+  assert.equal(h.bindings.length, 2);
+  h.owner.split(args);
+  assert.equal(h.commands.at(-1)[1].argv[3], rc);
+  assert.equal(h.owner.recheck, false);
+  const closed = await cold();
+  closed.start("tab.new", { space: "local" });
+  closed.owner.close();
+  await closed.render();
+  assert.equal(closed.probes, 1);
+  const unsupported = await cold();
+  unsupported.start("pane.split", args);
+  await unsupported.render();
+  unsupported.start("pane.split", args);
+  assert.equal(unsupported.owner.recheck, false);
+  assert.equal(unsupported.bindings.length, 0);
+});
+
+test("native target and arguments survive remote sessions, distribution changes and nonterminal focus", async () => {
+  for (const change of [h => h.space.machine = "ssh", h => h.config.wsl = "Debian",
+    h => h.source.terminal = null, h => h.source.pane = null, h => h.source.shown = "t7"]) {
+    const h = await host();
+    change(h);
+    h.owner.shortcut("split-right");
+    h.owner.split({ pane: "p1", direction: "down" });
+    assert.deepEqual(h.commands, [["pane.split", { direction: "right" }], ["pane.split", { pane: "p1", direction: "down" }]]);
+  }
+  const h = await host();
+  h.owner.split({ pane: "p1", direction: "right" });
+  h.owner.split({ pane: "p2", direction: "down" });
+  assert.equal(h.commands[0][1].argv[3], rc);
+  assert.deepEqual(h.commands[1], ["pane.split", { pane: "p2", direction: "down" }]);
 });

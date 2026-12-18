@@ -72,7 +72,16 @@ export default class PaneHeader {
       h_flex().id(`loopy-${icon}-${pane}`).size(24).flex_none().items_center().justify_center().rounded(5)
         .text_color(t.muted).cursor_pointer().tooltip(label).accessibility_label(label)
         .hover(s => s.bg(t.hover).text_color(t.foreground))
-        .on_click((_e, cx) => { cx.stop_propagation(); run(command, { pane, ...extra }); })
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          const args = { pane, ...extra };
+          if (command === "pane.split" && p.terminal) {
+            // The Projects activity bar owns WSL detection and may reload independently.
+            const launcher = globalThis[Symbol.for("loopy-projects.launcher")];
+            if (typeof launcher?.split === "function") return launcher.split(args);
+          }
+          run(command, args);
+        })
         .child(svg(`mods/pane/${icon}.svg`).size(14));
     const row = edge.h_full().px(12).gap(7).items_center().text_size(12.5)
       .when(!background, el => el.bg(t.background))

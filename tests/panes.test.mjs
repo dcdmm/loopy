@@ -71,6 +71,34 @@ test("mixed panes keep terminal splits and leave the editor and Git headers empt
   ]);
 });
 
+test("only terminal splits use the current Projects launcher and dispatch just once", () => {
+  const other = { tab: "here", pane: "other", mod: "notes" };
+  const ui = host([terminal, other]);
+  const owner = Symbol.for("loopy-projects.launcher"), splits = [];
+  const globals = {};
+  const p = view(header, { ...ui, globalThis: globals });
+  p.hovered = true;
+  for (const pane of [terminal, other]) {
+    p.init(pane);
+    p.render();
+  }
+  globals[owner] = { split(args) { splits.push({ ...args }); } };
+  ui.click("loopy-split-right-shell");
+  ui.click("loopy-split-down-shell");
+  ui.click("loopy-zoom-shell");
+  ui.click("loopy-close-shell");
+  ui.click("loopy-split-right-other");
+  globals[owner] = {}; // Older Projects builds have no split method.
+  ui.click("loopy-split-down-shell");
+  delete globals[owner];
+  ui.click("loopy-split-right-shell");
+  assert.deepEqual(splits, [{ pane: "shell", direction: "right" }, { pane: "shell", direction: "down" }]);
+  assert.deepEqual(ui.commands, [
+    ["pane.zoom", "shell", undefined], ["pane.close", "shell", undefined],
+    ["pane.split", "other", "right"], ["pane.split", "shell", "down"], ["pane.split", "shell", "right"],
+  ]);
+});
+
 test("editor groups share a single set of controls targeting the editor pane", () => {
   const ui = host([{ ...editor, tab: "other", pane: "other-editor" }, terminal, editor]);
   const p = view(source("file-editor/main"), ui);

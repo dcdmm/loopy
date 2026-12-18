@@ -69,7 +69,7 @@ export default class Projects extends View {
       return;
     }
     if (options?.activity && !checking()) this.launcher = new Launcher(cx);
-    if (!checking()) listenForActions(cx);
+    if (!checking()) listenForActions(cx, this.launcher);
     if (options?.activity) { this.overlay = new ActivityBar(); return; }
     if (options?.paletteHeader) { this.overlay = { render: paletteHeader }; return; }
     this.list = new SpaceList(cx, !checking());
@@ -306,6 +306,7 @@ export default class Projects extends View {
 
   render(cx) {
     const t = theme();
+    if (this.launcher?.recheck) this.launcher.detect(cx, true);
     if (this.overlay) return this.overlay.render(t);
     const all = spaces();
     this.width = layout()?.children?.find(n => n.id === "sidebar")?.size?.px ?? 268;
