@@ -33,13 +33,16 @@ const normalize = s => s.trim().replace(/\s+/gu, " ");
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
 function codexSession(pane, term, focus) {
-  const cwd = pane.cwd || term?.cwd || focus.cwd;
+  // The resume picker can chdir into the selected project. A parent shell
+  // (and its pane) may still report the directory where Codex was launched.
+  const fg = term?.foreground;
+  const cwd = (/^codex(?:\.exe)?$/i.test(fg?.name) && fg.cwd) || pane.cwd || term?.cwd || focus.cwd;
   if (!cwd) return null;
   // The spinner changes every frame. Keep the actual thread name stable.
   const title = (pane.title || term?.title || "").trim()
     .replace(/^(?:\p{S}\ufe0f?|\[ [!.] \])\s+/u, "")
     .replace(/ \| [^|]+$/, "").trim();
-  const argv = term?.foreground?.argv ?? term?.argv ?? [];
+  const argv = fg?.argv ?? term?.argv ?? [];
   const resume = argv.indexOf("resume");
   const thread = resume > 0 && uuid.test(argv[resume + 1]) ? argv[resume + 1] : null;
   if (!thread && (!title || /^(openai )?codex( cli)?$/i.test(title))) return null;
@@ -65,7 +68,7 @@ export function codexThread(session, index) {
 // backwards, keeping repeated prompts distinct. Missing rows use the inline transcript.
 export function codexItems(prompts, visible) {
   if (!prompts?.length) return visible;
-  const items = prompts.map(({ ordinal, text }) => ({ ordinal, text: normalize(text), row: null }));
+  const items = prompts.map(({ ordinal, text, foldable }) => ({ ordinal, text: normalize(text), foldable, row: null }));
   let end = items.length - 1;
   for (let i = visible.length - 1; i >= 0 && end >= 0; i--) {
     const line = visible[i];
@@ -125,6 +128,81 @@ function rowText(row) {
 
 export const BACK_TO_BOTTOM = "↓ Back to bottom · esc";
 
+// The rail lays out the first frame before it opens the history window.
+// Use the same cell width for that frame and for subsequent resizes.
+export function transcriptMetrics(settings) {
+  const size = Number(settings.font_size) || 14;
+  const font = settings.font_family || settings.font || "JetBrains Mono";
+  const cell = size * (font === "Inconsolata" ? 0.51 : 0.61);
+  const height = Math.round(size * 1.3 * (settings.terminal_line_height || 1));
+  return { size, font, cell, height, zoom: settings.zoom || 1 };
+}
+
+export const transcriptColumns = (width, cell) => Math.max(8, Math.floor((width - 24) / cell) - 3);
+
+// null means Codex hasn't painted the history yet.
+function idleCodexScreen(view) {
+  if (!view || !view.total) return null;
+  if (view.rows.length !== view.total || view.total < 7) return false;
+  const lines = view.rows.map(r => rowText(r).trimStart());
+  if (!lines.some(Boolean) || lines.includes("Resuming session…")) return null;
+  // Typing removes the idle hints. Narrow panes may show just the first.
+  const footer = lines.at(-1);
+  if ((!footer.includes("? for shortcuts") && !footer.includes("← for agents")) ||
+      !lines.at(-4).startsWith("› ") ||
+      lines.some(s => s.includes(BACK_TO_BOTTOM) || s.startsWith("▾ "))) return false;
+  return lines;
+}
+
+// The history window is never shown over an editor, a draft, an expanded
+// native turn, or a terminal that was already scrolled away from the bottom.
+export function codexViewport(read, items) {
+  const view = read(0, 128);
+  if (!view?.total) return null;
+  if (view.total < 9 || view.rows.length !== view.total) return false;
+  const lines = idleCodexScreen(view);
+  if (!lines) return lines;
+  const body = lines.slice(0, -4);
+  const labels = body.filter(line => /^(?:▸ )?Worked for /.test(line)).reverse();
+  const prompt = body.slice(0, 3).find(line => line.startsWith("› "));
+  if (!prompt && !labels.length) return false;
+  if (items) {
+    const latest = items.at(-1);
+    if (!latest?.work || !latest.answer) return false;
+    if (!labels.length && prompt !== "› " + latest.text.split("\n", 1)[0].trim()) return false;
+    if (labels.some((label, i) => label.replace(/^▸ /, "") !== items.at(-1 - i)?.work?.label)) return false;
+  }
+  return view.total;
+}
+
+// Typically just one row per check. A multiline draft, command picker or
+// search moves the composer up. Leave the whole native control unobstructed.
+export function composerRows(read, height) {
+  const line = read(Math.max(0, height - 4), 1);
+  const total = line?.total;
+  if (!total || total < 9) return null;
+  const prompt = line.rows[0] && rowText(line.rows[0]).trimStart();
+  if (height === total && prompt?.startsWith("›") && !/(?:^› \/|\s[@$])/.test(prompt)) {
+    return { total, reserve: 5 };
+  }
+  const count = Math.min(total, 32);
+  const tail = read(total - count, count);
+  if (tail?.total !== total) return null;
+  const lines = tail.rows.map(r => rowText(r).trimStart());
+  for (let i = lines.length - 1; i > 0; i--) {
+    if (!lines[i].startsWith("›")) continue;
+    // Candidates can appear above the prompt or below a multiline draft.
+    let top = i - 1;
+    if (lines[i].startsWith("› /")) {
+      while (top && /^(?:› )?\/[\w-]+/.test(lines[top - 1])) top--;
+    } else if (/\s[@$]/.test(lines[i])) {
+      while (top && i - top < 10 && lines[top - 1]) top--;
+    }
+    return { total, reserve: Math.max(5, count - top) };
+  }
+  return { total, reserve: total };
+}
+
 // Fullscreen Codex scrolls inside the active screen. On an explicit return,
 // check only the footer for its own hint directly above the composer.
 export function codexBackVisible(read) {
@@ -135,8 +213,10 @@ export function codexBackVisible(read) {
   if (view?.total !== total) return false;
   const { rows } = view;
   for (let i = rows.length - 3; i >= 0; i--) {
-    if (rowText(rows[i]).trimStart() === BACK_TO_BOTTOM &&
-        !rowText(rows[i + 1]).trim() && rowText(rows[i + 2]).trimStart().startsWith("›")) return true;
+    if (rowText(rows[i]).trimStart() !== BACK_TO_BOTTOM) continue;
+    // Codex uses either a background fill or a horizontal rule above input.
+    const separator = rowText(rows[i + 1]).trim();
+    if ((!separator || /^─{3,}$/u.test(separator)) && rowText(rows[i + 2]).trimStart().startsWith("›")) return true;
   }
   return false;
 }
@@ -294,12 +374,16 @@ function* messageLines(source, prompt, columns) {
 // Herdr limits the time of each script callback. Bound both the amount
 // of text measured and the number of rows allocated before yielding.
 export async function transcriptLines(items, columns, pause) {
-  const rows = [], starts = [];
+  const rows = [], starts = [], slots = [];
   let chars = 0, lines = 0;
   for (const item of items) {
     starts.push(rows.length);
     for (const prompt of [true, false]) {
       rows.push({ text: "", prompt, marker: "" });
+      if (!prompt && item.work?.expandable) {
+        slots.push(rows.length);
+        rows.push({ key: "work-" + item.ordinal, ordinal: item.ordinal, text: item.work.label, muted: true }, {});
+      }
       const source = prompt ? item.text : item.answer;
       if (!prompt && !source) continue;
       let marker = prompt ? "›" : "•";
@@ -316,8 +400,75 @@ export async function transcriptLines(items, columns, pause) {
       }
       rows.push({ text: "", prompt, marker: "" });
     }
+    // A turn with only a final answer has a timestamp below it, no toggle.
+    if (item.work && !item.work.expandable) rows.push({ text: item.work.label, marker: "", muted: true }, {});
   }
-  return { starts, rows };
+  return { starts, rows, slots };
+}
+
+// Build only the clicked turn or tool. Tool titles occupy a single row.
+// Outputs are literal text, so keep fences, indentation and Markdown intact.
+export async function workLines(ordinal, data, columns, pause) {
+  const rows = [], slots = [];
+  const output = typeof data === "string";
+  let budget = 0;
+  for (const step of output ? [{ text: data }] : data) {
+    if (step.tool) {
+      const row = { text: step.text, indent: 4, marker: "", muted: true };
+      if (step.detail != null) {
+        slots.push(rows.length);
+        Object.assign(row, { key: "tool-" + ordinal + "-" + step.detail, ordinal, detail: step.detail });
+      }
+      rows.push(row);
+      budget += step.text.length + 16;
+    } else {
+      if (!output) rows.push({});
+      let marker = output ? "" : "•";
+      for (const text of messageLines(step.text, output, Math.max(4, columns - (output ? 6 : 0)))) {
+        if (text !== null) {
+          rows.push({ text, marker, indent: output ? 6 : 0, muted: output });
+          marker = "";
+        }
+        budget += (text?.length || 0) + 16;
+        if (budget >= 2048) {
+          if (!await pause()) return null;
+          budget = 0;
+        }
+      }
+    }
+    if (budget >= 2048) {
+      if (!await pause()) return null;
+      budget = 0;
+    }
+  }
+  return { rows, slots, columns };
+}
+
+// A fold only inserts rows below its header. Reuse all measured text and
+// move the downstream prompt offsets by exactly the inserted line counts.
+export function visibleTranscript(base, folds) {
+  if (!folds.size) return base;
+  const chunks = [], slots = [], starts = [];
+  let size = 0;
+  function append(block) {
+    let from = 0, prompt = 0;
+    function take(end) {
+      while (block.starts && block.starts[prompt] < end) starts.push(size + block.starts[prompt++] - from);
+      if (end > from) chunks.push(block.rows.slice(from, end));
+      size += end - from;
+      from = end;
+    }
+    for (const index of block.slots) {
+      slots.push(size + index - from);
+      const fold = folds.get(block.rows[index].key);
+      if (!fold?.open || !fold.block) continue;
+      take(index + 1);
+      append(fold.block);
+    }
+    take(block.rows.length);
+  }
+  append(base);
+  return { rows: [].concat(...chunks), starts, slots };
 }
 
 export function promptAt(starts, row) {

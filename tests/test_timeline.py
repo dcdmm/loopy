@@ -52,6 +52,71 @@ class CodexReader(unittest.TestCase):
         self.cwd = str(self.home / "示例 项目")
         fixture(self.home, self.cwd)
 
+    def timings(self):
+        with closing(sqlite3.connect(self.home / "thread_history_1.sqlite")) as db, db:
+            db.execute("ALTER TABLE thread_turns ADD COLUMN duration_ms INTEGER")
+            db.execute("ALTER TABLE thread_turns ADD COLUMN completed_at INTEGER")
+            db.execute("ALTER TABLE thread_turns ADD COLUMN status TEXT")
+            db.execute("UPDATE thread_turns SET duration_ms=80625, completed_at=1796883530, status='completed'")
+            db.execute("UPDATE thread_turns SET status='inProgress' WHERE final_agent_item_id IS NULL")
+            db.execute("DELETE FROM thread_items WHERE turn_id=1 AND item_id IN (2,4)")
+            db.execute("UPDATE thread_items SET item_json=? WHERE turn_id=0 AND item_id=4",
+                       (json.dumps(dict(command="/bin/bash -lc 'echo test'", aggregatedOutput="output", exitCode=0)),))
+            db.executemany("INSERT INTO thread_items VALUES(?,?,?,?,?,?)", [
+                (THREAD, 5, 0, 5, "reasoning", '{"content":"private"}'),
+                (THREAD, 6, 0, 6, "mcpToolCall", '{"server":"test","tool":"list","arguments":"private"}'),
+                (THREAD, 7, 0, 7, "fileChange", '{"changes":[{"path":"folder/a.js","diff":"+change"}]}'),
+                (THREAD, 15, 1, 5, "reasoning", '{"content":"private"}'),
+                (THREAD, 16, 1, 6, "agentMessage", '{"phase":"final_answer","text":"obsolete"}'),
+                (THREAD, 17, 1, 7, "agentMessage", '{"phase":"commentary","text":""}'),
+            ])
+
+    def test_only_turns_with_visible_activity_get_an_arrow(self):
+        self.timings()
+        items = reader.read(self.home, THREAD, self.cwd, True)
+        self.assertTrue(items[0]["work"]["label"].startswith("Worked for 1m 20s • "))
+        self.assertTrue(items[0]["work"]["expandable"])
+        self.assertFalse(items[1]["work"]["expandable"])
+        self.assertNotIn("work", items[-1])
+        self.assertNotRegex(str(items), "echo test|output|change|working|private")
+        self.assertNotIn("work", reader.read(self.home, THREAD, self.cwd)[0])
+        prompts = reader.read(self.home, THREAD, self.cwd, inline=True)
+        self.assertTrue(prompts[0]["foldable"])
+        self.assertFalse(prompts[1]["foldable"])
+        self.assertNotRegex(str(prompts), "echo test|output|working|private|回复")
+
+    def test_resumed_history_keeps_whole_turns_across_many_native_item_pages(self):
+        self.timings()
+        with closing(sqlite3.connect(self.home / "thread_history_1.sqlite")) as db, db:
+            db.executemany("INSERT INTO thread_items VALUES (?,?,?,?,?,?)", [
+                (THREAD, 5000 + i, 122, "cmd" + str(i), "commandExecution",
+                 json.dumps({"command": "private command", "aggregatedOutput": "private output"}))
+                for i in range(1400)])
+        items = reader.read(self.home, THREAD, self.cwd, transcript=True)
+        self.assertEqual(len(items), 124)
+        self.assertEqual(items[-2]["text"], "问题 123 🐧")
+        self.assertTrue(items[-2]["work"]["expandable"])
+        self.assertTrue(items[-2]["answer"].startswith("第 **123**"))
+        self.assertTrue(items[0]["work"]["expandable"])
+        self.assertNotRegex(str(items), "working|private|echo test|send_user_message")
+        self.assertNotIn("work", items[-1])
+        self.assertIn("Worked for <1s", reader.timing("completed", 500, 1796883530))
+
+    def test_work_and_tool_output_are_loaded_one_level_at_a_time(self):
+        self.timings()
+        def expand(ordinal, detail=None):
+            return reader.read(self.home, THREAD, self.cwd, ordinal=ordinal, detail=detail)
+        rows = expand(1)
+        self.assertEqual([r["text"] for r in rows], ["working", "Ran echo test", "Called test.list", "Edited a.js"])
+        self.assertNotRegex(str(rows), "private|output|change|回复")
+        self.assertEqual(expand(1, rows[1]["detail"]), "output\nExit code 0")
+        self.assertEqual(expand(1, rows[3]["detail"]), "folder/a.js\n+change")
+        self.assertIsNone(expand(11, 4))
+        self.assertIsNone(expand(1, 5))
+        self.assertIsNone(expand(1, 6))
+        self.assertIsNone(reader.read(self.home, THREAD, self.cwd + "-other", ordinal=1))
+        self.assertEqual(expand(2), [])
+
     def test_list_is_thread_scoped_and_omits_responses_and_control_messages(self):
         prompts = reader.read(self.home, THREAD, self.cwd)
         self.assertEqual(len(prompts), 124)
@@ -71,11 +136,14 @@ class CodexReader(unittest.TestCase):
         self.assertIsNone(reader.read(self.home, THREAD, self.cwd + "-other", transcript=True))
 
     def test_steering_keeps_both_prompts_but_only_one_final_reply(self):
+        self.timings()
         with closing(sqlite3.connect(self.home / "thread_history_1.sqlite")) as db, db:
             db.execute("INSERT INTO thread_items VALUES(?,?,?,?,?,?)",
                        (THREAD, 2, 0, 9, "userMessage", json.dumps({"content": [{"type": "text", "text": "补充"}]})))
         items = reader.read(self.home, THREAD, self.cwd, transcript=True)
         self.assertEqual(items[0]["answer"], "")
+        self.assertNotIn("work", items[0])
+        self.assertTrue(items[1]["work"]["expandable"])
         self.assertEqual(items[1]["text"], "补充")
         self.assertTrue(items[1]["answer"].startswith("第 **1**"))
 

@@ -29,6 +29,225 @@ function codexScreen() {
   return screen;
 }
 
+const recent = [
+  { label: "Worked for 2m 0s • 11:27", expandable: true },
+  { label: "Worked for 3m 10s • Dec 17 at 21:16", expandable: true },
+];
+function partialScreen() {
+  return [
+    "    ▸ Ran echo test", "• 检查完成", "", "• 上一轮回复", "", "  " + recent[1].label,
+    "", "› 继续", "", "▸ " + recent[0].label, "", "• 最后一轮回复", "", "",
+    "› Ask Codex to do anything", "", "  model · ~", "  ← for agents · ? for shortcuts",
+  ].map(s => row(s));
+}
+
+function beginningScreen() {
+  const screen = partialScreen();
+  screen[1] = row("  >_ OpenAI Codex (v0.178.0)");
+  screen[12] = row(turns.BACK_TO_BOTTOM);
+  screen[17] = row("  enter/esc latest · ? shortcuts");
+  return screen;
+}
+
+const projected = [
+  { text: "之前", ordinal: 1, answer: "上一轮回复", work: recent[1] },
+  { text: "继续", ordinal: 2, answer: "最后一轮回复", work: recent[0] },
+];
+
+test("attach only to an idle local transcript matching the complete thread", () => {
+  const check = (screen, items = projected) => turns.codexViewport(read(screen), items);
+  assert.equal(check(partialScreen()), 18);
+  assert.equal(check(partialScreen().slice(7)), 11);
+  assert.equal(check(partialScreen(), projected.slice(1)), false);
+  assert.equal(check(partialScreen(), [{ ...projected[1], answer: "" }]), false);
+  assert.equal(check(lines(34).map(() => row())), null);
+  const resuming = lines(20);
+  resuming[2] = row("  Resuming session…");
+  assert.equal(check(resuming), null);
+  const narrow = partialScreen();
+  narrow[17] = row("  ← for agents");
+  assert.equal(check(narrow), 18);
+  for (const [i, value] of [
+    [0, "▾ Ran echo test"], [9, "▾ " + recent[0].label],
+    [9, "▸ Worked for 4s • 11:27"], [12, turns.BACK_TO_BOTTOM], [14, "  /resume"],
+    [17, "  Earlier messages available. enter/esc latest · ? shortcuts"],
+    [17, "  ⚠ 1 warning · f2 to view"],
+  ]) {
+    const screen = partialScreen();
+    screen[i] = row(value);
+    assert.equal(check(screen), false, value);
+  }
+});
+
+test("history leaves the native composer, multiline draft and pickers visible", () => {
+  const screen = partialScreen();
+  assert.deepEqual(turns.composerRows(read(screen), 18), { total: 18, reserve: 5 });
+  screen.splice(15, 0, row("two"), row("three"), row("four"));
+  assert.deepEqual(turns.composerRows(read(screen), 18), { total: 21, reserve: 8 });
+  const menu = partialScreen();
+  menu[14] = row("› /");
+  menu.splice(13, 0, row("› /model   select"), row("  /resume  resume"), row("  /ide     connect"));
+  assert.deepEqual(turns.composerRows(read(menu), menu.length), { total: 21, reserve: 8 });
+  assert.deepEqual(turns.composerRows(read(lines(36)), 36), { total: 36, reserve: 36 });
+});
+
+test("both clipped and already folded pages use one in-place list, no terminal keys or layout switch", async () => {
+  const layout = JSON.parse(readFileSync(new URL("../layouts/loopy.json", import.meta.url)));
+  for (const screen of [partialScreen(), [...lines(7), ...partialScreen().slice(7)]]) {
+    const { cx, settle } = events(), actions = [];
+    const here = { ...focus, tab: "tab" };
+    const full = { ...pane, tab: "tab", scroll: null, cwd: "/root", title: "Demo", status: "idle" };
+    const term = { address: "t1", turn: 0, foreground: { name: "codex", cwd: "/project", argv: ["codex", "resume", thread] } };
+    const model = turns.target(here, [full], [term]);
+    let fire, tick, split = false, found = true, paint, props = {};
+    cx.timer.after = (_ms, f) => { fire = f; return { cancel() {} }; };
+    cx.timer.every = (_ms, f) => { tick = f; return { cancel() { tick = null; } }; };
+    const ids = new Map(), el = testElements(ids), settings = () => ({ zoom: 1.2 });
+    const { Transcript } = functionsFrom(new URL("../mods/loopy-timeline/transcript.js", import.meta.url), {
+      ...turns, settings, div: el, h_flex: el, Scrollbar: { vertical: el },
+      VirtualListScrollHandle: { new: () => ({
+        viewport_size: () => ({ height: 36 }), content_size: () => ({ height: 288 }),
+        scroll_to_bottom() { actions.push("end"); }, scroll_to_item(i) { actions.push(i); },
+      }) },
+      v_virtual_list(_id, count, _height, _key, render) {
+        assert.equal(render({ start: 0, end: count }).length, count);
+        return el();
+      },
+    }, ["Transcript"]);
+    const { Timeline } = functionsFrom(new URL("../mods/loopy-timeline/main.js", import.meta.url), {
+      ...turns, View: class {}, Transcript, div: el, theme: () => ({}),
+      props: () => props, checking: () => false, focused: () => here,
+      panes: () => split ? [full, { tab: "tab", pane: "q" }] : [full], terminals: () => [term],
+      layout: () => layout, settings,
+      window: { viewport_size: () => ({ width: 1320, height: 900 }) },
+      VirtualListScrollHandle: { new: () => ({ scroll_to_item() {} }) },
+      terminalRows: (_id, i, n) => read(screen)(i, n),
+      openOverlay(spec) {
+        assert.equal(spec.frame, "none");
+        assert.equal(spec.at.x, 340 * 1.2);
+        assert.equal(spec.at.y, 78 * 1.2);
+        assert.equal(spec.width, 752);
+        assert.ok(spec.height < 750 - 78 - 30 - 120);
+        assert.deepEqual(Object.keys(spec.props), ["historyLayer"]);
+        actions.push("mount");
+        props = spec.props;
+        return "overlay";
+      },
+      closeOverlay(id) { assert.equal(id, "overlay"); actions.push("close"); },
+      codexHistory: async (session, _live, _inline, snapshot) => {
+        assert.equal(session.cwd, "/project");
+        actions.push(snapshot ? "snapshot" : "read");
+        return found ? { thread, prompts: projected, items: projected } : null;
+      },
+      run(name) { assert.fail(name); },
+    }, ["Timeline"]);
+    const mod = new Timeline();
+    mod.init();
+    function start() { mod.reset(model.key); mod.schedule(model, cx); }
+    start();
+    assert.deepEqual(actions, [], "native screen stays visible before the read");
+    fire(cx);
+    await settle();
+    assert.deepEqual(actions.splice(0), ["snapshot", "mount"]);
+    assert.equal(mod.layer.items, projected);
+    assert.equal(mod.layer.index, 1);
+    // One render only. Herdr need not redraw an overlay when its rail refreshes.
+    const panel = new Timeline();
+    const panelCx = {
+      focus_handle: () => ({}), notify() {}, spawn() { assert.fail("late first layout"); },
+      timer: { every(_ms, fn) { paint = fn; return { cancel() {} }; } },
+    };
+    panel.init({}, panelCx);
+    panel.render(panelCx);
+    props = {};
+    const { reader } = panel;
+    assert.ok(ids.has("codex-folded"));
+    assert.equal(reader.count, reader.plan.rows.length);
+    assert.equal(reader.plan.slots.length, 2);
+    assert.ok(reader.plan.rows.some(r => r.text === "最后一轮回复"));
+    assert.deepEqual(actions.splice(0), ["end"]);
+    mod.jump(model.key, mod.items[0], cx);
+    paint(panelCx);
+    tick(cx);
+    assert.equal(mod.layer.index, 0);
+    mod.jump(model.key, mod.items[1], cx);
+    paint(panelCx);
+    assert.deepEqual(actions.splice(0), [0, "end"]);
+    mod.schedule({ ...model, status: "done" }, cx);
+    assert.equal(mod.layer.view.reader, reader);
+    assert.deepEqual(actions, []);
+    mod.schedule({ ...model, status: "working" }, cx);
+    assert.equal(tick, null);
+    assert.deepEqual(actions.splice(0), ["close"]);
+    split = true;
+    start();
+    assert.deepEqual(actions, []);
+    split = false;
+    found = false;
+    start();
+    fire(cx);
+    await settle();
+    assert.deepEqual(actions.splice(0), ["snapshot"]);
+    assert.equal(mod.layer, null);
+    start();
+    mod.reset("another");
+    assert.deepEqual(actions, []);
+  }
+});
+
+test("late or failed layout never covers a changed Codex screen", async () => {
+  for (const change of ["scroll", "selection", "working", "turn", "tab", "failed", "empty"]) {
+    const screen = partialScreen(), { cx, settle } = events();
+    const here = { ...focus, tab: "tab" };
+    const full = { ...pane, scroll: null, cwd: "/project", title: "Demo", status: "idle" };
+    const term = { address: "t1", turn: 0 };
+    const model = turns.target(here, [full], [term]);
+    let finish;
+    const mod = view(new URL("../mods/loopy-timeline/main.js", import.meta.url), {
+      ...turns, focused: () => here, panes: () => [full], terminals: () => [term],
+      settings: () => ({}), terminalRows: (_id, i, n) => read(screen)(i, n),
+      transcriptLines: () => new Promise(resolve => { finish = resolve; }),
+    });
+    mod.fit = () => assert.fail("stale overlay for " + change);
+    mod.layer = { ...here, id: "t1", width: 850 };
+    mod.attach(model, { thread, items: projected }, cx);
+    if (change === "scroll") screen[12] = row(turns.BACK_TO_BOTTOM);
+    if (change === "selection") here.selection = true;
+    if (change === "working") full.status = "working";
+    if (change === "turn") term.turn++;
+    if (change === "tab") mod.reset("other");
+    if (change === "failed") finish(Promise.reject(Error("interrupted")));
+    else finish({ rows: change === "empty" ? [] : [{ text: "old" }] });
+    await settle();
+    assert.equal(mod.layer, null, change);
+  }
+});
+
+test("a long transcript is folded from the newest row to the first before any scrolling", async () => {
+  const entries = Array.from({ length: 500 }, (_, i) => ({
+    ordinal: i, text: "问题 " + i, answer: "回答 " + i, work: recent[0],
+  }));
+  const base = await turns.transcriptLines(entries, 96, async () => true);
+  const plan = turns.visibleTranscript(base, new Map());
+  let count = 0;
+  for (let end = plan.rows.length; end > 0; end -= 25) {
+    for (const line of plan.rows.slice(Math.max(0, end - 25), end).reverse()) {
+      if (line.key) assert.equal(line.key, "work-" + (499 - count++));
+    }
+  }
+  assert.equal(count, 500);
+});
+
+test("the composer may use an empty separator or a horizontal rule above a draft", () => {
+  const screen = beginningScreen();
+  assert.equal(turns.codexBackVisible(read(screen)), true);
+  screen[13] = row("─".repeat(160));
+  screen[14] = row("› 草稿");
+  assert.equal(turns.codexBackVisible(read(screen)), true);
+  screen[13] = row("not the input separator");
+  assert.equal(turns.codexBackVisible(read(screen)), false);
+});
+
 test("Codex only recognizes the native return hint above the input on a stable screen", () => {
   const screen = codexScreen();
   assert.equal(turns.codexBackVisible(read(screen)), true);
@@ -79,7 +298,7 @@ test("the target follows the focused terminal, never another agent in the same p
   assert.notEqual(instance(1).key, instance(2).key);
 });
 
-test("fullscreen Codex leaves native folding in place and jumps only on a prompt click", async () => {
+test("without a verified idle snapshot Codex stays native until a prompt click", async () => {
   const full = { ...pane, scroll: null, app: "codex", cwd: "/work/My project" };
   const here = { ...focus, space: "s" };
   const calls = [], { cx, settle } = events();
@@ -457,6 +676,20 @@ const thread = "11111111-2222-3333-4444-555555555555";
 const other = "22222222-2222-3333-4444-555555555555";
 const namedPane = { ...pane, title: "⠋ 修复时间轴 | loopy", cwd: "/home/loopy", status: "working" };
 
+test("the Codex resume picker can change projects without changing the shell's working directory", () => {
+  const shell = { ...namedPane, scroll: null, cwd: "/root" };
+  const pick = (name, cwd) => turns.target(focus, [shell], [{
+    address: "t1", cwd: shell.cwd, foreground: { name, cwd, argv: ["codex", "resume"] },
+  }]);
+  const resumed = pick("codex", "/home/loopy");
+  assert.equal(resumed.codex.cwd, "/home/loopy");
+  assert.equal(resumed.codex.thread, null);
+  assert.equal(turns.codexThread(resumed.codex, JSON.stringify({ id: thread, thread_name: "修复时间轴" })), thread);
+  assert.notEqual(pick("codex", "/root").key, resumed.key);
+  assert.equal(pick("pwsh.exe", "/other").codex.cwd, "/root");
+  assert.equal(pick("codex.exe", "C:\\projects\\app").codex.cwd, "C:\\projects\\app");
+});
+
 test("Codex resolves only an explicit resume ID or a unique, up-to-date local title", () => {
   const here = (title, argv) => turns.target(focus, [{ ...namedPane, title }], [{ address: "t1", foreground: { argv } }]);
   const named = here(namedPane.title);
@@ -584,6 +817,7 @@ test("reader waits for measured width, cancels stale layouts and honors the late
   const { cx, settle } = events(), timers = new Set(), moves = [];
   const el = new Proxy({}, { get: () => () => el });
   const handle = {
+    offset: () => ({ y: 0 }),
     content_size: () => ({ height: 0 }), viewport_size: () => ({ height: 20 }),
     scroll_to_item: i => moves.push(i),
   };
@@ -601,7 +835,6 @@ test("reader waits for measured width, cancels stale layouts and honors the late
   render();
   assert.equal(reader.layout, null);
   reader.width = 900;
-  reader.height = 500;
   render();
   reader.width = 600;
   render();
@@ -644,6 +877,120 @@ test("the measured Windows row height keeps long jumps aligned in both direction
     reader.reveal(row);
     assert.equal(reader.top(), row);
   }
+});
+
+async function foldedReader(load) {
+  const { cx, settle } = events(), timers = new Set(), moves = [];
+  let click, rowKey, offset = 0, reads = 0;
+  const el = new Proxy({}, { get: (_, name) => arg => {
+    if (name === "on_item_click") click = arg;
+    return el;
+  } });
+  const handle = {
+    content_size: () => ({ height: 0 }), viewport_size: () => ({ height: 180 }),
+    offset: () => ({ y: offset }), scroll_to_item: i => moves.push(i),
+    scroll_to_bottom: () => moves.push("bottom"),
+  };
+  const { Transcript } = functionsFrom(new URL("../mods/loopy-timeline/transcript.js", import.meta.url), {
+    ...turns, codexWork: load, VirtualListScrollHandle: { new: () => handle }, Scrollbar: { vertical: () => el },
+    div: () => el, h_flex: () => el, svg: () => el, v_virtual_list(id, count, height, key, render) {
+      rowKey = key;
+      render({ start: 0, end: count });
+      return el;
+    },
+  }, ["Transcript"]);
+  cx.timer.after = (_ms, fn) => { timers.add(fn); return { cancel: () => timers.delete(fn) }; };
+  cx.timer.every = () => ({ cancel() {} });
+  const reader = new Transcript({ focus_handle: () => ({ focus() {} }) });
+  const items = [1, 6, 11].map(ordinal => ({
+    ordinal, text: "继续", work: { label: "Worked for 12s", expandable: ordinal !== 11 },
+    get answer() { reads++; return "最终答案 " + ordinal; },
+  }));
+  const render = () => reader.lines({}, 10, 20, 1, cx);
+  const flush = async () => {
+    await settle();
+    render();
+    for (const fn of timers) fn(cx);
+    timers.clear();
+  };
+  reader.open({ items, thread, cwd: "/project", index: 0 }, cx);
+  reader.width = 860;
+  render();
+  await flush();
+  moves.length = 0;
+  return { reader, cx, moves, render, flush, reads: () => reads, top: row => { offset = 20 * row; },
+    click: row => click(rowKey(row), cx), text: () => reader.plan.rows.map(r => r.text).join(" ") };
+}
+
+test("Worked for expands just the selected turn and tool, keeping the header and answer in place", async () => {
+  const calls = [];
+  const f = await foldedReader(async (...args) => {
+    calls.push(args);
+    return args[3] == null ? [{ text: "进度" }, { text: "Ran echo", tool: true, detail: 8 }] : "## raw **output**";
+  });
+  const { reader, click, cx, flush, text, moves } = f;
+  const base = reader.plan, button = base.slots[1];
+  assert.equal(base.slots.length, 2);
+  assert.match(text(), /Worked for 12s +最终答案 6.*最终答案 11 +Worked for 12s/);
+  f.top(button - 2);
+  click(base.rows.length - 2); // timing only
+  assert.deepEqual(calls, []);
+  click(button);
+  await flush();
+  assert.deepEqual(calls, [[thread, "/project", 6, undefined]]);
+  assert.match(text(), /进度 Ran echo +最终答案 6/);
+  assert.equal(reader.plan.starts[2], base.starts[2] + 3);
+  assert.equal(reader.plan.slots[1], button);
+  assert.equal(reader.top(), button - 2);
+  click(reader.plan.slots[2]);
+  await flush();
+  assert.deepEqual(calls[1], [thread, "/project", 6, 8]);
+  assert.ok(text().includes("## raw **output**"));
+  click(button);
+  await flush();
+  assert.doesNotMatch(text(), /进度|Ran echo|output/);
+  assert.deepEqual(reader.plan.starts, base.starts);
+  assert.equal(f.reads(), 3);
+  assert.deepEqual(moves, []);
+  reader.key("enter", cx);
+  await flush();
+  assert.equal(calls.length, 2);
+  assert.ok(text().includes("## raw **output**"));
+  reader.width = 440;
+  f.render();
+  await flush();
+  assert.equal(calls.length, 2);
+  assert.match(text(), /进度 Ran echo/);
+  reader.close();
+  assert.equal(reader.folds.size, 0);
+});
+
+test("late activity cannot reopen a closed fold, jump to an old turn or enter another thread", async () => {
+  let resolve, requests = 0;
+  const f = await foldedReader(() => { requests++; return new Promise(r => { resolve = r; }); });
+  const { reader, click, flush, text, cx } = f;
+  const [a, b] = reader.plan.slots;
+  click(a);
+  click(a);
+  resolve([{ text: "old" }]);
+  await flush();
+  assert.doesNotMatch(text(), /old/);
+  click(a);
+  await flush();
+  assert.equal(requests, 1);
+  assert.match(text(), /old/);
+  click(a);
+  await flush();
+  click(b);
+  reader.seek(2, cx);
+  const newer = { ...reader.session, thread: "other", index: 2 };
+  reader.open(newer, cx);
+  f.render();
+  resolve([{ text: "stale" }]);
+  await flush();
+  assert.equal(reader.index, 2);
+  assert.equal(reader.folds.size, 0);
+  assert.doesNotMatch(text(), /old|stale/);
 });
 
 test("inline jumps use one session, restore retained lines, and release history when changing tabs", async () => {
@@ -723,6 +1070,41 @@ test("a click after late Codex replay rechecks physical rows before opening loca
   assert.equal(timeline.items[0].row, 71);
 });
 
+test("a retained inline Codex turn with tools opens interactive history instead of inert rows", async () => {
+  const { cx, settle } = events(), actions = [];
+  const prompts = [{ ordinal: 12, text: "检查", foldable: true }];
+  const el = new Proxy({}, { get: () => () => el });
+  let transcript = false;
+  const { Timeline } = functionsFrom(new URL("../mods/loopy-timeline/main.js", import.meta.url), {
+    ...turns, View: class {}, props: () => ({ transcript }), focused: () => focus,
+    panes: () => [namedPane], terminals: () => [], checking: () => false, theme: () => ({}),
+    codexTranscript: async () => [{ ...prompts[0], answer: "done", work: { expandable: true } }],
+    terminalRows: () => assert.fail("an inert timestamp is not a fold target"),
+    run: (name, args) => actions.push([name, args.child]), VirtualListScrollHandle: { new: () => el },
+    div: () => el, h_flex: () => el, svg: () => el,
+    Transcript: class {
+      open(session) { this.session = session; }
+      seek(index) { this.index = index; }
+      render() { return el; }
+    },
+  }, ["Timeline"]);
+  const rail = new Timeline(), reader = new Timeline();
+  rail.init();
+  rail.reset(turns.target(focus, [namedPane], []).key);
+  rail.items = turns.codexItems(prompts, [{ text: "检查", row: 91 }]);
+  rail.history = { thread, prompts };
+  rail.jump(rail.key, rail.items[0], cx);
+  await settle();
+  transcript = true;
+  reader.init();
+  reader.rail = () => el;
+  reader.render(cx);
+  assert.equal(reader.reader.session.thread, thread);
+  reader.jump(reader.key, reader.items[0], cx);
+  assert.equal(reader.reader.index, 0);
+  assert.deepEqual(actions, [["layout.select", "codex-history"]]);
+});
+
 test("the rail maps spaces between ticks and compressed histories without touching outside padding", () => {
   assert.equal(turns.railIndex(0, 420, 0), -1);
   assert.equal(turns.railIndex(1, 420, 0), 0);
@@ -751,6 +1133,64 @@ function testElements(ids) {
   };
 }
 
+test("a jump near the last prompt shows real rows and only scrolling down to the end returns live", async () => {
+  const { cx, settle } = events(), ids = new Map(), element = testElements(ids);
+  const timers = new Set();
+  let track, extent = 0, offset = 0, exits = 0;
+  const height = 530.4;
+  const scroll = {
+    offset: () => ({ y: offset }), viewport_size: () => ({ height }), content_size: () => ({ height: extent }),
+    scroll_to_bottom() { offset = extent - height; },
+  };
+  const { Transcript } = functionsFrom(new URL("../mods/loopy-timeline/transcript.js", import.meta.url), {
+    ...turns, VirtualListScrollHandle: { new: () => scroll }, Scrollbar: { vertical: element }, settings: () => ({}),
+    div: element, h_flex: element, v_flex: element, svg: element,
+    codexWork: async () => [{ text: "检查中" }],
+    v_virtual_list(id, count, step) { extent = count * step; return element(); },
+  }, ["Transcript"]);
+  cx.timer.every = (_ms, fn) => { track = fn; return { cancel() {} }; };
+  cx.timer.after = (_ms, fn) => { timers.add(fn); return { cancel: () => timers.delete(fn) }; };
+  const reader = new Transcript({ focus_handle: () => ({ focus() {} }) });
+  const items = Array.from({ length: 141 }, (_, ordinal) => ({
+    ordinal, text: "问题 " + ordinal, answer: "回复", work: { label: "Worked for 1m", expandable: true },
+  }));
+  reader.open({ items, index: 139 }, cx);
+  reader.width = 1100;
+  const render = () => reader.render({}, () => exits++, cx);
+  const wheel = y => ids.get("codex-history").on_scroll_wheel({ delta: { y } }, cx);
+  render();
+  await settle();
+  render();
+  assert.equal(reader.count, reader.plan.rows.length);
+  assert.equal(extent, reader.plan.rows.length * 18);
+  wheel(-63); // Still awaiting the first measured layout.
+  for (const fn of timers) fn(cx);
+  track(cx);
+  assert.equal(offset + height, extent);
+  assert.ok(reader.top() < reader.plan.starts[139]);
+  assert.equal(reader.index, 139);
+  const fold = reader.plan.rows[reader.plan.slots[139]].key;
+  for (const open of [true, false]) {
+    reader.toggle(fold, cx);
+    await settle();
+    render();
+    track(cx);
+    assert.equal(reader.index, 139);
+    assert.equal(reader.atBottom(), !open);
+  }
+  wheel(63);
+  offset -= 60;
+  track(cx);
+  assert.equal(reader.index, turns.promptAt(reader.plan.starts, reader.top()));
+  wheel(-15);
+  assert.equal(exits, 0);
+  offset = extent - height - 0.4; // GPUI rounds to device pixels.
+  wheel(-63);
+  assert.equal(exits, 1);
+  reader.key("pagedown", cx, () => exits++);
+  assert.equal(exits, 2);
+});
+
 test("the history footer can return to the live terminal before messages finish loading", () => {
   const ids = new Map(), element = testElements(ids);
   const { Transcript } = functionsFrom(new URL("../mods/loopy-timeline/transcript.js", import.meta.url), {
@@ -762,7 +1202,7 @@ test("the history footer can return to the live terminal before messages finish 
   reader.session = { items: [{ text: "之前" }, { text: "最后" }] };
   reader.index = 0;
   let exits = 0;
-  reader.render({}, element(), () => exits++, cx);
+  reader.render({}, () => exits++, cx);
   const footer = ids.get("codex-bottom");
   assert.equal(footer.text, "↓ Back to bottom · esc");
   assert.equal(footer.on_mouse_move, undefined);
