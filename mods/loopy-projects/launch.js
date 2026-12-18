@@ -5,11 +5,16 @@ const owner = Symbol.for("loopy-projects.launcher");
 
 // Check the active distro once, without exporting its dotfiles to the UI.
 // Leave custom shells and machines without the standard installers alone.
+const nvmHome = 'export NVM_DIR="$HOME/.nvm"';
+const nvmXdg = 'export NVM_DIR="$([ -z "${XDG_CONFIG_HOME-}" ] && printf %s "${HOME}/.nvm" || printf %s "${XDG_CONFIG_HOME}/nvm")"';
 const probe = [
   'case "$SHELL" in /bin/bash|/usr/bin/bash) ;; *) exit 1;; esac',
   'test ! -e "${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core/config.toml" || exit 1',
   'test -f "$HOME/.bashrc" && test ! -L "$HOME/.bashrc" || exit 1',
-  '/usr/bin/grep -q "^# >>> conda initialize >>>$" "$HOME/.bashrc" || exit 1',
+  // Only look for a load command directly after a known NVM declaration.
+  '/usr/bin/grep -Fqx "# >>> conda initialize >>>" "$HOME/.bashrc" ||',
+  `  /usr/bin/grep -Fx -A 1 -e '${nvmHome}' -e '${nvmXdg}' "$HOME/.bashrc" |`,
+  String.raw`  /usr/bin/grep -Eq '^\[ -s "\$NVM_DIR/nvm\.sh" \] && \\?\. "\$NVM_DIR/nvm\.sh"([[:blank:]]+#.*)?[[:blank:]]*$' || exit 1`,
   'case "$1" in /*) rc=$1;; *) rc=$(/usr/bin/wslpath -u "$1") || exit 1;; esac',
   'test -r "$rc" && printf "%s" "$rc"',
 ].join("\n");

@@ -21,7 +21,7 @@
 - **原生 Windows** 安装 Git for Windows，再运行 `winget install BurntSushi.ripgrep.MSVC`。
 - **WSL Ubuntu** 运行 `sudo apt install git ripgrep`。**WSL 下删除文件无法撤销，不进 Windows 回收站。**
 
-在 WSL 下，Loopy 顶部 **+** 菜单和终端右键菜单可加速新建 Bash 终端及启动常用 Agent。插件只在本次进程中优化匹配的 Conda、NVM 初始化，不改公共启动文件。原生快捷键和新建项目沿用 Herdr 启动方式。
+WSL 下，通过 Loopy 顶部 **+** 或终端右键菜单启动 Bash 和常用 Agent 时，首次按原流程分别验证 Conda 和 NVM，后续自动加速。验证记录保存在 `$XDG_CACHE_HOME/loopy/wsl-bash`（默认 `~/.cache/loopy/wsl-bash`），不改公共启动文件。升级后自动重新验证，遇到自定义配置时沿用原流程，项目的 `.nvmrc` 由 NVM 处理。原生快捷键和新建项目不受影响。
 
 Files 只绘制可见行和附近几行。有 Python 3 时，本机目录由同一进程批量读取和预读，空闲 45 秒后退出。进程不监听网络端口，缺少 Python 时自动回退。
 

@@ -1,9 +1,64 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { functionsFrom } from "./mod-view.mjs";
 
 const file = new URL("../mods/loopy-projects/launch.js", import.meta.url);
 const rc = "/mnt/c/Program Files/Herdr/mods/loopy-projects/startup.bash";
+
+test("WSL probe recognizes Conda and NVM independently without sourcing Bash startup", {
+  skip: !existsSync("/bin/sh"),
+}, t => {
+  const { probe } = functionsFrom(file, {}, ["probe"]);
+  const home = mkdtempSync(join(tmpdir(), "loopy-launch-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const script = join(home, "plugin startup.bash"), bashrc = join(home, ".bashrc");
+  writeFileSync(script, "");
+  const check = (enabled, overrides = {}) => {
+    const result = spawnSync("/bin/sh", ["-c", probe, "loopy", script], {
+      cwd: home, encoding: "utf8", timeout: 3000,
+      env: { HOME: home, SHELL: "/bin/bash", PATH: "/usr/bin:/bin", ...overrides },
+    });
+    assert.equal(result.status, enabled ? 0 : 1, result.stderr || result.error?.message);
+    assert.equal(result.stdout, enabled ? script : "");
+  };
+  const conda = "# >>> conda initialize >>>";
+  const standard = 'export NVM_DIR="$HOME/.nvm"';
+  const xdg = 'export NVM_DIR="$([ -z "${XDG_CONFIG_HOME-}" ] && printf %s "${HOME}/.nvm" || printf %s "${XDG_CONFIG_HOME}/nvm")"';
+  const load = '[ -s "$NVM_DIR/nvm.sh" ] && \\. "$NVM_DIR/nvm.sh"';
+  const set = contents => writeFileSync(bashrc, "echo must-not-run\n" + contents + "\n");
+  check(false);
+  set(conda);
+  check(true);
+  for (const declaration of [standard, xdg]) {
+    for (const line of [load, load.replace("\\.", ".")]) {
+      set(declaration + "\n" + line);
+      check(true);
+      set(declaration + "\n" + line + "  # This loads nvm");
+      check(true, { SHELL: "/usr/bin/bash", XDG_CONFIG_HOME: join(home, "config") });
+    }
+  }
+  set([conda, standard, load].join("\n"));
+  check(true);
+  check(false, { SHELL: "/bin/zsh" });
+  const config = join(home, "custom");
+  mkdirSync(join(config, "herdr-core"), { recursive: true });
+  writeFileSync(join(config, "herdr-core", "config.toml"), 'shell = ["nu"]');
+  check(false, { XDG_CONFIG_HOME: config });
+  for (const contents of ["", standard, load, "# " + standard + "\n" + load,
+    standard + "\n# " + load, standard + "\n" + load + "; echo custom",
+    'export NVM_DIR="/custom"\n' + load]) {
+    set(contents);
+    check(false);
+  }
+  writeFileSync(join(home, "linked"), conda + "\n");
+  rmSync(bashrc);
+  symlinkSync("linked", bashrc);
+  check(false);
+});
 
 async function host(wsl = "Ubuntu", path = rc) {
   const config = { wsl };
