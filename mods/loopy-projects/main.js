@@ -3,6 +3,8 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, ScrollHandle } from "gpui-base";
 import { agents, checking, focused, layout, layoutOptions, panes, props, run, setAgentOrder, settings, shared, spaces, terminals, theme, window } from "herdr";
+import { Launcher, launchTab } from "./launch.js";
+import { LaunchMenu } from "./launch-menu.js";
 import { ActivityBar, listenForActions, paletteHeader, takeAction } from "./activity.js";
 import { SpaceList, projectMark } from "./spaces.js";
 import { projectTree, noteKey, jump, walk, titles } from "./tree.js";
@@ -50,7 +52,14 @@ function indicator(t, state, count) {
 export default class Projects extends View {
   init(_props, cx) {
     const options = props();
-    if (options?.note) this.overlay = new Note(options);
+    if (options?.launchTicket) {
+      this.overlay = { render: t => div().size_full().bg(t.background)
+        .when(!!this.launchFailed, el => el.p(12).text_color(t.muted).child("Launch interrupted. Close this tab and try again.")) };
+      launchTab(options.launchTicket, cx, () => { this.launchFailed = true; });
+      return;
+    }
+    if (options?.launchMenu) this.overlay = new LaunchMenu(cx);
+    else if (options?.note) this.overlay = new Note(options);
     else if (options?.projectMenu) this.overlay = new ProjectMenu(options, cx);
     else if (options?.target?.terminal) this.overlay = new TerminalColorMenu(options, cx);
     else if (options?.iconPicker) this.overlay = new IconPicker(options);
@@ -59,6 +68,7 @@ export default class Projects extends View {
       if (this.popupId != null) (globalThis[popupKey] ??= new Set()).add(this.popupId);
       return;
     }
+    if (options?.activity && !checking()) this.launcher = new Launcher(cx);
     if (!checking()) listenForActions(cx);
     if (options?.activity) { this.overlay = new ActivityBar(); return; }
     if (options?.paletteHeader) { this.overlay = { render: paletteHeader }; return; }
@@ -71,6 +81,7 @@ export default class Projects extends View {
   }
 
   async close() {
+    this.launcher?.close();
     // Herdr also calls close for Escape and clicks outside the popup.
     if (this.popupId != null) globalThis[popupKey]?.delete(this.popupId);
   }

@@ -41,7 +41,8 @@ function host() {
   };
   const colors = functionsFrom(file("terminal-colors"), api, ["terminalColors", "openTerminalColors"]);
   const { PALETTE } = functionsFrom(file("spaces"), {}, ["PALETTE"]);
-  const { TerminalColorMenu } = functionsFrom(file("menu"), { ...api, ...colors, PALETTE }, ["TerminalColorMenu"]);
+  const { startTerminal } = functionsFrom(file("launch"), api, ["startTerminal"]);
+  const { TerminalColorMenu } = functionsFrom(file("menu"), { ...api, ...colors, PALETTE, startTerminal }, ["TerminalColorMenu"]);
   const popup = props => new TerminalColorMenu({ ...props, overlay: 1 }, cx);
   const menu = terminal => popup({ tab: "session", target: { terminal, pane: current.find(p => p.terminal === terminal)?.pane } });
   return { store, current, settings, opened, closed, cx, ids, labels, pictures, menu, popup, commands,

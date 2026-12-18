@@ -4,6 +4,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { agents, closeOverlay, keys, openOverlay, panes, run, setShared, shared, spaces, terminals, window } from "herdr";
 import { checkout, markFill, PALETTE } from "./spaces.js";
 import { icon } from "./card.js";
+import { startTerminal } from "./launch.js";
 import { formatShortcut } from "./shortcut.js";
 import { openIcons } from "./icons.js";
 import { terminalColors } from "./terminal-colors.js";
@@ -51,7 +52,8 @@ class ColorMenu {
     return {
       label, glyph, separated: action.endsWith(".close"),
       hint: formatShortcut(binding?.keys, window()?.platform === "macos"),
-      click: () => this.finish(() => run(action, args)),
+      click: () => this.finish(() => action === "tab.new" || action === "pane.split"
+        ? startTerminal(action, args) : run(action, args)),
     };
   }
 
