@@ -134,6 +134,17 @@ test("automatic comparison leaves room for code after the gutters at the actual 
   assert.equal(viewer.layout(), "split");
 });
 
+test("Lark Plus fits two 32-column Git views at 653 px", () => {
+  const { fit, GitDiff } = functionsFrom(src("main"), {
+    review, View: class {}, settings: () => ({ font_size: 14, font_family: "Loopy Lark Plus SC" }),
+  }, ["fit", "GitDiff"]);
+  fit();
+  const viewer = Object.assign(new GitDiff(), { size: { width: 652 }, groups: [], mode: "auto", doc: {} });
+  assert.equal(viewer.layout(), "unified");
+  viewer.size.width = 653;
+  assert.equal(viewer.layout(), "split");
+});
+
 test("graph metadata moves below the log in small panes without consuming the subject column", () => {
   for (const width of [280, 460, 580, 640, 919, 920, 1280, 1800]) {
     const { side, author, date, sha, track } = graphLayout(width, 700, 48);

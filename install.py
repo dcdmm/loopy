@@ -1,6 +1,7 @@
 """Install Loopy into Windows Herdr Desktop from Windows or WSL."""
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -13,6 +14,11 @@ ROOT = Path(__file__).resolve().parent
 MODS = ("better-icons", "file-editor", "project-search", "git-diff", "file-explorer",
         "loopy-usage", "loopy-projects", "loopy-timeline")
 PI_EXTENSION = ROOT / "pi/loopy-timeline.js"
+FONT_FILES = {
+    "LoopyLarkPlusSC-OFL.txt": "d204b8f64bd4160f3e69bab087a6f9828841e903d7f7a897645cb897029e0f9f",
+    "LoopyLarkPlusSC-Regular.ttf": "7f84ae0be33e6b7945bceca0407f3677beb92f7fe45867a7dae250e1bf415bde",
+    "LoopyLarkPlusSC-Bold.ttf": "f7c04b2e052a25e7a73abeddfdf116740423432ad2669ce45da18e3f94b4029b",
+}
 
 
 def herdr_home():
@@ -42,6 +48,69 @@ def merge_keys(keys):
             else:
                 section[key] = action
     return json.dumps(current, ensure_ascii=False, indent=2) + "\n"
+
+
+def font_digest(path):
+    # Older local copies of the license differ only in trailing whitespace.
+    if path.suffix == ".txt":
+        lines = path.read_bytes().splitlines()
+        return hashlib.sha256(b"\n".join(line.rstrip() for line in lines) + b"\n").hexdigest()
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def add_fonts(app, stage):
+    # Only Herdr loads this directory. Verify both faces and the license before
+    # publishing anything, including on a machine with existing private fonts.
+    fonts = app / "fonts"
+    if fonts.is_symlink() or (fonts.exists() and not fonts.is_dir()):
+        raise SystemExit(f"无法使用 Herdr 私有字体目录 {fonts}")
+    pending = []
+    for name, expected in FONT_FILES.items():
+        source, target = ROOT / "fonts" / name, fonts / name
+        if not source.is_file() or font_digest(source) != expected:
+            raise SystemExit(f"字体包缺失或损坏，请重新下载完整仓库。{name}")
+        if target.is_symlink() or target.exists():
+            if target.is_symlink() or not target.is_file() or font_digest(target) != expected:
+                raise SystemExit(f"已有同名文件且内容不同，已停止安装。{target}")
+            continue
+        shutil.copyfile(source, stage / name)
+        pending.append(target)
+    fonts.mkdir(exist_ok=True)
+    for target in pending:
+        (stage / target.name).rename(target)
+
+
+def install_font(app):
+    """Upgrade an existing Loopy layout without reinstalling mods or shortcuts."""
+    layout = app / "layouts/loopy.json"
+    if layout.is_symlink() or not layout.is_file():
+        raise SystemExit(f"请先安装 Loopy，未找到可更新的布局 {layout}")
+    original = layout.read_bytes()
+    current = json.loads(original.decode("utf-8-sig"))
+    if not isinstance(current, dict) or current.get("id") != "root":
+        raise SystemExit(f"无法识别 Loopy 布局，已保留原文件。{layout}")
+    option = json.loads((ROOT / "layouts/loopy.json").read_text(encoding="utf-8"))["options"]["loopy_font"]
+    options = current.setdefault("options", {})
+    if not isinstance(options, dict) or ("loopy_font" in options and options["loopy_font"] != option):
+        raise SystemExit(f"布局选项冲突，已保留原文件。{layout}")
+
+    with tempfile.TemporaryDirectory(dir=app, prefix=".loopy-") as tmp:
+        stage = Path(tmp)
+        update = "loopy_font" not in options
+        if update:
+            options["loopy_font"] = option
+            data = json.dumps(current, ensure_ascii=False, indent=2) + "\n"
+            (stage / layout.name).write_text(data, encoding="utf-8")
+        add_fonts(app, stage)
+        if update:
+            if layout.read_bytes() != original:
+                raise SystemExit("布局已被修改，请退出 Herdr 后重试。")
+            (stage / layout.name).replace(layout)
+    print("Loopy Lark Plus SC 已就绪，可在 Settings → Look 中切换。")
 
 
 def install_pi(profile):
@@ -109,6 +178,7 @@ def install(app):
             for notice in ("LICENSE", "NOTICE"):
                 shutil.copyfile(ROOT / notice, dest / notice)
 
+        add_fonts(app, stage)
         (app / "mods").mkdir(exist_ok=True)
         theme.parent.mkdir(exist_ok=True)
         shutil.copyfile(keys, backup)
@@ -122,10 +192,14 @@ def install(app):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="安装 Loopy 到 Windows 版 Herdr Desktop")
-    parser.add_argument("--pi", action="store_true", help="仅安装当前环境的 Pi 时间轴扩展")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--pi", action="store_true", help="仅安装当前环境的 Pi 时间轴扩展")
+    mode.add_argument("--font", action="store_true", help="仅给已有的 Loopy 布局安装 Lark Plus 字体和开关")
     args = parser.parse_args()
     try:
-        if args.pi:
+        if args.font:
+            install_font(herdr_home())
+        elif args.pi:
             if not install_pi(Path.home()):
                 raise SystemExit("请先启动一次 Pi，并检查 ~/.pi/agent/extensions 目录。")
         else:

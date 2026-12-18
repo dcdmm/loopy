@@ -178,7 +178,8 @@ export const BACK_TO_BOTTOM = "↓ Back to bottom · esc";
 export function transcriptMetrics(settings) {
   const size = Number(settings.font_size) || 14;
   const font = settings.font_family || settings.font || "JetBrains Mono";
-  const cell = size * (font === "Loopy Mono SC" ? 500 / 833 : font === "Inconsolata" ? 0.51 : 0.61);
+  const loopy = font === "Loopy Mono SC" || font === "Loopy Lark Plus SC";
+  const cell = size * (loopy ? 500 / 833 : font === "Inconsolata" ? 0.51 : 0.61);
   const height = Math.round(size * 1.3 * (settings.terminal_line_height || 1));
   return { size, font, cell, height, zoom: settings.zoom || 1 };
 }

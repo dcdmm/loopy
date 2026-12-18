@@ -1,1 +1,3 @@
 mods/loopy-projects/startup.bash text eol=lf
+fonts/*.ttf binary
+fonts/*-OFL.txt text eol=lf

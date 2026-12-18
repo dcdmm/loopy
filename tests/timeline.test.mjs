@@ -21,6 +21,12 @@ const scroll = { offset: 100, len: 20, from_bottom: 80, total: 200 };
 const focus = { pane: "p", terminal: "t1", shown: "t1" };
 const pane = { pane: "p", terminal: "t1", scroll, program: { key: "codex" } };
 
+test("Lark Plus history uses the terminal's 500-unit column width", () => {
+  const metrics = turns.transcriptMetrics({ font_family: "Loopy Lark Plus SC", font_size: 14 });
+  assert.equal(metrics.cell, 14 * (500 / 833));
+  assert.equal(turns.transcriptColumns(866, metrics.cell, { columns: 100 }), 98);
+});
+
 function codexScreen() {
   const screen = lines(34);
   screen[28] = row("       ↓ Back to bottom · esc   ");

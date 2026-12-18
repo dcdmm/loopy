@@ -44,6 +44,11 @@ Copyright (c) 2025 Material Extensions, licensed under the MIT License.
 See mods/better-icons/LICENSE-material-icon-theme.txt.
 https://github.com/material-extensions/vscode-material-icon-theme
 
+Loopy Lark Plus SC (Regular and Bold) combines Inconsolata, Noto Serif SC,
+Noto Sans SC and Sarasa Mono SC with adjusted terminal metrics and hinting.
+The fonts are licensed under the SIL Open Font License, version 1.1.
+See fonts/LoopyLarkPlusSC-OFL.txt for attribution and the full license.
+
 Loopy's independent usage module was inspired by the status bars in
 Over9k Usage and Usage Limits.
 https://github.com/herunan/herdr-over9k/tree/main/over9k-usage

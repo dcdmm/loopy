@@ -9,6 +9,21 @@
     "version": "0.1.21"
   },
   "options": {
+    "loopy_font": {
+      "kind": "switch",
+      "label": "Loopy Lark Plus SC",
+      "default": true,
+      "set": {
+        "on": {
+          "root": {
+            "font": "Loopy Lark Plus SC",
+            "font_size": 14,
+            "font_weight": 400,
+            "font_weight_bold": 700
+          }
+        }
+      }
+    },
     "pane_gaps": {
       "kind": "choice",
       "label": "Pane gaps",

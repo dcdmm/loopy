@@ -10,9 +10,11 @@
 2. 在仓库根目录运行 [安装脚本](install.py)。PowerShell 用 `py -3 install.py`，WSL 用 `python3 install.py`，任选一个。
 3. 重新打开 Herdr，在 PowerShell 运行 `herdr-app.exe do layout.switch --name loopy`，在左侧图标栏切换会话、文件、搜索和 Git。
 
-脚本把 8 个模块、布局和主题装入 `%USERPROFILE%\.config\herdr-app`，保留已有快捷键并备份到 `keys.json.bak-loopy`。遇到同名文件或模块会停止。
+脚本把 8 个模块、布局、主题和字体装入 `%USERPROFILE%\.config\herdr-app`，保留已有快捷键并备份到 `keys.json.bak-loopy`。遇到冲突会停止。
 
-深色模式默认使用 [Loopy Monokai](themes/loopy-monokai.json)。在 **Settings → Look** 中可切换主题，或运行 `herdr-app.exe do app.theme --name loopy-monokai`。终端字体跟随 Herdr 设置，默认使用自带的 JetBrains Mono。
+Loopy 默认使用 [Loopy Monokai](themes/loopy-monokai.json) 深色主题和 **Loopy Lark Plus SC** 字体（14 px，含粗体）。[字体](fonts/) 随仓库提供，仅在 Herdr 内加载。关闭 **Settings → Look → Loopy Lark Plus SC** 可沿用 Herdr 的字体设置。
+
+**已安装旧版** 时，退出 Herdr 后运行 `py -3 install.py --font` 或 `python3 install.py --font`，即可补装字体和布局开关，保留现有模块与快捷键。
 
 ## Windows 和 WSL
 

@@ -11,8 +11,9 @@ const palette = json(`themes/${layout.theme.dark}.json`);
 const { ansi, colors, ...base } = palette;
 const terminal = { ...base, ...Object.fromEntries(ansi.map((c, i) => ["ansi" + i, c])) };
 const theme = { ...terminal, ...colors };
-// Herdr resolves the stock terminal settings before passing them to mods.
-const settings = { theme: layout.theme.dark, font_size: 14, font_family: "JetBrains Mono" };
+// Herdr resolves the active layout's terminal settings before passing them to mods.
+const font = layout.options.loopy_font.set.on.root;
+const settings = { theme: layout.theme.dark, font_size: font.font_size, font_family: font.font };
 const load = (path, names) => functionsFrom(new URL("../mods/" + path + ".js", import.meta.url),
   { View: class {}, settings: () => settings, review }, names);
 const { textSize, editorColors, editorSyntax } = load("file-editor/main", ["textSize", "editorColors", "editorSyntax"]);
@@ -65,8 +66,15 @@ test("editor tabs and Git diffs share a background between the terminal and side
   assert.equal(theme.tab_active, theme.background);
 });
 
-test("Loopy inherits Herdr's terminal font, size and weights, including real bold", () => {
-  for (const key of ["font", "font_size", "font_weight", "font_weight_bold"]) {
+test("Loopy enables its private font by default and inherits Herdr's font when disabled", () => {
+  const option = layout.options.loopy_font;
+  assert.equal(option.kind, "switch");
+  assert.equal(option.default, true);
+  assert.deepEqual(font, {
+    font: "Loopy Lark Plus SC", font_size: 14, font_weight: 400, font_weight_bold: 700,
+  });
+  assert.equal(option.set.off, undefined);
+  for (const key of Object.keys(font)) {
     assert.equal(Object.hasOwn(layout, key), false, key);
   }
   assert.equal(textSize(), 15.4);

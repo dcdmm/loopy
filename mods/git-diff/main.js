@@ -87,8 +87,9 @@ let SIZE = BASE, CHAR = 7.23, ROW = 20, NUMBER = 44;
 function fit() {
   const s = settings();
   SIZE = Number(s?.font_size) || BASE;
-  // Inconsolata's half-em cells fit more code in each side of a comparison.
-  CHAR = SIZE * (s?.font_family === "Inconsolata" ? 0.5 : 7.23 / 12);
+  // Lark Plus uses 500 font units per terminal column in an 833-unit em.
+  const family = s?.font_family;
+  CHAR = SIZE * (family === "Loopy Lark Plus SC" ? 500 / 833 : family === "Inconsolata" ? 0.5 : 7.23 / 12);
   ROW = Math.round(SIZE * (20 / 12));
   NUMBER = Math.round(SIZE * (44 / 12));
 }
