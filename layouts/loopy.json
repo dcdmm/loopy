@@ -397,7 +397,7 @@
                                 "color": "accent"
                               },
                               "focus_lone": false,
-                              "veil": 0.2,
+                              "veil": 0,
                               "gap": 1,
                               "lone": true
                             }
@@ -427,7 +427,7 @@
                                 "color": "accent"
                               },
                               "focus_lone": false,
-                              "veil": 0.2,
+                              "veil": 0,
                               "gap": 1,
                               "lone": true
                             }

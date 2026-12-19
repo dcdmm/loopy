@@ -59,28 +59,30 @@ class UpgradeTests(HerdrProfile):
         with self.assertRaises(SystemExit):
             installer.install(self.app)
 
-    def test_scroll_upgrade_keeps_global_speed_and_existing_layout_options(self):
+    def pre_scroll_layout(self):
         installer.install(self.app)
         self.record.unlink()
         layout = self.app / "layouts/loopy.json"
-        # Preserve the shipped whitespace, including the compact link_handlers array.
-        current = layout.read_text(encoding="utf-8")
+        # Reproduce the old release's pane veil and compact link_handlers array.
+        current = layout.read_text(encoding="utf-8").replace('"veil": 0,', '"veil": 0.2,')
         start = current.index('    "loopy_scroll":')
         end = current.index('    "pane_gaps":', start)
         layout.write_text(current[:start] + current[end:], encoding="utf-8")
+        return layout
+
+    def test_scroll_upgrade_keeps_global_speed_and_existing_layout_options(self):
+        layout = self.pre_scroll_layout()
         settings = self.app / "settings.json"
         original = b'{"terminal_scroll_speed":1.4,"layouts":{"loopy":{"loopy_font":false}}}'
         settings.write_bytes(original)
         self.upgrade()
         self.assertEqual(settings.read_bytes(), original)
         self.assertIn("loopy_scroll", json.loads(layout.read_bytes())["options"])
+        self.assertEqual(installer.fingerprint(layout), installer.fingerprint(installer.ROOT / "layouts/loopy.json"))
 
     def test_legacy_layout_and_font_only_upgrade_migrate_without_a_manifest(self):
-        installer.install(self.app)
-        self.record.unlink()
-        layout = self.app / "layouts/loopy.json"
+        layout = self.pre_scroll_layout()
         data = json.loads(layout.read_bytes())
-        data["options"].pop("loopy_scroll")
         data["options"].pop("loopy_font")
         layout.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         installer.install_font(self.app)

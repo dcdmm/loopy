@@ -51,7 +51,8 @@ test("the terminal and active tab stay darker than the top bar, activity bar and
     for (const frame of find(sheet, "pane-frames").children) {
       const pane = { ...frame.content.pane, ...patch[frame.id]?.content?.pane };
       assert.equal(theme[pane.background], theme.background);
-      assert.equal(pane.veil, 0.2);
+      assert.equal(pane.veil, 0);
+      assert.deepEqual(pane.focus, { width: 1, color: "accent" });
       assert.equal(pane.focus_lone, false);
     }
   }
