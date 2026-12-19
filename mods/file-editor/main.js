@@ -236,18 +236,31 @@ export default class FileEditor extends View {
     }
   }
 
-  // Keep drafts first in case the host quits before the last writes finish.
+  // Native change callbacks and earlier tasks may not run again on quit.
+  // Start the recovery snapshot and final writes in the host's close call.
   async close() {
-    if (this.menu) return;
+    if (this.menu || this.closed || checking()) return;
     this.closed = true;
-    this.store();
-    if (this.tab) this.say(null);
-    const writes = [];
+    const pending = [];
     for (const d of this.docs) {
-      if (d.autosave) writes.push(this.flush(d));
+      let edited = false;
+      if (d.state && !d.readonly) {
+        try { edited = this.syncText(d); }
+        catch (e) { console.log(`${MOD}: could not read the closing editor: ${e}`); }
+      }
+      // Do not auto-apply an untouched recovery draft or an open CSV cell.
+      if (edited || d.autosave) pending.push(d);
     }
-    await Promise.all([...writes, ...this.docs.map(d => this.clearMarkdown(d))]);
+    const recovery = this.keepDrafts();
+    if (this.tab) this.say(null);
+    await Promise.all([recovery, ...pending.map(d => this.flush(d)), ...this.docs.map(d => this.clearMarkdown(d))]);
     await Promise.all(this.docs.map(d => previews.discard(d.media?.dir)));
+  }
+
+  async keepDrafts() {
+    this.store();
+    try { await localStorage.flush?.(); }
+    catch (e) { console.log(`${MOD}: could not flush the open files: ${e}`); }
   }
 
   // A side of the pane: the file it shows (`active`, an id), its find bar and the two fields
@@ -327,7 +340,7 @@ export default class FileEditor extends View {
   stash(cx) {
     if (this.stashing) return;
     this.stashing = true;
-    cx.timer.after(STASH_AFTER, () => { this.stashing = false; this.store(); });
+    cx.timer.after(STASH_AFTER, () => { this.stashing = false; if (!this.closed) this.store(); });
   }
 
   restore(cx) {
@@ -402,7 +415,7 @@ export default class FileEditor extends View {
       state: null, // Herdr's editor for it, once read
       base: o.base ?? null, // the file's text as last read or saved: what a save must still find there. null: no file
       text: draft ?? "", prev: draft ?? "", // preserve a restored draft even before the file is read
-      dirty: draft !== null && draft !== (o.base ?? null), readonly: null, // or why, as the pane says it
+      dirty: draft !== null, readonly: null, // or why, as the pane says it
       preview: Boolean(o.preview), error: null,
       info: null, stats: null, media: null, mediaError: null, page: 1, csvPage: 0, csvColumnPage: 0,
       csvWidths: o.csvWidths && typeof o.csvWidths === "object" ? o.csvWidths : null,
@@ -455,7 +468,8 @@ export default class FileEditor extends View {
         d.base = draft !== null && draft !== text ? o.base ?? null : text;
         d.text = d.prev = shown;
         if (!long || draft !== null) this.textStats(d, draft ?? text);
-        d.dirty = draft !== null && draft !== d.base;
+        // An undo to the old base may still differ from an in-flight save that landed at quit.
+        d.dirty = draft !== null && draft !== text;
         // The file moved on while the unsaved text waited.
         if (draft !== null && (text === null || text !== d.base)) { if (text === null) { d.base = null; d.notice = "gone"; } else { d.notice = "changed"; d.disk = text; } }
         const t = theme(), ext = d.name.includes(".") ? d.name.split(".").pop().toLowerCase() : "txt";
@@ -494,19 +508,26 @@ export default class FileEditor extends View {
     else this.handle.focus();
   }
 
-  // The text changed, by typing or by a command.
-  changed(d, cx) {
-    if (!this.docs.includes(d)) return;
+  // Read the native editor without scheduling timers or a redraw during shutdown.
+  syncText(d) {
     const text = d.state.value();
-    if (text === d.text) return;
+    if (text === d.text) return false;
     d.prev = d.text;
     d.text = text;
-    // Even undoing to the old base needs a write if a newer version is on its way to disk.
-    const dirty = !d.readonly && (d.saving || text !== d.base);
-    if (dirty) d.temporary = false;
+    // Undoing to the old base may differ from an intervening save or another editor's file.
+    const disk = d.notice === "changed" ? d.disk : d.base;
+    d.dirty = !d.readonly && (d.saving || text !== disk);
+    if (d.dirty) d.temporary = false;
+    return true;
+  }
+
+  // The text changed, by typing or by a command.
+  changed(d, cx) {
+    const wasDirty = d.dirty;
+    if (this.closed || !this.docs.includes(d) || !this.syncText(d)) return;
     const searching = d.side.find.open && this.shown(d);
     if (searching) this.search(false, d.side);
-    if (dirty !== d.dirty || searching) { d.dirty = dirty; cx.notify(); }
+    if (wasDirty !== d.dirty || searching) cx.notify();
     if (!d.counting) {
       d.counting = true;
       cx.timer.after(140, cx => {
@@ -558,7 +579,9 @@ export default class FileEditor extends View {
     cx.spawn(async cx => {
       try {
         const text = await readTextFile(path, { on: d.on });
-        if (!this.docs.includes(d) || d.path !== path || d.saving || d.base !== base || d.csvEdit) return;
+        if (this.closed || !this.docs.includes(d) || d.path !== path || d.saving || d.base !== base || d.csvEdit) return;
+        // A disk change can arrive before the native editor's change event.
+        if (text !== base && !d.readonly) this.changed(d, cx);
         if (text === null) {
           if (d.base !== null && !d.readonly) {
             this.cancelSave(d);
