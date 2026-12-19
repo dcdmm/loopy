@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -14,6 +15,7 @@ ROOT = Path(__file__).resolve().parent
 MODS = ("better-icons", "file-editor", "project-search", "git-diff", "file-explorer",
         "loopy-usage", "loopy-projects", "loopy-timeline")
 PI_EXTENSION = ROOT / "pi/loopy-timeline.js"
+MANIFEST = ".loopy-files.json"
 FONT_FILES = {
     "LoopyLarkPlusSC-OFL.txt": "d204b8f64bd4160f3e69bab087a6f9828841e903d7f7a897645cb897029e0f9f",
     "LoopyLarkPlusSC-Regular.ttf": "7f84ae0be33e6b7945bceca0407f3677beb92f7fe45867a7dae250e1bf415bde",
@@ -37,8 +39,8 @@ def herdr_home():
     return Path(profile) / ".config" / "herdr-app"
 
 
-def merge_keys(keys):
-    current = json.loads(keys.read_text(encoding="utf-8-sig"))
+def merge_keys(original):
+    current = json.loads(original.decode("utf-8-sig"))
     extra = json.loads((ROOT / "keys.json").read_text(encoding="utf-8"))
     for group, bindings in extra.items():
         section = current.setdefault(group, {})
@@ -62,32 +64,126 @@ def font_digest(path):
     return digest.hexdigest()
 
 
-def add_fonts(app, stage):
-    # Only Herdr loads this directory. Verify both faces and the license before
-    # publishing anything, including on a machine with existing private fonts.
-    fonts = app / "fonts"
-    if fonts.is_symlink() or (fonts.exists() and not fonts.is_dir()):
-        raise SystemExit(f"无法使用 Herdr 私有字体目录 {fonts}")
-    pending = []
+def check_path(path, directory=False):
+    """Reject links, Windows junctions and wrong file types before touching a target."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    reparse = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    if reparse or not (stat.S_ISDIR if directory else stat.S_ISREG)(info.st_mode):
+        raise SystemExit(f"路径类型异常或指向其他位置，已停止操作。{path}")
+    return True
+
+
+def digest(path, data):
+    # The Windows and WSL checkouts may use different endings for text assets.
+    # Bash needs LF. Keep exact byte comparisons for user data and the manifest.
+    if path.suffix != ".bash" and path.name not in ("keys.json", "keys.json.bak-loopy", MANIFEST):
+        data = data.replace(b"\r\n", b"\n")
+    return hashlib.sha256(data).hexdigest()
+
+
+def fingerprint(path):
+    return font_digest(path) if path.name in FONT_FILES else digest(path, path.read_bytes())
+
+
+def installed(app, relative):
+    target = app / relative
+    for parent in reversed(Path(relative).parents):
+        check_path(app / parent, directory=True)
+    return fingerprint(target) if check_path(target) else None
+
+
+def publish(app, changes):
+    """Stage on the same volume. Keep old files until the last replacement succeeds."""
+    if not changes:
+        return
+    temp = Path(tempfile.mkdtemp(dir=app, prefix=".loopy-"))
+    staged, copies = temp / "new", temp / "before"
+    published, created = [], []
+    cleanup = False
+    try:
+        for name, (source, old, new) in changes.items():
+            dest = staged / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(source, bytes):
+                dest.write_bytes(source)
+            else:
+                shutil.copyfile(source, dest)
+            if fingerprint(dest) != new:
+                raise SystemExit(f"准备安装时文件已变化，请重试。{name}")
+            if old is not None:
+                saved = copies / name
+                saved.parent.mkdir(parents=True, exist_ok=True)
+                if not check_path(app / name):
+                    raise SystemExit(f"本机文件已移走，请重试。{name}")
+                shutil.copy2(app / name, saved)
+                if fingerprint(saved) != old:
+                    raise SystemExit(f"备份时发现本机文件已变化，请重试。{name}")
+        for name, (_, old, new) in changes.items():
+            target = app / name
+            if installed(app, name) != old:
+                raise SystemExit(f"本机文件已变化，请退出 Herdr 后重试。{target}")
+            for parent in reversed(Path(name).parents):
+                folder = app / parent
+                if not check_path(folder, directory=True):
+                    folder.mkdir()
+                    created.append(folder)
+            # Record intent first. An interrupt can arrive immediately after
+            # replace succeeds, before the next Python statement runs.
+            published.append((name, old, new))
+            (staged / name).replace(target)
+        cleanup = True
+    except BaseException as failure:
+        # Roll back in reverse order. Never destroy a concurrent edit or the only backup.
+        keep = False
+        for name, old, new in reversed(published):
+            try:
+                if (staged / name).exists():
+                    continue  # The atomic replacement never happened.
+                if installed(app, name) != new:
+                    keep = True
+                elif old is None:
+                    (app / name).unlink()
+                else:
+                    (copies / name).replace(app / name)
+            except (OSError, SystemExit, KeyboardInterrupt):
+                keep = True
+        for folder in reversed(created):
+            try:
+                folder.rmdir()
+            except (OSError, KeyboardInterrupt):
+                keep = True
+        if keep:
+            raise SystemExit(f"未能完全回滚，请保留并检查备份目录 {temp}") from failure
+        cleanup = True
+        raise
+    finally:
+        if cleanup:
+            try:
+                shutil.rmtree(temp)
+            except OSError:
+                print(f"临时目录未能清理，退出 Herdr 后可删除 {temp}")
+
+
+def add_data(changes, name, data, original=None):
+    old = digest(Path(name), original) if original is not None else None
+    changes[name] = (data, old, digest(Path(name), data))
+
+
+def fonts():
     for name, expected in FONT_FILES.items():
-        source, target = ROOT / "fonts" / name, fonts / name
-        if not source.is_file() or font_digest(source) != expected:
+        source = ROOT / "fonts" / name
+        if not check_path(source) or font_digest(source) != expected:
             raise SystemExit(f"字体包缺失或损坏，请重新下载完整仓库。{name}")
-        if target.is_symlink() or target.exists():
-            if target.is_symlink() or not target.is_file() or font_digest(target) != expected:
-                raise SystemExit(f"已有同名文件且内容不同，已停止安装。{target}")
-            continue
-        shutil.copyfile(source, stage / name)
-        pending.append(target)
-    fonts.mkdir(exist_ok=True)
-    for target in pending:
-        (stage / target.name).rename(target)
+        yield "fonts/" + name, source, expected
 
 
 def install_font(app):
     """Upgrade an existing Loopy layout without reinstalling mods or shortcuts."""
     layout = app / "layouts/loopy.json"
-    if layout.is_symlink() or not layout.is_file():
+    if not installed(app, "layouts/loopy.json"):
         raise SystemExit(f"请先安装 Loopy，未找到可更新的布局 {layout}")
     original = layout.read_bytes()
     current = json.loads(original.decode("utf-8-sig"))
@@ -98,18 +194,18 @@ def install_font(app):
     if not isinstance(options, dict) or ("loopy_font" in options and options["loopy_font"] != option):
         raise SystemExit(f"布局选项冲突，已保留原文件。{layout}")
 
-    with tempfile.TemporaryDirectory(dir=app, prefix=".loopy-") as tmp:
-        stage = Path(tmp)
-        update = "loopy_font" not in options
-        if update:
-            options["loopy_font"] = option
-            data = json.dumps(current, ensure_ascii=False, indent=2) + "\n"
-            (stage / layout.name).write_text(data, encoding="utf-8")
-        add_fonts(app, stage)
-        if update:
-            if layout.read_bytes() != original:
-                raise SystemExit("布局已被修改，请退出 Herdr 后重试。")
-            (stage / layout.name).replace(layout)
+    changes = {}
+    for name, source, expected in fonts():
+        current_digest = installed(app, name)
+        if current_digest is None:
+            changes[name] = (source, None, expected)
+        elif current_digest != expected:
+            raise SystemExit(f"已有同名文件且内容不同，已停止安装。{name}")
+    if "loopy_font" not in options:
+        options["loopy_font"] = option
+        data = (json.dumps(current, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        add_data(changes, "layouts/loopy.json", data, original)
+    publish(app, changes)
     print("Loopy Lark Plus SC 已就绪，可在 Settings → Look 中切换。")
 
 
@@ -148,46 +244,81 @@ def pi_profiles(app):
                 yield Path(path)
 
 
-def install(app):
-    keys = app / "keys.json"
-    backup = app / "keys.json.bak-loopy"
-    layout = app / "layouts/loopy.json"
-    theme = app / "themes/loopy-monokai.json"
-    if not keys.is_file() or not layout.parent.is_dir():
-        raise SystemExit(f"找不到 Herdr 配置，请先启动一次 Herdr 并确认路径 {app}")
-    for target in [backup, layout, theme, *(app / "mods" / name for name in MODS)]:
-        if target.exists() or target.is_symlink():
-            raise SystemExit(f"{target} 已存在，已停止安装，未覆盖任何文件。")
-
+def bundle():
+    """Only files shipped by this checkout are destinations. Never use paths from an installed manifest."""
     icons = ROOT / "mods/better-icons"
     if not (icons / "icons.json").is_file() or not any((icons / "icons").glob("*.svg")):
         raise SystemExit("图标不完整，请下载完整仓库。")
+    for mod in MODS:
+        folder = ROOT / "mods" / mod
+        if not all((folder / name).is_file() for name in ("mod.json", "main.js")):
+            raise SystemExit(f"模块 {mod} 不完整，请下载完整仓库。")
+        for source in sorted(folder.rglob("*")):
+            if source.name in ("gpui-kit.d.ts", "jsconfig.json") or "__pycache__" in source.parts:
+                continue
+            if source.is_dir():
+                check_path(source, directory=True)
+                continue
+            check_path(source)
+            yield source.relative_to(ROOT).as_posix(), source, fingerprint(source)
+        for name in ("LICENSE", "NOTICE"):
+            yield f"mods/{mod}/{name}", ROOT / name, fingerprint(ROOT / name)
+    for name in ("themes/loopy-monokai.json", "layouts/loopy.json"):
+        yield name, ROOT / name, fingerprint(ROOT / name)
+    yield from fonts()
 
-    # Finish copying the icon pack and preparing the merged keys before publishing.
-    with tempfile.TemporaryDirectory(dir=app, prefix=".loopy-") as tmp:
-        stage = Path(tmp)
-        (stage / "keys.json").write_text(merge_keys(keys), encoding="utf-8")
-        shutil.copyfile(ROOT / "themes" / theme.name, stage / theme.name)
-        shutil.copyfile(ROOT / "layouts/loopy.json", stage / "loopy.json")
-        for name in MODS:
-            source = ROOT / "mods" / name
-            if not all((source / f).is_file() for f in ("mod.json", "main.js")):
-                raise SystemExit(f"模块 {name} 不完整，请下载完整仓库。")
-            dest = stage / name
-            shutil.copytree(source, dest, ignore=shutil.ignore_patterns("__pycache__", "gpui-kit.d.ts", "jsconfig.json"))
-            for notice in ("LICENSE", "NOTICE"):
-                shutil.copyfile(ROOT / notice, dest / notice)
 
-        add_fonts(app, stage)
-        (app / "mods").mkdir(exist_ok=True)
-        theme.parent.mkdir(exist_ok=True)
-        shutil.copyfile(keys, backup)
-        for name in MODS:
-            (stage / name).rename(app / "mods" / name)
-        (stage / theme.name).rename(theme)
-        (stage / "loopy.json").rename(layout)
-        (stage / "keys.json").replace(keys)
-    print(f"已安装到 {app}，打开 Herdr 后切换到 loopy 布局即可。")
+def install(app, upgrade=False):
+    keys = app / "keys.json"
+    record = app / MANIFEST
+    if not check_path(app, directory=True) or not check_path(keys) or not check_path(app / "layouts", directory=True):
+        raise SystemExit(f"找不到 Herdr 配置，请先启动一次 Herdr 并确认路径 {app}")
+    previous, legacy = {}, {}
+    old_record = record.read_bytes() if check_path(record) else None
+    if upgrade:
+        if old_record is None:
+            if not installed(app, "layouts/loopy.json") or not installed(app, "mods/loopy-projects/mod.json"):
+                raise SystemExit("未找到已有的 Loopy，请先安装。")
+            # Pre-manifest releases e442371 through e1c367e, including --font.
+            # Only paths that changed since those releases need extra digests.
+            legacy = json.loads((ROOT / "tools/legacy-files.json").read_text(encoding="utf-8"))
+        else:
+            data = json.loads(old_record)
+            if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("files"), dict):
+                raise SystemExit(f"无法识别安装记录，已停止更新。{record}")
+            previous = data["files"]
+    else:
+        for target in [record, app / "keys.json.bak-loopy", app / "layouts/loopy.json",
+                       app / "themes/loopy-monokai.json", *(app / "mods" / name for name in MODS)]:
+            if target.exists() or target.is_symlink():
+                raise SystemExit(f"{target} 已存在，未覆盖任何文件。已有 Loopy 请用 --upgrade。")
+        original = keys.read_bytes()
+        merged = merge_keys(original).encode("utf-8")
+
+    changes, inventory, conflicts = {}, {}, []
+    for name, source, new in bundle():
+        inventory[name] = new
+        old = installed(app, name)
+        if new == old:
+            continue
+        known = legacy.get("NOTICE" if name.endswith("/NOTICE") else name, ())
+        if old is not None and old != previous.get(name) and old not in known:
+            conflicts.append(name)
+        else:
+            changes[name] = (source, old, new)
+    if conflicts:
+        raise SystemExit("以下文件已在本机修改或版本未知，未写入任何文件。请先备份并核对。\n" + "\n".join(conflicts))
+    if not upgrade:
+        add_data(changes, "keys.json.bak-loopy", original)
+        add_data(changes, "keys.json", merged, original)
+    updated = (json.dumps({"version": 1, "files": inventory}, sort_keys=True) + "\n").encode("utf-8")
+    if updated != old_record:
+        add_data(changes, MANIFEST, updated, old_record)
+    publish(app, changes)
+    if upgrade:
+        print(f"已更新 Loopy 到 {app}。" if changes else "Loopy 已是当前版本。")
+    else:
+        print(f"已安装到 {app}，打开 Herdr 后切换到 loopy 布局即可。")
 
 
 if __name__ == "__main__":
@@ -195,10 +326,13 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--pi", action="store_true", help="仅安装当前环境的 Pi 时间轴扩展")
     mode.add_argument("--font", action="store_true", help="仅给已有的 Loopy 布局安装 Lark Plus 字体和开关")
+    mode.add_argument("--upgrade", action="store_true", help="增量更新已有 Loopy，保留快捷键与个人设置")
     args = parser.parse_args()
     try:
         if args.font:
             install_font(herdr_home())
+        elif args.upgrade:
+            install(herdr_home(), upgrade=True)
         elif args.pi:
             if not install_pi(Path.home()):
                 raise SystemExit("请先启动一次 Pi，并检查 ~/.pi/agent/extensions 目录。")

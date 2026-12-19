@@ -1,0 +1,60 @@
+{
+  "NOTICE": [
+    "59d5c1d7c1b368058986b82d30b3fbae1dafe432b09c24a6e15acd025714d4f8"
+  ],
+  "layouts/loopy.json": [
+    "083dc38fb21b567cb8d5505587cbc04aca0d1b8ecf4a03ad9f9c4c1c1240f423",
+    "167fb2a1fb20b2ccf2ca7dced96a5c63e573ff995e4a727470ea2787eab9b47a"
+  ],
+  "mods/file-editor/main.js": [
+    "e7625b520d1236ad4db6e2b3427bfacf802110e5d12529f55d5b64c99be29f10"
+  ],
+  "mods/file-explorer/confirm.js": [
+    "97cce6122cbab6b7d085fe58499412538899e56bc50a5e6dbe42e9b00afe7d70"
+  ],
+  "mods/file-explorer/ops.js": [
+    "89180d8314c82cfee0c4bac1e5a625542771a178d097b8de7dd2649691c22367"
+  ],
+  "mods/git-diff/confirm.js": [
+    "e5c3628fe248b58da059a9aae0b7d01610591b3d2c1b23768481dc65e0ed91a4"
+  ],
+  "mods/git-diff/main.js": [
+    "7a6ccebe1987eaa32cd584222c94329e3799f5bc2220eb2d8d5e4f737fea4eeb"
+  ],
+  "mods/git-diff/menu.js": [
+    "d630df63cccb890502bec2aa2b4bfb29bd7e19b3696544564df2bb5869186d21"
+  ],
+  "mods/git-diff/pane-header.js": [
+    "db7c35415037dbc5f076369f58289b482642ec3767588fa539d856d6b3f67321"
+  ],
+  "mods/git-diff/source-control.js": [
+    "fd48bad2b5e3c7439be89e0c47a150e915ff25b05704f527b1e446229aa487fc"
+  ],
+  "mods/git-diff/workflow.js": [
+    "3de67af9d02a951c7be7e8d4c1257703036eae64e9ae24d48ac55db06ea22f9a"
+  ],
+  "mods/loopy-projects/activity.js": [
+    "ceddd29042d6d7ccab3b2d8b70b7cd66f1598c163140ae914600ab556233aae7"
+  ],
+  "mods/loopy-projects/launch-menu.js": [
+    "53254c08c36fd7d6fa138f85a6c24c0e1b340cdfe0350e0590a217b9c938c1e8",
+    "6ec36d1dd4d3f5d8cd2df601993a26d3455445674e7b515ebce540437d8887f4"
+  ],
+  "mods/loopy-projects/launch.js": [
+    "14690bc06dd8c432f9e769a0e452fd285f47ee9b46c065c21010de16e86946de",
+    "48eb668979e7e0825febb2cf0931a1e2be5565764846afe0a2736d3a525d95a2"
+  ],
+  "mods/loopy-projects/main.js": [
+    "0cb2cc8829b17aeb3615c7af119ddb73ea965f27a07ab8338585e5843c9304a9",
+    "55fa6be943d27b1e9ed81bbdcb82c8913eef2c6681354b7629d1809ace0d27a5"
+  ],
+  "mods/loopy-timeline/turns.js": [
+    "e9589f025f4d1b10c51f0dda2bac08942fffee291f723d948f9285321b92df5f"
+  ],
+  "mods/project-search/ops.js": [
+    "63b849b0506a471ecddbc946676241a014f734e988013856062b61620fc03c0a"
+  ],
+  "mods/project-search/search.js": [
+    "4ea9b58612d8aa9d50bfea78297dd930fde45a147b91a4eea4377eeaea72d28c"
+  ]
+}
