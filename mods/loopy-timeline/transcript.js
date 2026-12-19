@@ -2,18 +2,11 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { settings } from "herdr";
 import { codexRange, codexWork } from "./codex.js";
-import { BACK_TO_BOTTOM, promptAt, transcriptColumns, transcriptLines, transcriptMetrics, visibleTranscript, workLines } from "./turns.js";
+import { BACK_TO_BOTTOM, promptAt, samePrompt, transcriptColumns, transcriptLines, transcriptMetrics, visibleTranscript, workLines } from "./turns.js";
 
 const linkColor = t => t.light ? "#175eaa" : "#68abf8";
 const pageSize = s => Math.max(24, s.tail.length * 2);
 const bufferStart = s => s.prompts.length - (s.buffer?.length ?? 0);
-
-// The Python prompt index truncates by Unicode code point, not UTF-16 unit.
-function samePrompt(item, prompt) {
-  if (item.ordinal !== prompt.ordinal) return false;
-  if (item.text.length <= 384) return item.text === prompt.text;
-  return Array.from(item.text.slice(0, 768)).slice(0, 384).join("") === prompt.text;
-}
 
 // The live window already owns these immutable rows even when they no longer
 // fit in the text cache. Slice at turn boundaries before shifting row offsets.

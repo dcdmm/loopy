@@ -132,22 +132,32 @@ export function codexItems(prompts, visible) {
 
 export const itemKey = item => item.ordinal != null ? "prompt-" + item.ordinal : String(item.row);
 
-// Fit one line per question when possible. Only compress the rail when the
-// window runs out of room. The list always keeps every entry.
-export function railSize(count, height) {
-  const space = Math.max(4, Math.floor((height - 32) * 0.82));
-  const ticks = Math.min(count || 3, Math.floor(space / 4));
-  return { ticks, gap: Math.min(6, Math.floor(space / ticks) - 2) };
+// The Python prompt index truncates by Unicode code point, not UTF-16 unit.
+export function samePrompt(item, prompt) {
+  if (item.ordinal !== prompt.ordinal) return false;
+  if (item.text.length <= 384) return item.text === prompt.text;
+  return Array.from(item.text.slice(0, 768)).slice(0, 384).join("") === prompt.text;
 }
 
-// Distance from the rail's center in logical pixels. The gaps belong to
-// the nearest mark. Ignore the padding above and below the group.
+// One mark per turn, in a vertically centered window of up to 50 turns.
+export function railSize(count, height) {
+  // Leave room for the preview at both ends, even on smaller panes.
+  const ticks = Math.max(2, Math.floor((height - 96) / 10));
+  return { ticks: Math.min(count || 3, ticks, 50), gap: 8 };
+}
+
+export function railStart(count, ticks, at, first) {
+  const centered = at < 0 ? count - ticks : at - Math.floor(ticks / 2);
+  return Math.max(0, Math.min(count - ticks, first ?? centered));
+}
+
+// The physical slot under the pointer, relative to the first visible turn.
+// The gaps belong to the nearest mark. Ignore padding outside the group.
 export function railIndex(count, height, y) {
   if (!count || !Number.isFinite(y)) return -1;
   const { ticks, gap } = railSize(count, height);
   const tick = Math.round(y / (gap + 2) + (ticks - 1) / 2);
-  if (tick < 0 || tick >= ticks) return -1;
-  return Math.round(tick * (count - 1) / Math.max(1, ticks - 1));
+  return tick < 0 || tick >= ticks ? -1 : tick;
 }
 
 // Unscoped input history only confirms lines already found in the terminal.

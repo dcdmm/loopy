@@ -1,11 +1,14 @@
-import { View, div, svg } from "gpui-kit";
-import { h_flex, v_flex, HoverCard, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
+import { View, div } from "gpui-kit";
+import { h_flex, v_flex, Popup } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, home, layout, openOverlay, panes, props, readTextFile, run, settings, terminalRows, terminals, theme } from "herdr";
-import { codexHistory, codexTranscript } from "./codex.js";
+import { codexHistory, codexRange, codexTranscript } from "./codex.js";
 import { Transcript } from "./transcript.js";
-import { codexBackVisible, codexFrame, codexItems, codexViewport, composerRows, current, destination, inputLines, itemKey, railIndex, railSize, regularPrompts, resumeHint, sameRow, scan, target, transcriptColumns, transcriptLines, transcriptMetrics } from "./turns.js";
+import { codexBackVisible, codexFrame, codexItems, codexViewport, composerRows, current, destination, inputLines, itemKey, railIndex, railSize, railStart, regularPrompts, resumeHint, samePrompt, sameRow, scan, target, transcriptColumns, transcriptLines, transcriptMetrics } from "./turns.js";
 
-const ROW = 29;
+const hoverWidths = [26, 20, 14, 10];
+const excerpt = text => text.slice(0, 384)
+  .replace(/^`{3}[^\n]*|^#{1,6}\s+/gm, "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+  .replace(/\*\*([^*]+)\*\*|`([^`]+)`/g, "$1$2").replace(/\s+/gu, " ").trim();
 const railY = event => event.local_position && event.bounds?.height
   ? (event.local_position.y - event.bounds.height / 2) / (settings().zoom || 1) : NaN;
 const active = warm => target(focused(), panes(), terminals(), warm);
@@ -106,7 +109,6 @@ export default class Timeline extends View {
       return;
     }
     if (props()?.transcript) this.reader = new Transcript(cx);
-    this.list = VirtualListScrollHandle.new();
     this.height = 420;
   }
 
@@ -119,9 +121,8 @@ export default class Timeline extends View {
     this.native = null;
     this.measured = null;
     this.loading = null;
-    this.delay?.cancel();
-    this.delay = null;
-    this.previewY = this.pressed = null;
+    this.railFirst = this.railAt = this.browsedAt = null;
+    this.clearPointer();
     this.key = key;
     this.job = null;
     this.cache = null;
@@ -200,6 +201,7 @@ export default class Timeline extends View {
   }
 
   close() {
+    this.clearPointer();
     if (this.panel?.view === this) this.panel.view = null;
     this.warm = null;
     this.reveal();
@@ -420,25 +422,24 @@ export default class Timeline extends View {
     this.error = "";
     this.delay?.cancel();
     this.delay = null;
-    if (force) { this.items = []; this.cache = null; }
+    if (force) { this.items = []; this.cache = this.browsedAt = this.railFirst = null; }
     const previous = this.cache;
     cx.notify();
     cx.spawn(async cx => {
       const show = items => {
         const here = active(this.warm);
         if (!live() || here?.key !== pane.key) return;
-        // The scan prepends older turns. Keep the reader's place if they have
-        // started scrolling through the first page while more is arriving.
-        const added = items.length - this.items.length;
-        this.items = items;
-        if (items.length && job.scrolled) {
-          const top = Math.floor(this.list.offset().y / ROW);
-          this.list.scroll_to_item(Math.max(0, top + added));
-        } else if (items.length) {
-          const preview = railIndex(items.length, this.height, this.previewY);
-          const at = fullscreenCodex(here) ? items.length - 1 : current(items, here.scroll ?? this.cache?.scroll);
-          this.list.scroll_to_item(preview < 0 ? at : preview, "center");
+        // A background scan can prepend older turns. Keep the same question
+        // under the pointer, including when several turns have identical text.
+        const selected = this.items[this.previewIndex()];
+        if (selected && items !== this.items) {
+          const key = itemKey(selected);
+          const index = items.findIndex(item => item.text === selected.text && itemKey(item) === key);
+          const slot = railIndex(items.length, this.height, this.previewY);
+          if (index < 0 || slot < 0) this.browsedAt = this.railFirst = null;
+          else this.railFirst = railStart(items.length, railSize(items.length, this.height).ticks, -1, index - slot);
         }
+        this.items = items;
         cx.notify();
       };
       try {
@@ -476,6 +477,7 @@ export default class Timeline extends View {
         this.reveal();
         this.cache = null;
         this.items = [];
+        this.browsedAt = this.railFirst = null;
         this.error = "History unavailable";
       } finally {
         if (live()) { this.job = null; cx.notify(); }
@@ -568,7 +570,8 @@ export default class Timeline extends View {
 
   jump(key, item, cx) {
     if (key !== this.key) return;
-    this.previewY = this.pressed = null;
+    this.clearPointer();
+    this.browsedAt = null;
     if (this.layer?.items && this.layer.view?.reader.session) {
       const i = item ? this.items.indexOf(item) : this.items.length - 1;
       if (i < 0) return;
@@ -640,54 +643,180 @@ export default class Timeline extends View {
       return;
     }
     this.job = null;
-    this.delay?.cancel();
-    this.delay = null;
     this.dismissed = true;
     cx.notify();
   }
 
-  row(t, item, i, selected) {
-    const label = this.reader ? item.text.slice(0, 384).replace(/\s+/gu, " ") : item.text;
-    return h_flex().w_full().h(ROW).rounded(5).px(8).gap(8).items_center().cursor_pointer()
-      .bg(selected ? t.list_selection ?? t.selected : t.popover)
-      .hover(s => s.bg(t.hover))
-      .child(div().flex_none().w(23).text_size(11).text_color(selected ? t.accent : t.dim).child(String(i + 1)))
-      .child(div().min_w(0).flex_1().truncate().text_size(12.5)
-        .text_color(selected ? t.foreground : t.muted).child(label));
+  cancelPeek() {
+    this.peek?.timer?.cancel();
+    this.peek = null;
   }
 
-  latestButton(t, pane) {
-    return h_flex().id("timeline-latest").h(24).px(6).gap(3).items_center().rounded(4).cursor_pointer()
-      .text_color((pane.scroll ?? this.cache?.scroll)?.from_bottom ? t.accent : t.muted)
-      .hover(s => s.bg(t.hover))
-      .on_click((_e, cx) => this.jump(pane.key, null, cx))
-      .child("Latest").child(svg("mods/workspace-chrome/chevron-down.svg").size(13));
+  // Look up one turn, never search by its text. Repeated prompts are common.
+  reply(pane, index, cx) {
+    const item = this.items[index], history = this.history;
+    if (this.peek && this.peek.item !== item) this.cancelPeek();
+    if (!item) return "";
+    if (item.answer != null) return excerpt(item.answer);
+    const prompt = history?.prompts[index];
+    if (!pane.codex || !prompt || prompt.ordinal !== item.ordinal) return "";
+    // The live page moves as the reader scrolls. Its snapshot buffer is
+    // always a suffix, while the native path keeps the two parts separate.
+    const layer = this.layer?.prompts === history.prompts ? this.layer : null;
+    const native = this.native?.prompts === history.prompts ? this.native : null;
+    const offset = index - history.prompts.length;
+    const turn = layer?.items[index - layer.first] ?? layer?.buffer?.[layer.buffer.length + offset] ??
+      native?.items[native.items.length + offset] ?? native?.cache?.[native.cache.length + native.items.length + offset];
+    if (turn && samePrompt(turn, prompt)) return excerpt(turn.answer ?? "");
+    if (item.excerpt != null) return item.excerpt;
+
+    // A fast sweep stays entirely in memory. For an uncached, stationary
+    // prompt read only that ordinal, with at most one local read in flight.
+    if (!cx || this.peek || this.peeking || checking()) return "";
+    const job = this.peek = { item };
+    const live = () => this.peek === job && this.history === history && this.items[index] === item &&
+      this.previewIndex() === index &&
+      this.key === pane.key && active(this.warm)?.key === pane.key;
+    job.timer = cx.timer.after(220, cx => {
+      job.timer = null;
+      if (!live()) return;
+      this.peeking = true;
+      cx.spawn(async cx => {
+        try {
+          const turns = await codexRange(history.thread, pane.codex.cwd, item.ordinal, item.ordinal);
+          if (!live()) return;
+          const turn = turns?.[0];
+          item.excerpt = turn && samePrompt(turn, prompt) ? excerpt(turn.answer ?? "") : "";
+        } catch { /* Keep just the question if local history is unavailable. */ }
+        finally {
+          this.peeking = false;
+          cx.notify();
+        }
+      });
+    });
+    return "";
   }
 
-  panel(t, pane, at) {
-    const rows = this.items, id = "timeline-list", key = pane.key;
-    const height = Math.min(Math.max(ROW, this.height - 76), Math.max(1, Math.min(7, rows.length)) * ROW);
-    return v_flex().id("timeline-panel").w(306).p(7).gap(5).bg(t.popover).rounded(8).border_1().border_color(t.border)
-      .on_size_change((_size, cx) => {
-        if (!this.reader && !this.cache && !this.history && !this.error) this.refresh(pane, cx);
+  preview(t, pane, index, answer) {
+    const item = this.items[index];
+    const label = item ? item.text.slice(0, 384).replace(/\s+/gu, " ").trim()
+      : this.error || (this.job || this.delay ? "Reading history…"
+        : !pane.scroll || pane.agent === "pi" ? "No prompts yet" : "No prompts in scrollback");
+    return v_flex().id("timeline-preview").w(320).p(10).gap(5).rounded(11)
+      .bg(t.raised).border_1().border_color(t.border).shadow_md()
+      .child(div().id("timeline-question").w_full().truncate().font_semibold()
+        .text_size(13).line_height("19px").text_color(item ? t.foreground : t.dim).child(label))
+      .when(!!answer, card => card.child(div().id("timeline-answer").w_full().max_h(40).overflow_hidden()
+        .whitespace_normal().text_size(13).line_height("20px").text_color(t.muted).child(answer)));
+  }
+
+  // Both sets of marks use the same coordinates relative to the rail center.
+  bindMarks(element, key, offset) {
+    return element
+      .on_mouse_move((event, cx) => {
+        const i = this.point(offset + railY(event), cx);
+        if (event.pressed_button && this.pressed !== this.items[i]) this.pressed = null;
       })
-      .on_scroll_wheel(() => { if (this.job) this.job.scrolled = true; })
-      .child(h_flex().h(25).px(7).gap(7).items_center().text_size(12).text_color(t.muted)
-        .child(svg("mods/workspace-chrome/clock.svg").size(14))
-        .child(div().font_semibold().child("Prompts"))
-        .child(div().flex_1().text_size(11).text_color(t.dim).child(this.job || this.loading ? "…" : this.error || String(rows.length)))
-        .child(this.latestButton(t, pane)))
-      .child(div().id("timeline-choices").h(height).w_full().relative()
-        .child(div().absolute().inset_0().child(rows.length
-          ? v_virtual_list(id, rows.length, ROW, i => itemKey(rows[i]),
-            range => rows.slice(range.start, range.end).map((item, i) => this.row(t, item, range.start + i, range.start + i === at)))
-            .size_full().track_scroll(this.list).on_item_click((row, cx) => {
-              const item = rows.find(x => itemKey(x) === String(row));
-              if (item) this.jump(key, item, cx);
-            })
-          : div().px(7).py(5).text_size(12).text_color(t.dim)
-            .child(this.job ? "Reading history…" : this.error || (!pane.scroll || pane.agent === "pi" ? "No prompts yet" : "No prompts in scrollback"))))
-        .when(rows.length * ROW > height, e => e.child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0())));
+      .when(this.items.length > 0, el => el.cursor_pointer()
+        .on_mouse_down("left", (event, cx) => {
+          this.pressed = this.items[this.point(offset + railY(event), cx)];
+          cx.stop_propagation();
+        })
+        .on_click((_event, cx) => {
+          const item = this.pressed;
+          this.pressed = null;
+          if (item && this.items[this.previewIndex()] === item) this.jump(key, item, cx);
+        }));
+  }
+
+  // The terminal keeps every column. Only the popup paints beyond the
+  // eight-pixel margin, with its center on the tick under the pointer.
+  highlight(t, anchor, mark, ticks, pitch, card, key) {
+    const reach = hoverWidths.length - 1;
+    // Draw each complete line once. Joining a short trigger to an extension
+    // can produce a one-device-pixel step under fractional display scaling.
+    const marks = div().relative().w(hoverWidths[0] - 6).h(2);
+    for (let d = -reach; d <= reach; d++) {
+      if (anchor + d < 0 || anchor + d >= ticks) continue;
+      const active = anchor + d === mark;
+      marks.child(div().absolute().right(-7).top(d * pitch).w(hoverWidths[Math.abs(d)]).h(2)
+        .bg(!d ? t.solid_foreground : active ? t.accent : t.dim).opacity(d && !active ? 0.42 : 1));
+    }
+    const offset = (anchor - (ticks - 1) / 2) * pitch;
+    const zone = v_flex().id("timeline-marks").h((2 * reach + 1) * pitch).justify_center().child(marks);
+    return h_flex().id("timeline-surface").items_center().gap(9)
+      .on_hover((over, cx) => this.hoverPart("surface", over, cx))
+      .on_scroll_wheel((event, cx) => this.browse(event, cx))
+      .child(card).child(this.bindMarks(zone, key, offset));
+  }
+
+  clearPointer() {
+    this.cancelPeek();
+    this.delay?.cancel();
+    this.delay = null;
+    this.hideTimer?.cancel();
+    this.hideTimer = this.hoveredPart = this.previewY = this.pressed = null;
+    this.wheelRemainder = 0;
+  }
+
+  // The long marks and preview share a popup outside the narrow rail. Allow
+  // a pointer crossing to reach that surface before dismissing the preview.
+  hoverPart(part, over, cx) {
+    if (over) {
+      this.hideTimer?.cancel();
+      this.hideTimer = null;
+      this.hoveredPart = part;
+      return;
+    }
+    this.pressed = null;
+    if (this.hoveredPart && this.hoveredPart !== part) return;
+    this.hoveredPart = null;
+    if (this.previewY == null) return this.clearPointer();
+    // Keep pending history and reply reads alive while crossing the gap.
+    this.hideTimer?.cancel();
+    this.hideTimer = cx.timer.after(80, cx => {
+      this.hideTimer = null;
+      this.clearPointer();
+      cx.notify();
+    });
+  }
+
+  previewIndex(slot = railIndex(this.items.length, this.height, this.previewY)) {
+    return slot < 0 ? -1 : (this.railFirst ?? 0) + slot;
+  }
+
+  point(y, cx) {
+    if (!Number.isFinite(y)) return -1;
+    const slot = railIndex(this.items.length, this.height, y);
+    if (this.previewY == null || slot !== railIndex(this.items.length, this.height, this.previewY)) {
+      this.dismissed = false;
+      cx.notify();
+    }
+    this.previewY = y;
+    return this.previewIndex(slot);
+  }
+
+  // Scroll the visible range, never the hover slot. A wheel event can come
+  // from the preview, whose local coordinates are unrelated to the rail.
+  browse(event, cx) {
+    const count = this.items.length;
+    const { ticks, gap } = railSize(count, this.height);
+    const lines = event.delta_lines?.y || (event.delta?.y ?? 0) / ((gap + 2) * (settings().zoom || 1));
+    if (!lines) return;
+    cx.stop_propagation();
+    this.pressed = null;
+    if (count <= ticks) return;
+    if (this.wheelRemainder * lines < 0 || event.touch_phase === "started") this.wheelRemainder = 0;
+    this.wheelRemainder += lines;
+    const steps = Math.trunc(this.wheelRemainder);
+    if (!steps) return;
+    this.wheelRemainder -= steps;
+    const first = railStart(count, ticks, this.railAt, this.railFirst - steps);
+    if (first === this.railFirst) return;
+    this.railFirst = first;
+    this.browsedAt = this.railAt;
+    this.cancelPeek();
+    cx.notify();
   }
 
   render(cx) {
@@ -712,12 +841,11 @@ export default class Timeline extends View {
         this.reset(reading.key);
         this.items = reading.items;
         this.reader.open(reading, cx);
-        this.list.scroll_to_item(reading.index, "center");
       }
       const t = theme();
       return h_flex().size_full().bg(t.chrome)
         .child(this.reader.render(t, cx => this.jump(reading.key, null, cx), cx))
-        .child(div().w(8).h_full().flex_none().child(this.rail(t, reading, this.reader.index)));
+        .child(div().w(8).h_full().flex_none().child(this.rail(t, reading, this.reader.index, cx)));
     }
     const focus = focused(), visible = panes(), terms = terminals();
     const pane = target(focus, visible, terms, this.warm);
@@ -731,65 +859,71 @@ export default class Timeline extends View {
     const t = theme(), at = fullscreenCodex(pane)
       ? this.layer?.activeIndex ?? this.items.length - 1
       : current(this.items, pane.scroll ?? this.cache?.scroll);
-    return this.rail(t, pane, at);
+    return this.rail(t, pane, at, cx);
   }
 
-  rail(t, pane, at) {
-    const { ticks, gap } = railSize(this.items.length, this.height);
-    // Before the first hover, distinguish the Codex handle from the scrollbar.
-    const hint = !this.items.length && pane.agent === "codex" ? Math.floor(ticks / 2) : -1;
-    const mark = at < 0 ? hint : Math.round((ticks - 1) * at / Math.max(1, this.items.length - 1));
-    const preview = railIndex(this.items.length, this.height, this.previewY);
-    const rail = v_flex().id("timeline-rail").w(8).py(9).min_h(70).gap(gap).items_center().justify_center()
-      .on_mouse_move((event, cx) => {
-        const y = railY(event);
-        const i = railIndex(this.items.length, this.height, y);
-        if (event.pressed_button) {
-          if (this.pressed !== this.items[i]) this.pressed = null;
-          return;
-        }
-        // Preview only in the prompt list. The conversation stays put.
-        const before = railIndex(this.items.length, this.height, this.previewY);
-        this.previewY = y;
-        if (i === before) return;
-        if (i >= 0) this.list.scroll_to_item(i, "center");
-        cx.notify();
-      })
-      .when(this.items.length > 0, el => el.cursor_pointer()
-        .on_mouse_down("left", (event, cx) => {
-          const i = railIndex(this.items.length, this.height, railY(event));
-          this.pressed = this.items[i];
-          cx.stop_propagation();
-        })
-        .on_click((_event, cx) => {
-          const item = this.pressed;
-          this.pressed = null;
-          if (item && this.items.includes(item)) this.jump(pane.key, item, cx);
-        }))
+  rail(t, pane, at, cx) {
+    const count = this.items.length;
+    const { ticks, gap } = railSize(count, this.height);
+    const slot = railIndex(count, this.height, this.previewY);
+    // Keep a manually scrolled range across brief mouse exits. A body
+    // jump or a change of the active turn outside the rail resumes tracking.
+    const hold = this.previewY != null || this.browsedAt === at;
+    if (!hold) this.browsedAt = null;
+    this.railAt = at;
+    const first = railStart(count, ticks, at, hold ? this.railFirst : null);
+    this.railFirst = count ? first : null;
+    const middle = Math.floor(ticks / 2);
+    const mark = !count && pane.agent === "codex" ? middle : at - first;
+    const preview = this.previewIndex(slot);
+    const anchor = this.dismissed || this.previewY == null ? -1 : !count ? middle : slot;
+    const answer = this.reply(pane, anchor < 0 ? -1 : preview, cx);
+    const pitch = gap + 2, span = (ticks - 1) * pitch;
+    const height = Math.max(70, span + 20);
+    const track = v_flex().id("timeline-rail").relative().w(8).h(height);
+    const rail = this.bindMarks(track, pane.key, 0)
+      .when(count > 0, el => el.on_scroll_wheel((event, cx) => {
+        // A click hides the preview even if the mouse hasn't moved since.
+        if (this.previewY == null) this.point(railY(event), cx);
+        this.browse(event, cx);
+      }))
       .on_hover((over, cx) => {
-        this.delay?.cancel();
-        this.delay = null;
-        if (!over) {
-          this.previewY = this.pressed = null;
-          cx.notify();
-          return;
-        }
-        if (checking()) return;
+        this.hoverPart("rail", over, cx);
+        if (!over || checking()) return;
         if (this.dismissed) { this.dismissed = false; cx.notify(); }
-        if (this.reader) return;
+        if (this.reader || this.delay) return;
         if (this.history && (fullscreenCodex(pane) || this.cache?.total === pane.scroll?.total)) return;
         this.delay = cx.timer.after(115, cx => {
           this.delay = null;
           this.refresh(pane, cx);
         });
       })
-      .children(Array.from({ length: ticks }, (_, i) =>
-        div().w(i === mark ? 7 : 5).h(2).rounded(1).bg(i === mark ? t.accent : t.dim).opacity(i === mark ? 1 : 0.6)));
+      .children(Array.from({ length: ticks }, (_, i) => {
+        const expanded = anchor >= 0 && Math.abs(i - anchor) < hoverWidths.length;
+        const active = i === mark;
+        const top = (height - span - 2) / 2 + i * pitch;
+        if (i === anchor) {
+          // This trigger stays attached to the pointer while the turns move.
+          return div().absolute().left(1).top(top).w(6).h(2)
+            .child(Popup.new("timeline-" + pane.id, div().w(6).h(2)).anchor("right_center")
+              .content(this.highlight(t, anchor, mark, ticks, pitch, this.preview(t, pane, preview, answer), pane.key)));
+        }
+        return div().id("timeline-turn-" + (first + i)).absolute().top(top).right(1).w(6).h(2)
+          .bg(active ? t.accent : t.dim).opacity(expanded ? 0 : active ? 1 : 0.42)
+          .when(this.browsedAt != null, line => line.transition("top", { duration: 90, easing: "ease-out" }));
+      }));
     // The layout already reserves this 8px margin outside the terminal's scrollbar.
     return v_flex().id("timeline").size_full().items_center().justify_center()
-      .on_size_change((size, cx) => { this.height = size.height / (settings().zoom || 1); cx.notify(); })
-      .child(this.dismissed ? rail : HoverCard.new("timeline-" + pane.id).anchor("right_center")
-        .open_delay(140).close_delay(220).trigger(rail)
-        .content(this.panel(t, pane, preview < 0 ? at : preview)));
+      .on_size_change((size, cx) => {
+        const index = this.previewIndex();
+        this.height = size.height / (settings().zoom || 1);
+        const slot = railIndex(this.items.length, this.height, this.previewY);
+        if (index >= 0 && slot >= 0) {
+          const count = this.items.length;
+          this.railFirst = railStart(count, railSize(count, this.height).ticks, -1, index - slot);
+        }
+        cx.notify();
+      })
+      .child(rail);
   }
 }
