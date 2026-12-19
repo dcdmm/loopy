@@ -22,6 +22,10 @@ async function probe(key, check) {
 }
 
 function commandExists(command, platform) {
+  // The built-in launcher only needs a PATH lookup. Keep Get-Command for
+  // user-configured launchers, which can also be absolute paths.
+  if (platform === "windows" && command === "code")
+    return probe("command:code", () => succeeds(exec("where.exe", ["/q", "$PATH:code"], { timeout: 2000 })));
   return probe(`command:${command}`, () => platform === "windows"
     ? succeeds(powershell(`Get-Command -CommandType Application -Name ${psQuote(command)} | Out-Null`))
     : succeeds(exec("sh", ["-c", 'p=$(command -v -- "$1") && [ -f "$p" ] && [ -x "$p" ]', "external-apps", command])));
@@ -51,7 +55,7 @@ async function usable(launcher, platform, desktop) {
   if (launcher.protocol) {
     if (!desktop) return null;
     const ok = await probe("protocol:obsidian", async () => {
-      if (platform === "windows") return succeeds(powershell("if (!(Test-Path -LiteralPath 'Registry::HKEY_CLASSES_ROOT\\obsidian\\shell\\open\\command')) { exit 1 }"));
+      if (platform === "windows") return succeeds(exec("reg.exe", ["query", "HKCR\\obsidian\\shell\\open\\command"], { timeout: 2000 }));
       const r = await exec("xdg-mime", ["query", "default", "x-scheme-handler/obsidian"]).catch(() => null);
       return r?.code === 0 && Boolean(r.stdout.trim());
     });
@@ -63,12 +67,20 @@ async function usable(launcher, platform, desktop) {
 const nativePath = (path, platform) => (platform === "windows" ? path.replace(/\//g, "\\") : path);
 const matchPath = (path, platform) => (platform === "windows" ? path.replace(/\\/g, "/").toLowerCase() : path).replace(/\/+$/, "");
 
+async function roamingFolder() {
+  // cmd uses the active code page. For non-ASCII paths use the UTF-8 reader.
+  const env = await exec("cmd.exe", ["/d", "/c", "set", "APPDATA"], { timeout: 2000 }).catch(() => null);
+  const folder = env?.stdout?.match(/^APPDATA=([ -~]+)\r?$/im)?.[1];
+  if (folder) return folder;
+  const r = await powershell("[Console]::Write($env:APPDATA)").catch(() => null);
+  return r?.stdout.trim() || `${home()}\\AppData\\Roaming`;
+}
+
 async function vaults(platform) {
   let dirs;
   if (platform === "macos") dirs = [`${home()}/Library/Application Support/obsidian`];
   else if (platform === "windows") {
-    const r = await powershell("[Console]::Write($env:APPDATA)").catch(() => null);
-    dirs = [`${r?.stdout.trim() || `${home()}\\AppData\\Roaming`}\\obsidian`];
+    dirs = [`${await roamingFolder()}\\obsidian`];
   } else {
     const r = await exec("sh", ["-c", 'printf %s "${XDG_CONFIG_HOME:-$HOME/.config}"']).catch(() => null);
     dirs = [`${r?.stdout || `${home()}/.config`}/obsidian`, `${home()}/.var/app/md.obsidian.Obsidian/config/obsidian`];

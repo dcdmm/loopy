@@ -1346,6 +1346,7 @@ export default class Files extends View {
     // A window (`props().overlay`) is never in the sheet; `props().bare` says so outright.
     const p = props(), bare = this.bare = p?.bare === true || (!p?.overlay && inSheet());
     return v_flex().id("files").track_focus(this.handle).on_key_down((e, cx) => this.treeKey(e, cx)).size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
+      .on_hover((over, cx) => { if (over && this.root) Menu.preload(cx, this.on); })
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
       // Only while an entry is pressed: every move in the window is a call into the script.
       .when(Boolean(this.drag), el => el
@@ -1374,7 +1375,11 @@ export default class Files extends View {
           .on_click(() => run(`${SEARCH}.open`))
           .child(svg("mods/workspace-chrome/search.svg").size(15).flex_none().text_color(t.muted))))
       .child(v_flex().id("files-tree").track_scroll(this.scroll).flex_1().min_h(0).overflow_y_scrollbar().p(TREE_PAD).border_1().border_color(this.over?.dir === "" ? t.accent : CLEAR).rounded_b(10)
-        .on_size_change((_size, cx) => this.syncWindow(cx))
+        .on_size_change((_size, cx) => {
+          this.syncWindow(cx);
+          // During init the window and its platform may not exist yet.
+          if (this.root && !checking()) Menu.preload(cx, this.on);
+        })
         .on_scroll_wheel((_e, cx) => this.scrolled(cx))
         .on_mouse_move((e, cx) => { if (e.pressed_button === "left") this.scrolled(cx); })
         // A release here that no row took (the padding) ends the drag at once; ended() would a

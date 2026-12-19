@@ -1,0 +1,216 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { functionsFrom } from "./mod-view.mjs";
+
+const source = name => new URL(`../mods/file-explorer/${name}.js`, import.meta.url);
+const file = { root: "/repo", project: "/repo", repo: "/repo", tab: "t", path: "LICENSE",
+  history: { root: "/repo", path: "LICENSE" } };
+const folder = { ...file, path: "themes", dir: true, history: null };
+const labels = popup => Array.from(popup.choices, r => r.label);
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+// Share the module across a persistent Files view and successive popups.
+function fixture() {
+  let menu, now = 1000, key, paints = 0;
+  const reads = [], apps = [], dialogs = [], closed = [], clicks = new Map(), timers = [];
+  const host = {
+    props: () => ({ menu, overlay: "test" }), theme: () => ({}), Date: { now: () => now },
+    ScrollHandle: { new() {} }, appHome: () => "/app",
+    readTextFile: () => new Promise(resolve => reads.push(resolve)),
+    external: {
+      load: () => new Promise(resolve => apps.push(resolve)),
+      choices: state => state ? [{ label: "Open in " + state, id: "code" }] : [],
+      isReveal: () => false,
+    },
+    openOverlay: spec => dialogs.push(spec.props.naming), closeOverlay: id => closed.push(id),
+  };
+  const ops = functionsFrom(source("ops"), {}, ["under", "base", "parent"]);
+  host.ops = { ...ops, canShare: () => false, canTrash: () => false };
+  host.div = host.svg = host.v_flex = host.h_flex = () => {
+    let id;
+    const el = new Proxy({}, { get: (_, k) => (a, b) => {
+      if (k === "id") id = a;
+      if (k === "on_click") clicks.set(id, a);
+      if (k === "on_key_down") key = a;
+      if (k === "when" && a) b(el);
+      return el;
+    } });
+    return el;
+  };
+  const { Menu } = functionsFrom(source("menu"), host, ["Menu"]);
+  const cx = {
+    focus_handle: () => ({ focus() {} }), notify: () => paints++,
+    spawn(fn) {
+      let done = false;
+      fn(cx).then(() => { done = true; });
+      return { is_done: () => done };
+    },
+    sleep: ms => new Promise(resolve => timers.push({ at: now + ms, resolve })),
+  };
+  async function advance(ms) {
+    await flush();
+    now += ms;
+    for (const timer of timers.splice(0)) {
+      if (timer.at <= now) timer.resolve();
+      else timers.push(timer);
+    }
+    await flush();
+  }
+  function open(target) {
+    menu = target;
+    const popup = new Menu();
+    popup.init(cx);
+    popup.render();
+    return popup;
+  }
+  return { open, advance, reads, apps, dialogs, closed, clicks, paints: () => paints,
+    warm: () => Menu.preload(cx, null), press: name => key({ key: name }, cx) };
+}
+
+test("a cold file popup publishes its clickable rows once, in either probe order", async () => {
+  for (const gitFirst of [true, false]) {
+    const f = fixture();
+    f.warm();
+    const popup = f.open(file);
+    assert.equal(f.reads.length, 1);
+    assert.equal(f.apps.length, 1);
+    const git = () => f.reads[0]("{}"), desktop = () => f.apps[0]("VS Code");
+    (gitFirst ? git : desktop)();
+    await f.advance(40);
+    popup.render();
+    assert.equal(f.clicks.size, 0);
+    (gitFirst ? desktop : git)();
+    await f.advance(40);
+    popup.render();
+    assert.equal(f.paints(), 1);
+    assert.deepEqual(labels(popup).slice(0, 3), ["Open History", "Git Blame", "Open in VS Code"]);
+    assert.equal(labels(popup).at(-2), "Git Graph");
+    assert.equal(f.clicks.size, popup.choices.length);
+  }
+});
+
+test("a warm folder menu opens synchronously and a refresh never moves Rename or its keyboard target", async () => {
+  const f = fixture();
+  f.warm();
+  f.apps[0]("VS Code");
+  f.reads[0]("{}");
+  await f.advance(31000);
+  const popup = f.open(folder);
+  const before = labels(popup);
+  assert.equal(before[0], "Open in VS Code");
+  assert.ok(before.includes("Find in Folder…"));
+  const at = before.indexOf("Rename…");
+  for (let i = 0; i < at; i++) f.press("down");
+  const id = "mi-" + popup.list.indexOf(popup.choices[at]);
+  f.reads[1](null);
+  f.apps[1]("Another Editor");
+  await f.advance(100);
+  popup.render();
+  assert.equal(f.paints(), at);
+  assert.deepEqual(labels(popup), before);
+  assert.equal(popup.at, at);
+  f.press("enter");
+  f.clicks.get(id)();
+  assert.deepEqual(f.dialogs.map(d => d.path), ["themes", "themes"]);
+  const next = f.open(file);
+  assert.equal(labels(next)[0], "Open in Another Editor");
+  assert.ok(!labels(next).includes("Git Graph"));
+  assert.equal(next.list[0].section, "LICENSE");
+});
+
+test("a slow probe cannot insert actions after the deadline or hide them on the next open", async () => {
+  const f = fixture();
+  const popup = f.open(file);
+  f.reads[0]("{}");
+  await f.advance(500);
+  const before = labels(popup);
+  assert.equal(before[0], "Open History");
+  f.apps[0]("VS Code");
+  await f.advance(1000);
+  assert.deepEqual(labels(popup), before);
+  assert.equal(f.paints(), 1);
+  assert.ok(labels(f.open(file)).includes("Open in VS Code"));
+});
+
+test("Escape closes a cold popup without running the first action", () => {
+  const f = fixture();
+  f.open(file);
+  f.press("enter");
+  assert.deepEqual(f.closed, []);
+  f.press("escape");
+  assert.deepEqual(f.closed, ["test"]);
+  assert.equal(f.clicks.size, 0);
+});
+
+test("a missing window during startup does not cache an empty list of desktop apps", async () => {
+  const f = fixture();
+  f.warm();
+  f.apps[0](null);
+  f.reads[0]("{}");
+  await f.advance(20);
+  f.warm();
+  assert.equal(f.reads.length, 1);
+  assert.equal(f.apps.length, 2);
+  f.apps[1]("VS Code");
+  await f.advance(20);
+  assert.equal(labels(f.open(folder))[0], "Open in VS Code");
+});
+
+test("multi-select skips probes and a remote folder never inherits local desktop actions", async () => {
+  const f = fixture();
+  const multi = f.open({ ...file, paths: ["LICENSE", "themes"] });
+  assert.ok(labels(multi).includes("Copy Relative Path"));
+  assert.equal(f.reads.length + f.apps.length, 0);
+  f.warm();
+  f.apps[0]("VS Code");
+  f.reads[0]("{}");
+  await f.advance(1);
+  const remote = f.open({ ...folder, on: "server" });
+  assert.ok(!labels(remote).includes("Open in VS Code"));
+  assert.ok(labels(remote).includes("Git Graph"));
+});
+
+function windowsApps({ code = true, obsidian = true, folder = "C:\\AppData" } = {}) {
+  const commands = [];
+  const config = functionsFrom(source("app-config"), {}, ["config", "defaults", "labels"]);
+  const external = functionsFrom(source("external-apps"), {
+    ...config, appHome: () => "C:/app", window: () => ({ platform: "windows" }),
+    async readTextFile(path) {
+      if (path === folder + "\\obsidian\\obsidian.json")
+        return JSON.stringify({ vaults: { myNotes: { path: "D:\\Notes" } } });
+      return null;
+    },
+    async exec(name, args) {
+      commands.push([name, ...args]);
+      if (name === "where.exe") return { code: code ? 0 : 1 };
+      if (name === "reg.exe") return { code: obsidian ? 0 : 1 };
+      if (name === "cmd.exe") return { code: 0, stdout: "APPDATA=" + folder + "\r\n" };
+      if (name === "powershell.exe") return { code: 0, stdout: folder };
+      throw new Error(name);
+    },
+  }, ["load", "choices"]);
+  return { commands, load: external.load,
+    ids: (state, path) => Array.from(external.choices(state, { path }), x => x.id) };
+}
+
+test("Windows presets probe PATH and the protocol without starting PowerShell or a desktop app", async () => {
+  const f = windowsApps();
+  const state = await f.load();
+  assert.deepEqual(f.commands, [
+    ["where.exe", "/q", "$PATH:code"],
+    ["reg.exe", "query", "HKCR\\obsidian\\shell\\open\\command"],
+    ["cmd.exe", "/d", "/c", "set", "APPDATA"],
+  ]);
+  assert.deepEqual(f.ids(state, "D:/Notes/日记.md"), ["vscode", "obsidian", "default", "reveal"]);
+  assert.deepEqual(f.ids(state, "/home/repo/LICENSE"), ["vscode", "default", "reveal"]);
+  const absent = windowsApps({ code: false, obsidian: false });
+  assert.deepEqual(absent.ids(await absent.load(), "D:/Notes/test.md"), ["default", "reveal"]);
+  assert.equal(absent.commands.length, 2);
+});
+
+test("Windows vault lookup keeps the UTF-8 fallback for non-ASCII profile paths", async () => {
+  const f = windowsApps({ folder: "C:\\Users\\测试 用户\\AppData\\Roaming" });
+  const state = await f.load();
+  assert.equal(f.commands.at(-1)[0], "powershell.exe");
+  assert.ok(f.ids(state, "D:/Notes/test.md").includes("obsidian"));
+});

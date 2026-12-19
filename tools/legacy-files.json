@@ -21,8 +21,14 @@
   "mods/file-explorer/confirm.js": [
     "97cce6122cbab6b7d085fe58499412538899e56bc50a5e6dbe42e9b00afe7d70"
   ],
+  "mods/file-explorer/external-apps.js": [
+    "7bda18f87d94e57d9ab53d9bf1f992111e1c8a9146e4150cf0eb501a66ec312b"
+  ],
   "mods/file-explorer/main.js": [
     "3574e46549ef63f9302cdd885f9ae0c8a8dde7e5436317122f21843b3cdfdf80"
+  ],
+  "mods/file-explorer/menu.js": [
+    "13ac70a0d2769dbb62910581322a533f24e11c5003ee0b5a6b3cd8164034c2fb"
   ],
   "mods/file-explorer/ops.js": [
     "89180d8314c82cfee0c4bac1e5a625542771a178d097b8de7dd2649691c22367"

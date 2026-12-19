@@ -25,11 +25,10 @@ async function setup(menu = file, platform = "macos", probe = () => ({ code: 0 }
   ]);
   const services = { ops, external, props: () => ({ menu }), ScrollHandle: { new() {} } };
   const popup = view(source("menu"), services);
-  const { rows } = functionsFrom(source("menu"), services, ["rows"]);
   const { cx, settle } = events();
   popup.init({ ...cx, focus_handle: () => ({ focus() {} }) });
   await settle();
-  const list = Array.from(rows(menu, popup.apps, false, popup.localCopy));
+  const list = Array.from(popup.list);
   const choose = label => { list.find(r => r.label === label).act(); return ops.take(); };
   return { calls, labels: list.map(r => r.label ?? r.section), choose, perform: ops.perform };
 }

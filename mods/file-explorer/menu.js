@@ -140,38 +140,71 @@ function rows(m, apps, diffInstalled, localCopy) {
 // Whether there is anything to offer: a menu of nothing isn't opened.
 export const any = (m) => rows(m).some((r) => r.act);
 
+// Shared by the Files panel and its short-lived popups. Cache capabilities
+// only: the paths, actions and selected row always belong to one popup.
+const desktop = {}, git = {};
+function prepare(cache, cx, read) {
+  if (Date.now() < cache.until || (cache.pending && !cache.task?.is_done())) return;
+  cache.pending = true;
+  cache.task = cx.spawn(async () => {
+    try {
+      const value = await read();
+      if (value == null) return; // No desktop window yet. Retry on hover or open.
+      cache.value = value;
+      cache.until = Date.now() + 30000;
+    } catch {
+      // Keep any previous result and retry on a later visit.
+      cache.until = Date.now() + 1000;
+    } finally {
+      cache.pending = false;
+    }
+  });
+}
+
 export default class Menu {
+  static preload(cx, on, checkGit = true) {
+    if (checkGit) prepare(git, cx, async () => (await readTextFile(`${appHome()}/mods/${DIFF}/mod.json`)) != null);
+    if (!on) prepare(desktop, cx, () => external.load(on));
+  }
+
   init(cx) {
     this.at = 0;
     this.scroll = ScrollHandle.new();
     this.handle = cx.focus_handle();
     this.handle.focus();
-    const menu = props()?.menu;
-    if (menu?.tab && (menu.diff || menu.history || menu.repo)) cx.spawn(async (cx) => {
-      this.diffInstalled = await readTextFile(`${appHome()}/mods/${DIFF}/mod.json`).then(text => text != null, () => false);
-      this.at = 0;
-      cx.notify();
-    });
-    if (menu && !menu.on) cx.spawn(async (cx) => {
-      this.apps = await external.load(menu.on);
-      this.at = 0;
-      cx.notify();
-    });
-    // Append the local actions so the check can't move a choice under the pointer or keyboard.
-    if (menu?.on && menu.path && !menu.dir && !menu.paths) cx.spawn(async (cx) => {
+    const menu = props()?.menu ?? {};
+    const multi = menu.paths?.length > 1;
+    const checkGit = !multi && menu.tab && (menu.diff || menu.history || menu.repo);
+    const local = !multi && !menu.on;
+    const copy = {};
+    if (!multi) Menu.preload(cx, menu.on, Boolean(checkGit));
+    if (menu.on && menu.path && !menu.dir && !menu.paths) {
       const path = ops.under(menu.root, menu.path);
-      if (await ops.hasLocalCopy(path)) {
-        this.localCopy = path;
-        cx.notify();
-      }
+      prepare(copy, cx, async () => await ops.hasLocalCopy(path) ? path : false);
+    }
+    const publish = () => {
+      this.list = rows(menu, local ? desktop.value : null, checkGit && git.value, copy.value);
+      this.choices = this.list.filter(row => row.act);
+    };
+    // A warm menu is synchronous. On the first click only, wait briefly for
+    // the full list. Late probes can never move an action under the pointer.
+    const cold = cache => cache.pending && cache.value === undefined;
+    const waiting = () => (local && cold(desktop)) || (checkGit && cold(git)) || cold(copy);
+    if (!waiting()) return publish();
+    cx.spawn(async cx => {
+      const deadline = Date.now() + 400;
+      while (waiting() && Date.now() < deadline) await cx.sleep(16);
+      publish();
+      cx.notify();
     });
   }
 
   render() {
-    const t = theme();
     const p = props() ?? {};
-    const list = rows(p.menu ?? {}, this.apps, this.diffInstalled, this.localCopy);
-    const choices = list.filter((r) => r.act);
+    if (!this.list) return div().id("menu").track_focus(this.handle)
+      .on_key_down(e => { if (e.key === "escape") closeOverlay(p.overlay); });
+    const t = theme();
+    const { list, choices } = this;
     // `cx`: the click's or the key's, for what is done at once (the clipboard's text).
     const choose = (r, cx) => {
       closeOverlay(p.overlay);
