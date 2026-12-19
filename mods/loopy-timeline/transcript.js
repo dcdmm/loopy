@@ -12,6 +12,28 @@ function samePrompt(item, prompt) {
   return Array.from(item.text.slice(0, 768)).slice(0, 384).join("") === prompt.text;
 }
 
+// The live window already owns these immutable rows even when they no longer
+// fit in the text cache. Slice at turn boundaries before shifting row offsets.
+function joinPage(previous, page, keep, prepend) {
+  let retained = previous;
+  if (keep < previous.starts.length) {
+    const first = prepend ? 0 : previous.starts.length - keep;
+    const from = previous.starts[first], to = previous.starts[first + keep] ?? previous.rows.length;
+    retained = {
+      rows: previous.rows.slice(from, to),
+      starts: previous.starts.slice(first, first + keep).map(i => i - from),
+      slots: previous.slots.filter(i => i >= from && i < to).map(i => i - from),
+    };
+  }
+  const left = prepend ? page : retained, right = prepend ? retained : page;
+  const shift = i => i + left.rows.length;
+  return {
+    rows: left.rows.concat(right.rows),
+    starts: left.starts.concat(right.starts.map(shift)),
+    slots: left.slots.concat(right.slots.map(shift)),
+  };
+}
+
 // Only the visible terminal lines are painted. This view never owns the PTY.
 export class Transcript {
   constructor(cx) {
@@ -51,13 +73,14 @@ export class Transcript {
       }
       if (this.pending || !this.count) return;
       const y = this.scroll.offset().y;
-      if (y === lastY) return;
+      if (y === lastY && !this.wheelPending) return;
       // A stationary transcript only needs the offset. Share one set of
       // host measurements between paging, bottom detection and the rail.
       const height = this.scroll.viewport_size().height;
       if (!height) return;
       const extent = this.scroll.content_size().height;
       if (!extent) return;
+      this.wheelPending = false;
       lastY = y;
       const bottom = !this.more() && y + height >= extent - 1;
       if (session.embedded) {
@@ -69,11 +92,16 @@ export class Transcript {
       // A jump near the end may have to show earlier questions above it.
       if (this.plan.starts[this.index] > top && bottom) return;
       const at = promptAt(this.plan.starts, top);
-      if (at !== this.index) { this.index = at; cx.notify(); }
+      if (at !== this.index) {
+        this.index = at;
+        // The embedded rail observes the index from its own window.
+        if (!session.embedded) cx.notify();
+      }
     });
   }
 
   close() {
+    this.wheelPending = false;
     this.page = this.resume = this.center = null;
     this.pending?.cancel();
     this.pending = null;
@@ -124,11 +152,8 @@ export class Transcript {
   }
 
   prefetch(cx, y, h, extent) {
-    if (!this.session?.embedded || !this.count || this.layout || this.page || this.pending) return;
-    y ??= this.scroll.offset().y;
-    h ??= this.scroll.viewport_size().height;
-    if (!h) return;
-    const below = (extent ?? this.scroll.content_size().height) - h - y;
+    if (this.page) return;
+    const below = extent - h - y;
     // Outside the in-memory suffix allow more lead time for the WSL read.
     const s = this.session;
     const cold = s.buffer && s.first <= s.prompts.length - s.buffer.length;
@@ -162,20 +187,30 @@ export class Transcript {
         const limit = batch * 4;
         const start = direction > 0 ? first + Math.max(0, next.length - limit) : from;
         if (next.length > limit) next = direction > 0 ? next.slice(-limit) : next.slice(0, limit);
-        const base = await transcriptLines(next, this.columns, async () => {
+        const previous = direction && this.columns === s.columns && this.base?.starts.length === items.length
+          ? this.base : null;
+        const page = await transcriptLines(previous ? chunk : next, this.columns, async () => {
           await task.sleep(0);
           return live();
         }, s.cache);
-        if (!live() || !base?.rows.length) return;
+        if (!live() || !page?.rows.length) return;
+        const base = previous ? joinPage(previous, page, next.length - chunk.length, direction < 0) : page;
 
         // Take the anchor *after* reading and wrapping: a wheel gesture may
         // have moved during either step. Update the scroll and list together.
         const plan = visibleTranscript(base, this.folds);
         const follow = latest || (direction < 0 && this.follow && this.atBottom());
         if (follow && start + next.length < prompts.length) return;
-        let index = target - start;
-        if (direction && !follow) {
-          const mid = Math.floor((this.scroll.offset().y + this.scroll.viewport_size().height / 2) / this.step());
+        // Appending below the viewport keeps the exact fractional pixel offset.
+        // Centering on a row here would interrupt a continuous wheel gesture.
+        const appendOnly = direction > 0 && start === first;
+        let index = direction ? this.index : target - start;
+        if (direction && !follow && !appendOnly) {
+          // An expansion above the viewport may already have shifted the
+          // target line, with its scroll correction still waiting for layout.
+          const step = this.step(), half = this.scroll.viewport_size().height / 2;
+          const mid = this.pending ? this.pending.row + Math.floor(half / step - 0.5)
+            : Math.floor((this.scroll.offset().y + half) / step);
           const at = promptAt(this.plan.starts, mid);
           const moved = at + first - start;
           if (moved < 0 || moved >= next.length) return;
@@ -191,7 +226,12 @@ export class Transcript {
         this.index = follow ? next.length - 1 : index;
         this.base = s.base = base;
         this.plan = plan;
-        this.count = this.offset = 0;
+        if (!appendOnly) {
+          this.pending?.cancel();
+          this.pending = null;
+          this.count = 0;
+        }
+        this.offset = 0;
         this.resume = null;
         if (!direction) this.selected = null;
         task.notify();
@@ -268,8 +308,8 @@ export class Transcript {
     const previous = this.plan;
     this.plan = visibleTranscript(this.base, this.folds);
     // A delayed result can land above the viewport if the reader has moved.
-    if (previous && this.count && !this.pending) {
-      const top = this.top(), anchor = previous.rows[top];
+    if (previous && this.count) {
+      const top = this.pending?.row ?? this.top(), anchor = previous.rows[top];
       if (anchor && this.plan.rows[top] !== anchor) {
         const at = this.plan.rows.indexOf(anchor);
         if (at >= 0) this.restore(cx, at);
@@ -341,12 +381,15 @@ export class Transcript {
 
   restore(cx, row) {
     this.pending?.cancel();
-    this.pending = cx.timer.after(16, cx => {
+    const pending = this.pending = { row };
+    const timer = cx.timer.after(16, cx => {
+      if (this.pending !== pending) return;
       this.pending = null;
       if (!this.plan) return;
       this.reveal(row);
       cx.notify();
     });
+    pending.cancel = () => timer.cancel();
   }
 
   seek(index, cx) {
@@ -399,7 +442,7 @@ export class Transcript {
     cx.notify();
   }
 
-  lines(t, cell, height, zoom, cx) {
+  lines(t, cell, height, zoom, cx, speed = 1) {
     if (!this.width) return div();
     this.reflow(transcriptColumns(this.width / zoom, cell, this.session.grid), cx);
     if (!this.plan && this.session.embedded) return div();
@@ -419,6 +462,10 @@ export class Transcript {
     }
     this.lineHeight = height;
     this.count = rows.length;
+    // GPUI converts wheel lines using the list's line height. Keep each
+    // text row on the terminal grid and leave pixel scrolling to GPUI.
+    const wheelLine = (height * speed).toFixed(2) + "px";
+    const textLine = height + "px";
     const id = "codex-lines";
     const session = this.session, items = session.items;
     const key = i => {
@@ -435,7 +482,7 @@ export class Transcript {
           result.push(row.prompt ? spacer.bg(t.input) : spacer);
           continue;
         }
-        const el = h_flex().w_full().h(height).items_center().whitespace_nowrap().overflow_hidden();
+        const el = h_flex().w_full().h(height).line_height(textLine).items_center().whitespace_nowrap().overflow_hidden();
         if (row.prompt) el.bg(t.input);
         const indent = (row.indent || 0) + (row.key || row.marker ? 0 : 2);
         if (indent) el.pl(cell * indent);
@@ -455,10 +502,10 @@ export class Transcript {
         result.push(el);
       }
       return result;
-    }).size_full().track_scroll(this.scroll)
+    }).size_full().line_height(wheelLine).track_scroll(this.scroll)
       .on_item_click((key, cx) => { if (this.session === session) this.toggle(key, cx); });
     return div().absolute().inset_0()
-      .child(div().absolute().inset_0().pl(6).pr(12).child(lines))
+      .child(div().absolute().inset_0().pl(6).pr(12).line_height(wheelLine).child(lines))
       .child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0());
   }
 
@@ -470,13 +517,15 @@ export class Transcript {
     if (this.session?.embedded) {
       // This theme's UI colors differ from its terminal palette.
       if (prefs.theme === "loopy-monokai") t = { ...t, foreground: "#cecdcd", input: "#3f3e3a" };
-      const lines = this.lines(t, cell, height, zoom, cx);
+      const lines = this.lines(t, cell, height, zoom, cx, prefs.terminal_scroll_speed);
       // Never draw an empty background over the native terminal.
       if (!this.plan?.rows.length) return div();
       return div().id("codex-folded").size_full().relative().overflow_hidden()
         .bg(t.background).text_color(t.foreground).font_family(font).text_size(size)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_scroll_wheel((_e, cx) => this.prefetch(cx))
+        // The tracker samples the post-scroll offset once per tick. A wheel
+        // against a stationary edge can still retry a failed page read.
+        .on_scroll_wheel(() => { this.wheelPending = true; })
         .child(lines)
         .when(!this.follow, el => el.child(h_flex().absolute().bottom(0).left(0).right(0)
           .justify_center().child(div().id("history-bottom").px(cell).h(height)
@@ -497,7 +546,7 @@ export class Transcript {
           this.width = size.width;
           cx.notify();
         })
-        .child(this.lines(t, cell, height, zoom, cx)))
+        .child(this.lines(t, cell, height, zoom, cx, prefs.terminal_scroll_speed)))
       .child(h_flex().mt(6).h(height).flex_none().items_center().justify_center()
         .child(h_flex().id("codex-bottom").h_full().px(cell).items_center().cursor_pointer()
           .font_family(font).text_size(size).bg(t.input).text_color(blue).whitespace_nowrap()

@@ -586,7 +586,7 @@ async function pagedReader() {
     first: all.length - tail.length, items: tail, tail, index: tail.length - 1, cache, columns,
     base: await turns.transcriptLines(tail, columns, async () => true, cache), height: 198,
   };
-  const el = testElements(new Map()), calls = [];
+  const ids = new Map(), el = testElements(ids), calls = [], wrapped = [];
   let extent, y, tick, read = (a, b) => all.slice(a / 2, b / 2 + 1);
   const handle = {
     viewport_size: () => ({ height: 198 }), content_size: () => ({ height: extent }),
@@ -595,7 +595,11 @@ async function pagedReader() {
   };
   const { Transcript } = functionsFrom(new URL("../mods/loopy-timeline/transcript.js", import.meta.url), {
     ...turns, div: el, h_flex: el, Scrollbar: { vertical: el }, VirtualListScrollHandle: { new: () => handle },
-    v_virtual_list: el,
+    v_virtual_list: el, settings: () => ({}),
+    transcriptLines(items, ...args) {
+      wrapped.push(items.length);
+      return turns.transcriptLines(items, ...args);
+    },
     codexRange: async (_thread, _cwd, a, b) => { calls.push([a, b]); return read(a, b); },
   }, ["Transcript"]);
   cx.timer.every = (_ms, fn) => { tick = () => fn(cx); return { cancel() {} }; };
@@ -607,7 +611,7 @@ async function pagedReader() {
     reader.lines({}, 10, 18, 1, cx);
   }
   render();
-  return { reader, session, calls, cx, settle, render, tick, all, setRead(fn) { read = fn; },
+  return { reader, session, calls, wrapped, ids, cx, settle, render, tick, all, setRead(fn) { read = fn; },
     wheel(row) { y = row * 18; tick(); }, jump(i) { session.jump = i; tick(); } };
 }
 
@@ -627,6 +631,98 @@ test("a stationary reader polls only its offset and a move samples each dimensio
   assert.deepEqual(counts, { viewport_size: 2, content_size: 2, offset: 62 });
   jump(session.first + 1);
   assert.equal(reader.index, 1);
+});
+
+test("high frequency wheels share one measurement per tick and can retry at a stationary edge", async () => {
+  const { reader, ids, session, cx, wheel, tick, calls, settle, setRead } = await pagedReader();
+  session.grid = { columns: session.columns + 2, height: 18 };
+  wheel(45);
+  reader.render({}, () => {}, cx);
+  const gesture = ids.get("codex-folded").on_scroll_wheel;
+  let reads = 0, redraws = 0;
+  cx.notify = () => redraws++;
+  for (const name of ["viewport_size", "content_size", "offset"]) {
+    const native = reader.scroll[name];
+    reader.scroll[name] = () => { reads++; return native(); };
+  }
+  for (let i = 0; i < 8; i++) gesture({}, cx);
+  assert.equal(reads, 0);
+  wheel(26);
+  assert.equal(reads, 3);
+  assert.equal(reader.index, turns.promptAt(reader.plan.starts, 26));
+  assert.equal(redraws, 0);
+  setRead(() => null);
+  wheel(0);
+  await settle();
+  tick();
+  assert.equal(calls.length, 1);
+  gesture({}, cx);
+  tick();
+  await settle();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1][0], calls[0][0]);
+});
+
+test("adjacent pages only wrap incoming turns, including after eviction in either direction", async () => {
+  const { reader, session, all, wrapped, wheel, settle, render } = await pagedReader();
+  session.cache = undefined;
+  for (const item of all.slice(0, session.first)) {
+    if (item.ordinal % 6) item.work = null;
+  }
+  for (const [i, direction] of [-1, -1, -1, -1, -1, 1, 1].entries()) {
+    const old = reader.base.rows[reader.base.starts[Math.floor(session.items.length / 2)]];
+    wheel(direction < 0 ? 8 + i : reader.count - 11 - i);
+    await settle();
+    render();
+    assert.ok(reader.base.rows.includes(old));
+    const full = await turns.transcriptLines(session.items, session.columns, async () => true);
+    assert.deepEqual(reader.base.rows, full.rows);
+    assert.deepEqual([...reader.base.starts], [...full.starts]);
+    assert.deepEqual([...reader.base.slots], [...full.slots]);
+  }
+  assert.deepEqual(wrapped, [24, 24, 24, 24, 24, 24, 12]); // Last page reaches the tail.
+});
+
+test("appending a page below the viewport leaves fractional scrolling untouched", async () => {
+  const { reader, session, jump, wheel, settle, render } = await pagedReader();
+  jump(225);
+  await settle();
+  render();
+  const first = session.first;
+  wheel(reader.count - 11.37);
+  const y = reader.scroll.offset().y;
+  await settle();
+  render();
+  assert.equal(session.first, first);
+  assert.equal(session.items.length, 48);
+  assert.equal(reader.scroll.offset().y, y);
+});
+
+test("a late disclosure and a simultaneous page load restore the same line exactly once", async () => {
+  for (const distant of [false, true]) {
+    const { reader, session, cx, wheel, jump, tick, settle, render } = await pagedReader();
+    const { ordinal } = session.items[0];
+    const data = "输出".repeat(730);
+    const block = await turns.workLines(ordinal, data, session.columns, async () => true);
+    let restore;
+    cx.timer.after = (_ms, fn) => { restore = fn; return { cancel() { restore = null; } }; };
+    wheel(20);
+    const before = reader.plan.rows[reader.top()];
+    reader.folds.set("work-" + ordinal, { ordinal, open: true, block, data });
+    reader.update(cx);
+    render();
+    assert.ok(restore);
+    if (distant) jump(225);
+    await settle();
+    render();
+    restore?.(cx);
+    tick();
+    await settle();
+    render();
+    if (distant) assert.equal(session.first + turns.promptAt(reader.plan.starts, reader.top()), 225);
+    else assert.equal(reader.plan.rows[reader.top()], before);
+    assert.equal(restore, null);
+  }
 });
 
 test("a cached history needs no subprocess for fast scrolling, distant clicks or return", async () => {
@@ -1651,6 +1747,50 @@ function testElements(ids) {
     return el;
   };
 }
+
+test("Codex wheel speed follows the terminal without changing the row grid or intercepting wheel events", () => {
+  const { cx } = events(), element = testElements(new Map());
+  const prefs = { terminal_scroll_speed: 0.9 };
+  let rowHeight, textLine, wheelLine;
+  function measured(record) {
+    const el = new Proxy({}, { get: (_, key) => value => {
+      if (key === "line_height") record(value);
+      if (key === "on_scroll_wheel") assert.fail("let GPUI handle the list's scroll");
+      return el;
+    } });
+    return el;
+  }
+  const { Transcript } = functionsFrom(new URL("../mods/loopy-timeline/transcript.js", import.meta.url), {
+    ...turns, settings: () => prefs, div: element, v_flex: element, Scrollbar: { vertical: element },
+    h_flex: () => measured(line => { textLine = line; }),
+    v_virtual_list(_id, _count, height, _key, render) {
+      rowHeight = height;
+      render({ start: 0, end: 1 });
+      return measured(line => { wheelLine = line; });
+    },
+  }, ["Transcript"]);
+  const reader = Object.assign(Object.create(Transcript.prototype), {
+    width: 700, count: 1, follow: true, reflow() {},
+    session: { items: [{ ordinal: 0 }] }, plan: { rows: [{ text: "测试" }], starts: [0] },
+  });
+  const scroll = JSON.parse(readFileSync(new URL("../layouts/loopy.json", import.meta.url))).options.loopy_scroll;
+  const defaultSpeed = Math.fround(scroll.set[scroll.default].root.terminal_scroll_speed);
+  const presets = Object.values(scroll.set).map(value => Math.fround(value.root.terminal_scroll_speed));
+  for (const embedded of [true, false]) {
+    reader.session.embedded = embedded;
+    reader.session.grid = embedded ? { columns: 80, height: 18.5 } : null;
+    const step = embedded ? 18.5 : 18;
+    for (const speed of [...presets, 1.4, undefined]) {
+      prefs.terminal_scroll_speed = speed;
+      reader.render({}, () => {}, cx);
+      assert.equal(wheelLine, (step * (speed ?? 1)).toFixed(2) + "px");
+      if (speed === Math.fround(2 / 3) && step === 18) assert.equal(wheelLine, "12.00px");
+      if (speed === defaultSpeed) assert.ok(Math.abs(parseFloat(wheelLine) * 3 - step) < 0.02);
+      assert.equal(rowHeight, step);
+      assert.equal(textLine, step + "px");
+    }
+  }
+});
 
 test("a jump near the last prompt shows real rows and only scrolling down to the end returns live", async () => {
   const { cx, settle } = events(), ids = new Map(), element = testElements(ids);

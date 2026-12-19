@@ -24,6 +24,22 @@
         }
       }
     },
+    "loopy_scroll": {
+      "kind": "choice",
+      "label": "Terminal scroll",
+      "default": "one_third",
+      "choices": [
+        { "value": "one_third", "label": "1/3×" },
+        { "value": "two_thirds", "label": "2/3×" },
+        { "value": "0.9", "label": "0.9×" },
+        { "value": "inherit", "label": "Herdr" }
+      ],
+      "set": {
+        "one_third": { "root": { "terminal_scroll_speed": 0.3333333333333333 } },
+        "two_thirds": { "root": { "terminal_scroll_speed": 0.6666666666666666 } },
+        "0.9": { "root": { "terminal_scroll_speed": 0.9 } }
+      }
+    },
     "pane_gaps": {
       "kind": "choice",
       "label": "Pane gaps",

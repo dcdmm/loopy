@@ -14,6 +14,8 @@
 
 Loopy 默认使用 [Loopy Monokai](themes/loopy-monokai.json) 深色主题和 **Loopy Lark Plus SC** 字体（14 px，含粗体）。[字体](fonts/) 随仓库提供，仅在 Herdr 内加载。关闭 **Settings → Look → Loopy Lark Plus SC** 可沿用 Herdr 的字体设置。
 
+在 **Settings → Look → Terminal scroll** 调整终端和 Codex 折叠历史的滚动距离。可选 **1/3×**（默认）、**2/3×**、**0.9×** 或 **Herdr**（跟随全局设置）。
+
 **更新旧版** 时，退出 Herdr，使用新版仓库运行 `py -3 install.py --upgrade` 或 `python3 install.py --upgrade`。仅更新有变化的模块、布局、主题和字体，保留个人设置与快捷键。只补装字体和开关仍可用 `--font`。
 
 安装器用 `.loopy-files.json` 记录已安装文件的版本。遇到本机改动或无法识别的旧文件会列出路径并停止。安装或升级出错时自动回滚，回滚受阻时会提示备份目录。

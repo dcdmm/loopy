@@ -80,6 +80,22 @@ test("Loopy enables its private font by default and inherits Herdr's font when d
   assert.equal(textSize(), 15.4);
 });
 
+test("Loopy scroll choices change only the terminal multiplier and can inherit Herdr's setting", () => {
+  const option = layout.options.loopy_scroll;
+  assert.equal(option.kind, "choice");
+  assert.equal(option.default, "one_third");
+  assert.deepEqual(option.choices.map(c => c.label), ["1/3×", "2/3×", "0.9×", "Herdr"]);
+  assert.deepEqual(option.choices.map(c => c.value), ["one_third", "two_thirds", "0.9", "inherit"]);
+  // Three lines per notch should land on whole rows, even at host float precision.
+  for (const [key, lines] of [[option.default, 1], ["two_thirds", 2]]) {
+    assert.deepEqual(option.set[key], { root: { terminal_scroll_speed: lines / 3 } });
+    assert.equal(Math.fround(3 * Math.fround(option.set[key].root.terminal_scroll_speed)), lines);
+  }
+  assert.deepEqual(option.set["0.9"], { root: { terminal_scroll_speed: 0.9 } });
+  assert.deepEqual(Object.keys(option.set).sort(), ["0.9", "one_third", "two_thirds"]);
+  assert.equal(layout.terminal_scroll_speed, undefined);
+});
+
 test("editor and diff share the personalized syntax colors without changing terminal ANSI", () => {
   const editor = editorSyntax(theme), diff = reviewColors(theme);
   for (const key of ["keyword", "string", "comment", "function", "type", "number", "constant"]) {
