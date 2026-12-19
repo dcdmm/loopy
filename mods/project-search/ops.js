@@ -77,6 +77,7 @@ export async function stop(id, on) {
 // `stale()` says the answer is no longer wanted once ripgrep is done, it is not read (reading
 // is most of a search's time): { stale: true }.
 export async function find(root, on, o, stale, id) {
+  if (search.gitPath(root)) return { files: [], count: 0, capped: false };
   let done;
   try { done = await sh(["-c", FIND, "project-search", String(search.MOST), String(BYTES), id, KEEP, ...search.args(o)], { cwd: root, on, timeout: TIMEOUT }); }
   catch (e) {
@@ -117,6 +118,7 @@ export async function replace(root, on, plan, tick) {
   for (let i = 0; i < plan.length; i++) {
     const { path, edits } = plan[i], abs = under(root, path);
     tick?.(i + 1);
+    if (search.gitPath(abs)) { missed.push({ path, why: "protected Git metadata" }); continue; }
     let text;
     try { text = await readTextFile(abs, { on }); }
     catch { missed.push({ path, why: "can't be read here (too large, or not text)" }); continue; }
@@ -140,6 +142,7 @@ export async function restore(on, files, tick) {
   for (let i = 0; i < files.length; i++) {
     const f = files[i];
     tick?.(i + 1);
+    if (search.gitPath(f.abs)) { missed.push({ path: f.path, why: "protected Git metadata" }); continue; }
     try {
       const text = await readTextFile(f.abs, { on });
       if (text !== f.after) { missed.push({ path: f.path, why: text === null ? "is no longer there" : "changed since the replace" }); continue; }

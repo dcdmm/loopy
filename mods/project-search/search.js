@@ -32,6 +32,9 @@ export function globs(text, exclude) {
 // end the filter, so it is asked for as "any one character".
 export const literal = (path) => path.replace(/[\\*?[\]{}!]/g, "\\$&").replace(/,/g, "?");
 
+// Match a complete path component, including the pointer file in a linked worktree.
+export const gitPath = (path) => /(^|[\\/])\.git([\\/]|$)/i.test(path);
+
 // ripgrep's arguments. The folder searched is the one it runs in, named (`./`): with no path
 // it may read its input instead.
 export function args(o) {
@@ -39,8 +42,9 @@ export function args(o) {
   if (o.word) a.push("--word-regexp");
   if (!o.regex) a.push("--fixed-strings");
   if (o.ignored) a.push("--no-ignore");
-  // Git's own folder is never searched, at any depth (a submodule, a worktree).
-  for (const g of ["!.git/", ...globs(o.include, false), ...globs(o.exclude, true)]) a.push("--glob", g);
+  // The last matching glob wins. Keep both .git directories and files out even
+  // when the include field is "*" or a path inside a repository's metadata.
+  for (const g of [...globs(o.include, false), ...globs(o.exclude, true), "!.[gG][iI][tT]"]) a.push("--glob", g);
   // A `$` is a group only in a pattern: in plain text it is a dollar.
   if (o.replacing) a.push("--replace", o.regex ? o.to : o.to.replace(/\$/g, "$$$$"));
   a.push("--regexp", o.query, "--", "./");
@@ -105,6 +109,7 @@ export function parse(out, fallback = null, most = MOST, windows = false) {
     if (typeof text !== "string" || typeof raw !== "string" || !Array.isArray(d.submatches)) continue;
     const named = windows ? raw.replaceAll("\\", "/") : raw;
     const path = named.startsWith("./") ? named.slice(2) : named;
+    if (gitPath(path)) continue;
     const body = text.endsWith("\n") ? text.slice(0, -1) : text;
     const subs = d.submatches.filter((s) => s.end > s.start);
     if (!subs.length) continue;
