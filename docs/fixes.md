@@ -22,7 +22,7 @@
 
   **验收**　在关联工作树中放入被忽略的 `.env`。删除提示列出文件路径，取消后工作树和文件内容保持原样。只有明确确认后才执行删除。
 
-- [ ] **4. 防止误删其他 Agent 新建的同名文件或目录** · [删除确认](../mods/file-explorer/confirm.js) · [文件操作](../mods/file-explorer/ops.js)
+- [x] **4. 防止误删其他 Agent 新建的同名文件或目录** · [删除确认](../mods/file-explorer/confirm.js) · [文件操作](../mods/file-explorer/ops.js)
 
   在 WSL 中弹出永久删除确认框时记录目标的类型和身份，执行前再次核对。目标已被替换时中止操作，删除普通文件时禁用递归。
 

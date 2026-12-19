@@ -5,7 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { functionsFrom, view, events } from "./mod-view.mjs";
@@ -381,7 +381,7 @@ test("the permanent delete asks in red, names what goes, and says it can't be un
   assert.equal(one.title, "Delete “a” permanently?");
   assert.equal(one.detail, "The folder and everything in it are deleted. There is no Trash here: this can't be undone.");
   assert.equal(one.danger, true);
-  assert.deepEqual(plain(one.request), { op: "delete", root: "/p", on: null, paths: ["src/a"] });
+  assert.deepEqual(plain(one.request), { op: "delete", root: "/p", on: null, paths: ["src/a"], dirs: [true] });
   const many = deleteQuestion("/p", "vps", ["a", "b", "c", "d", "e"].map(path => ({ path, dir: false })));
   assert.equal(many.title, "Delete 5 items permanently?");
   assert.equal(many.detail, "“a”, “b”, “c” and 2 more. There is no Trash here: this can't be undone.");
@@ -389,24 +389,27 @@ test("the permanent delete asks in red, names what goes, and says it can't be un
 
 test("the permanent delete passes every path as an argument, and refuses one that is no entry", async () => {
   const calls = [];
-  const { perform } = functionsFrom(source("ops"), {
-    sh: async (args, options) => { calls.push([args.slice(2), options]); return { code: 0, stdout: "", stderr: "" }; },
+  const stamps = ["regular file:1:2:3:m:c", "directory:1:3:0:m:c"];
+  const { prepareDelete, perform } = functionsFrom(source("ops"), {
+    sh: async (args, options) => { calls.push([args.slice(2), options]); return { code: 0, stdout: stamps.join("\n"), stderr: "" }; },
     external: {}, window: () => ({ platform: "linux" }), settings: () => ({}),
-  }, ["perform"]);
-  assert.deepEqual(plain(await perform({ op: "delete", root: "/p", on: "vps", paths: ["a b", "it's/$(x)"] })), {});
-  assert.deepEqual(plain(calls), [[["file-explorer", "/p/a b", "/p/it's/$(x)"], { on: "vps", timeout: 600000 }]]);
-  for (const paths of [[], [""], ["a/../.."], ["."], ["a//b"]]) {
+  }, ["prepareDelete", "perform"]);
+  const req = { op: "delete", root: "/p", on: "vps", paths: ["a b", "it's/$(x)"], dirs: [false, true] };
+  assert.match((await perform(req)).error, /verified/);
+  assert.deepEqual(plain(await perform(await prepareDelete(req))), {});
+  assert.deepEqual(plain(calls), [
+    [["file-explorer", "/p/a b", "/p/it's/$(x)"], { on: "vps" }],
+    [["file-explorer", "/p/a b", stamps[0], "/p/it's/$(x)", stamps[1]], { on: "vps", timeout: 600000 }],
+  ]);
+  for (const paths of [[], [""], ["a/../.."], ["."], ["a//b"], ["a\0b"], ["/"]]) {
+    await assert.rejects(prepareDelete({ ...req, paths }), /Nothing to delete/);
     assert.equal((await perform({ op: "delete", root: "/p", paths })).error, "Nothing to delete");
   }
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
 });
 
 test("the permanent delete's script deletes what it is given, folders and links included, and nothing else", { skip: process.platform === "win32" && "a Unix shell" }, t => {
-  const source = readFileSync(new URL("../mods/file-explorer/ops.js", import.meta.url), "utf8");
-  // Quoted pieces joined by `+`: each repetition holds one piece, so there is one way to match.
-  const m = /const ERASE = ('[^']*'(?:\s*\+\s*'[^']*')*);/.exec(source);
-  assert.ok(m, "ERASE");
-  const ERASE = (0, eval)(m[1]);
+  const { DELETE_STAT, ERASE } = functionsFrom(source("ops"), {}, ["DELETE_STAT", "ERASE"]);
   const dir = mkdtempSync(join(tmpdir(), "erase "));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, "folder $x"));
@@ -416,15 +419,19 @@ test("the permanent delete's script deletes what it is given, folders and links 
   mkdirSync(join(dir, "target"));
   writeFileSync(join(dir, "target", "keep me"), "");
   symlinkSync(join(dir, "target"), join(dir, "link"));
-  const run = (...args) => spawnSync("sh", ["-c", ERASE, "file-explorer", ...args], { encoding: "utf8" });
-  const r = run(join(dir, "folder $x"), join(dir, "it's"), join(dir, "link"), join(dir, "gone"));
+  const run = (script, ...args) => spawnSync("sh", ["-c", script, "file-explorer", ...args], { encoding: "utf8" });
+  const files = ["folder $x", "it's", "link", "kept"].map(name => join(dir, name));
+  const probe = run(DELETE_STAT + 'stamp "$@"', ...files);
+  assert.equal(probe.status, 0, probe.stderr);
+  const stamps = probe.stdout.trimEnd().split("\n");
+  const r = run(ERASE, ...files.slice(0, 3).flatMap((p, i) => [p, stamps[i]]));
   assert.equal(r.status, 0, r.stderr);
   for (const name of ["folder $x", "it's", "link"]) assert.equal(existsSync(join(dir, name)), false, name);
   // The link went, not what it pointed to.
   assert.equal(existsSync(join(dir, "target", "keep me")), true);
   assert.equal(existsSync(join(dir, "kept")), true);
   // An empty path or `/` stops it before anything is deleted.
-  assert.equal(run(join(dir, "kept"), "").status, 2);
-  assert.equal(run(join(dir, "kept"), "/").status, 2);
+  assert.equal(run(ERASE, files[3], stamps[3], "", stamps[3]).status, 2);
+  assert.equal(run(ERASE, files[3], stamps[3], "/", stamps[3]).status, 2);
   assert.equal(existsSync(join(dir, "kept")), true);
 });

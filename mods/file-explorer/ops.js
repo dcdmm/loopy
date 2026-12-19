@@ -8,8 +8,8 @@
 //   { op: "copy",    root, on, from, dir }  a duplicate next to the original, named as Finder names it
 //   { op: "make",    root, on, to, dir }    a new, empty file at `to`, or (dir) a new folder
 //   { op: "trash",   root, on, from }
-//   { op: "delete",  root, on, paths }      deleted for good, where there is no Trash: one script
-//                                           for all of them, after the person said yes
+//   { op: "delete",  root, on, paths, dirs, stamps }    permanently delete the entries checked
+//                                                       by the dialog where there is no Trash
 //   { op: "restore", root, on, trashed, to }   out of the Trash again; trashed is absolute
 //   { op: "add",     root, on, to, sources }   copies of files from elsewhere on this Mac (absolute
 //                                              paths) into the folder `to`: a drop from Finder
@@ -125,15 +125,64 @@ const COPY = 'src=$1; dir=$2; stem=$3; ext=$4; n=$5; '
 // A big folder takes a while to copy; this is the most `exec` allows.
 const COPY_TIMEOUT = 600000;
 
-// Deletes each argument for good, a folder with everything in it: only where there is no Trash
-// (Linux, WSL, another machine), and only after the person said yes. The paths are arguments,
-// never part of the script. One already gone is skipped; an empty one or `/` stops it all before
-// anything is deleted (2). Goes on after one it can't delete, and fails at the end (1).
-const ERASE = 'for p do case $p in ""|/) exit 2;; esac; done; failed=0; '
-  + 'for p do if [ -e "$p" ] || [ -L "$p" ]; then rm -rf -- "$p" || failed=1; fi; done; exit $failed';
-
 // A path under the folder shown that names an entry: not empty, and no `.` or `..` part.
-const plainPath = (p) => typeof p === "string" && p.length > 0 && p.split("/").every((s) => s && s !== "." && s !== "..");
+const plainPath = (p) => typeof p === "string" && !p.includes("\0") && p.split("/").every((s) => s && s !== "." && s !== "..");
+
+// One line per entry, even for names containing newlines. Both GNU and BSD stat
+// inspect the link itself. Include size and high-resolution mtime and ctime
+// because the filesystem can immediately reuse a deleted file's inode.
+const DELETE_STAT = `LC_ALL=C TZ=UTC0; export LC_ALL TZ
+if stat -c %i / >/dev/null 2>&1; then
+  stamp() { stat -c '%F:%d:%i:%s:%y:%z' "$@"; }
+else
+  stamp() { stat -f '%HT:%d:%i:%z:%.9Fm:%.9Fc' "$@"; }
+fi
+`;
+const STALE_DELETE = "The selection changed or could not be verified. Review it and try again.";
+
+function deleteTargets({ root, on, paths }) {
+  return typeof root === "string" && root.startsWith("/") && !root.includes("\0") &&
+    Array.isArray(paths) && paths.length > 0 && paths.every(plainPath) && !canTrash(on);
+}
+
+function verifiedTypes({ paths, dirs, stamps }) {
+  return Array.isArray(stamps) && stamps.length === paths.length && Array.isArray(dirs) &&
+    dirs.length === paths.length && paths.every((_, i) => {
+      const stamp = stamps[i];
+      if (typeof stamp !== "string" || !/^[a-z ]+:\d+:\d+:\d+:.+:.+$/i.test(stamp)) return false;
+      // The tree shows a link to a directory as a folder, but only the link may be removed.
+      return /^symbolic link:/i.test(stamp) || /^directory:/i.test(stamp) === dirs[i];
+    });
+}
+
+// Run once before enabling confirmation. Keep this off the directory listing path.
+export async function prepareDelete(r) {
+  if (!deleteTargets(r)) throw new Error("Nothing to delete");
+  const done = await sh(["-c", DELETE_STAT + 'stamp "$@"', "file-explorer", ...r.paths.map(p => under(r.root, p))], { on: r.on });
+  const checked = { ...r, stamps: done.stdout.trimEnd().split(/\r?\n/) };
+  if (done.code !== 0 || !verifiedTypes(checked)) throw new Error(STALE_DELETE);
+  return checked;
+}
+
+// Check the whole selection before deleting any of it, then recheck each
+// entry just before removal. Only a confirmed real directory gets recursion.
+const ERASE = DELETE_STAT + `
+verify() {
+  case "$1" in ""|/) exit 2;; esac
+  current=$(stamp "$1") && [ -n "$2" ] && [ "$current" = "$2" ] || exit 17
+}
+preflight() {
+  while [ "$#" -gt 0 ]; do verify "$1" "$2"; shift 2; done
+}
+if [ "$#" -gt 2 ]; then preflight "$@"; fi
+while [ "$#" -gt 0 ]; do
+  verify "$1" "$2"
+  case "$2" in
+    directory:*|Directory:*) rm -rf -- "$1" ;;
+    *) rm -f -- "$1" ;;
+  esac || exit 1
+  shift 2
+done`;
 
 // How a duplicate of `name` is named: { stem, ext, n }, for COPY. "a.txt" gives "a copy.txt",
 // and "a copy.txt" gives "a copy 2.txt". A folder, like a dotfile, is all name.
@@ -330,9 +379,11 @@ export async function perform(r) {
       return done.code === 0 ? { trashed: trashedPath(`${done.stdout}\n${done.stderr}`) } : { error: done.stderr.trim() || "It could not be moved to the Trash" };
     }
     if (r.op === "delete") {
-      const paths = Array.isArray(r.paths) ? r.paths : [];
-      if (!paths.length || !paths.every(plainPath)) return { error: "Nothing to delete" };
-      const done = await sh(["-c", ERASE, "file-explorer", ...paths.map(abs)], { on: r.on, timeout: COPY_TIMEOUT });
+      if (!deleteTargets(r)) return { error: "Nothing to delete" };
+      if (!verifiedTypes(r)) return { error: STALE_DELETE };
+      const targets = r.paths.flatMap((path, i) => [abs(path), r.stamps[i]]);
+      const done = await sh(["-c", ERASE, "file-explorer", ...targets], { on: r.on, timeout: COPY_TIMEOUT });
+      if (done.code === 17) return { error: STALE_DELETE };
       return done.code === 0 ? {} : { error: done.stderr.trim() || "It could not be deleted" };
     }
     if (r.op === "restore") {

@@ -27,7 +27,7 @@ export function deleteQuestion(root, on, items) {
     ].filter(Boolean).join(" "),
     button: "Delete Permanently",
     danger: true,
-    request: { op: "delete", root, on, paths },
+    request: { op: "delete", root, on, paths, dirs: items.map(i => Boolean(i.dir)) },
   };
 }
 
@@ -40,19 +40,28 @@ export default class Confirm {
   init(cx) {
     this.handle = cx.focus_handle();
     this.handle.focus();
+    const { request } = props().confirm;
+    cx.spawn(async cx => {
+      try { this.checked = await ops.prepareDelete(request); }
+      catch (e) { this.error = String(e?.message ?? e); }
+      cx.notify();
+    });
   }
 
   yes() {
-    const p = props();
-    closeOverlay(p.overlay);
-    ops.request(p.confirm.request);
+    if (!this.checked) return;
+    const request = this.checked;
+    this.checked = null;
+    closeOverlay(props().overlay);
+    ops.request(request);
   }
 
   render() {
     const t = theme();
     const p = props() ?? {}, c = p.confirm ?? {};
     const button = (id, label, bg, fg, onClick) =>
-      h_flex().id(id).h(32).px(14).items_center().rounded(8).border_1().border_color(id === "no" ? t.input : bg).bg(bg).text_color(fg).cursor_pointer().hover((s) => s.opacity(0.88)).on_click(onClick).child(label);
+      h_flex().id(id).h(32).px(14).items_center().rounded(8).border_1().border_color(id === "no" ? t.input : bg).bg(bg).text_color(fg)
+        .when(Boolean(onClick), el => el.cursor_pointer().hover(s => s.opacity(0.88)).on_click(onClick)).child(label);
     return v_flex()
       .id("confirm")
       .track_focus(this.handle)
@@ -71,7 +80,7 @@ export default class Confirm {
       .bg(t.popover)
       .text_size(13)
       .child(h_flex().items_center().gap(8).child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(c.title ?? "Are you sure?")).child(div().flex_none().text_size(11).text_color(t.dim).child(formatShortcut("escape", window()?.platform === "macos"))))
-      .child(div().flex_1().min_h(0).text_color(t.muted).child(c.detail ?? ""))
+      .child(div().flex_1().min_h(0).text_color(t.muted).child(this.error || (this.checked ? c.detail : "Checking selection…")))
       .child(
         h_flex()
           .justify_end()
@@ -80,7 +89,9 @@ export default class Confirm {
           .child(button("no", "Cancel", t.raised, t.foreground, () => closeOverlay(p.overlay)))
           // Red for what can't be undone, with the terminal's background as its text: light on
           // red in a light theme, dark on red in a dark one.
-          .child(c.danger
+          .child(!this.checked
+            ? button("yes", c.button ?? "Delete", t.raised, t.dim, null)
+            : c.danger
             ? button("yes", c.button ?? "Delete", t.ansi1, t.background, () => this.yes())
             : button("yes", c.button ?? "Confirm", t.solid, t.solid_foreground, () => this.yes())),
       );
