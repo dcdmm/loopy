@@ -240,8 +240,8 @@ function rows(m) {
       const label = item.branch || item.path.split("/").pop();
       out.push({ label: "Open " + label, icon: "folder", tip: item.path, act: ask({ op: "worktree-open", folder: item.path }) });
       if (!item.main && !item.locked && item.path !== m.root)
-        out.push(question("Remove " + label, "trash", `Remove the clean worktree at ${item.path}? Its branch is kept.`,
-          { op: "worktree-remove", folder: item.path }));
+        out.push({ label: "Remove " + label + "…", icon: "trash", tip: item.path,
+          act: ask({ op: "worktree-check", folder: item.path, expect: here }) });
     }
   } else if (m.kind === "remotes") {
     out.push({ section: "Remotes" }, prompt("Add Remote…", "plus", { op: "remote-add" }));

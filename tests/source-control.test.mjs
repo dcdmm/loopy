@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -459,7 +459,10 @@ test("branch, tag, worktree and remote operations use explicit targets and never
   await ok("worktree-add", { name: "another", folder: root + "/linked" });
   const trees = workflow.worktrees(cmd("worktree", "list", "--porcelain"));
   assert.equal(trees[1].branch, "another");
-  await ok("worktree-remove", { folder: trees[1].path });
+  const { removal } = await ok("worktree-check", { folder: trees[1].path });
+  assert.deepEqual(removal.ignored, []);
+  await ok("worktree-remove", { folder: trees[1].path, removal });
+  assert.equal(existsSync(trees[1].path), false);
   cmd("init", "--bare", "-b", "main", "remote.git");
   await ok("remote-add", { name: "test", url: root + "/remote.git" });
   await ok("remote-rename", { remote: "test", name: "origin" });
@@ -469,6 +472,115 @@ test("branch, tag, worktree and remote operations use explicit targets and never
   assert.equal(cmd("-C", "copy", "rev-parse", "HEAD").trim(), sha);
   await ok("remote-remove", { remote: "origin" });
   assert.equal(cmd("remote"), "");
+});
+
+test("worktree removal lists ignored paths, can be cancelled, and requires explicit approval", async t => {
+  const { root, cmd, init, put, act } = fixture(t);
+  put(".gitignore", ".env\nbuild/\n");
+  const head = await init();
+  cmd("worktree", "add", "-q", "-b", "linked", "other tree");
+  const folder = root + "/other tree";
+  mkdirSync(folder + "/build");
+  put("other tree/.env", "local settings");
+  put("other tree/build/产物", "artifact");
+  assert.equal(cmd("-C", folder, "status", "--porcelain"), "");
+
+  const requests = [], overlays = [];
+  const ops = { request: r => requests.push(r), perform: r => act(r.op, r) };
+  const { rows } = functionsFrom(src("menu"), { ops }, ["rows"]);
+  const trees = workflow.worktrees(cmd("worktree", "list", "--porcelain"));
+  rows({ root, on: null, kind: "worktrees", head, branch: "main", trees })
+    .find(r => r.label?.startsWith("Remove linked")).act();
+  const check = requests.pop();
+  assert.equal(check.op, "worktree-check");
+  const panel = view(src("source-control"), { ops, openOverlay: o => overlays.push(o) });
+  Object.assign(panel, { root, on: null, key: () => root, context: root, drafts: new Map(), draftKey: JSON.stringify([null, root]) });
+  const cx = { notify() {}, focus_handle: () => ({ focus() {} }), stop_propagation() {} };
+  const labels = [];
+  let keyDown, toggle, closed = 0;
+  function element() {
+    const el = new Proxy({}, { get: (_, m) => (v, fn) => {
+      if (m === "child" && typeof v === "string") labels.push(v);
+      if (m === "when" && v) fn(el);
+      if (m === "on_key_down") keyDown = v;
+      if (m === "on_change") toggle = v;
+      return el;
+    } });
+    return el;
+  }
+  async function open() {
+    await panel.act(check, cx);
+    const { props } = overlays.pop();
+    const dialog = view(src("confirm"), {
+      ops, props: () => props, closeOverlay: () => closed++, theme: () => ({}), Checkbox: { new: element }, Scrollbar: { vertical: element },
+      div: element, h_flex: element, v_flex: element, svg: element,
+      v_virtual_list: (_, end, _size, _key, draw) => { draw({ start: 0, end }); return element(); },
+    });
+    dialog.init(cx);
+    dialog.render();
+  }
+  await open();
+  assert.ok(labels.includes(folder) && labels.includes(".env") && labels.includes("build/"));
+  keyDown({ key: "enter" }, cx);
+  assert.equal(closed, 0);
+  keyDown({ key: "escape" }, cx);
+  assert.equal(closed, 1);
+  assert.equal(requests.length, 0);
+  assert.equal(readFileSync(folder + "/.env", "utf8"), "local settings");
+  await open();
+  toggle(true, cx);
+  keyDown({ key: "enter" }, cx);
+  const confirmed = requests.pop();
+  assert.equal(confirmed.op, "worktree-remove");
+  assert.equal((await ops.perform(confirmed)).note, "Worktree removed");
+  assert.equal(existsSync(folder), false);
+  assert.equal(cmd("rev-parse", "linked").trim(), head);
+});
+
+test("a stale, missing or mismatched worktree approval never deletes files", async t => {
+  const { root, cmd, init, put, ok, act } = fixture(t);
+  put(".gitignore", ".env\n*.config\n");
+  await init();
+  const folder = root + "/linked";
+  cmd("worktree", "add", "-q", "-b", "linked", "linked");
+  const preview = async () => (await ok("worktree-check", { folder })).removal;
+  const remove = async removal => assert.ok((await act("worktree-remove", { folder, removal })).error);
+  await remove();
+  const clean = await preview();
+  put("linked/.env", "local");
+  await remove(clean);
+  const previous = await preview();
+  await remove({ ...previous, folder: root });
+  put("linked/配置 with spaces.config", "new");
+  await remove(previous);
+  const updated = await preview();
+  assert.ok(updated.ignored.includes("配置 with spaces.config"));
+  cmd("-C", folder, "switch", "-q", "-c", "renamed");
+  await remove(updated);
+  const fresh = await preview();
+  cmd("worktree", "lock", folder);
+  await remove(fresh);
+  cmd("worktree", "unlock", folder);
+  put("linked/file.txt", "in use");
+  await remove(fresh);
+  assert.equal(readFileSync(folder + "/.env", "utf8"), "local");
+});
+
+test("failed, partial and unreadable ignored-file scans prevent worktree removal", async () => {
+  const root = "/repo", folder = "/other", head = "a".repeat(40);
+  const list = `worktree ${root}\nHEAD ${head}\nbranch refs/heads/main\n\nworktree ${folder}\nHEAD ${head}\nbranch refs/heads/linked\n\n`;
+  const clean = `# branch.oid ${head}\0# branch.head linked\0`;
+  const removal = { folder, branch: "linked", head, ignored: [] };
+  const methods = status => ({
+    git: async args => args.includes("status") ? { code: 0, stdout: clean, stderr: wslWarning, ...status }
+      : { code: 0, stdout: list, stderr: wslWarning },
+    write: () => assert.fail("must not remove the worktree"),
+  });
+  assert.deepEqual((await workflow.extraAction({ op: "worktree-check", root, folder }, methods())).removal, removal);
+  for (const status of [{ code: 1 }, { stderr: wslWarning + "warning: permission denied" }, { stdout: clean + "! .env" }, { stdout: "" }]) {
+    const result = await workflow.extraAction({ op: "worktree-remove", root, folder, removal }, methods(status));
+    assert.match(result.error, /verify/);
+  }
 });
 
 test("merge conflicts block bulk stage and commit, allow explicit resolution and continuation", async t => {

@@ -1034,6 +1034,19 @@ export default class GitPanel {
     }
     if (this.job !== r || key !== this.draftKey) return;
     this.job = null; this.busy = null;
+    if (done.removal) {
+      const { folder, branch, ignored } = done.removal;
+      const label = branch || folder.split("/").pop();
+      if (this.context !== this.key()) return;
+      openOverlay({ mod: MOD, kind: "dialog", width: 480, height: ignored.length ? 306 : 188, props: { confirm: {
+        title: `Remove ${label}?`,
+        detail: ignored.length ? "Removing this worktree permanently deletes the ignored paths below and their contents."
+          : `Remove the clean worktree at ${folder}?` + (branch ? " Its branch is kept." : ""),
+        button: "Remove Worktree",
+        request: { ...r, op: "worktree-remove", removal: done.removal },
+      } } });
+      return;
+    }
     if (done.unmerged) {
       openOverlay({ mod: MOD, kind: "dialog", width: 440, height: 188, props: { confirm: {
         title: `Delete “${r.name}” anyway?`,

@@ -11,7 +11,8 @@ export function worktrees(text) {
     const [first, ...meta] = block.split("\n");
     const path = first.startsWith("worktree ") && first.slice(9);
     if (!path || path.startsWith('"') || meta.includes("bare") || meta.some(l => l.startsWith("prunable"))) return [];
-    return [{ path, branch: meta.find(s => s.startsWith("branch refs/heads/"))?.slice(18),
+    return [{ path, head: meta.find(s => s.startsWith("HEAD "))?.slice(5),
+      branch: meta.find(s => s.startsWith("branch refs/heads/"))?.slice(18),
       main: i === 0, locked: meta.some(s => s.startsWith("locked")) }];
   });
 }
@@ -77,6 +78,36 @@ export function formError(r) {
   return null;
 }
 
+// Git's normal "worktree remove" refuses dirty trees but deletes ignored files.
+// Ask only on removal, keeping ignored directory contents grouped under "dir/".
+async function inspectRemoval(r, git) {
+  // Git may warn about unreadable directories and still exit successfully.
+  // Only ignore WSL's launcher messages, as in git-guard.js.
+  const failed = result => result.code !== 0 || result.stderr.replaceAll("\0", "").trim().replace(/^(?:wsl:[^\n]*(?:\n|$))+/i, "");
+  const unreadable = { error: "Could not verify the worktree and its ignored files. Nothing was removed." };
+  const current = await git(["-c", "core.quotepath=false", "worktree", "list", "--porcelain"]);
+  if (failed(current)) return unreadable;
+  const item = worktrees(current.stdout).find(w => w.path === r.folder);
+  if (!item || item.main || item.locked || item.path === r.root || !oid(item.head))
+    return { error: "Choose another unlocked linked worktree" };
+
+  const status = await git(["-C", item.path, "status", "--porcelain=v2", "--branch", "--no-ahead-behind",
+    "-z", "--no-renames", "--untracked-files=normal", "--ignored=matching"]);
+  const branch = item.branch ?? null;
+  const entries = status.stdout.split("\0");
+  if (failed(status) || entries.pop() !== "" || status.stdout.includes("\uFFFD") ||
+      !entries.includes("# branch.oid " + item.head) || !entries.includes("# branch.head " + (branch ?? "(detached)")))
+    return unreadable;
+  const ignored = [];
+  for (const entry of entries) {
+    if (entry.startsWith("# ")) continue;
+    if (!entry.startsWith("! ") || entry.length < 3)
+      return { error: "Commit, stash or move local changes and untracked files before removing the worktree." };
+    ignored.push(entry.slice(2));
+  }
+  return { removal: { folder: item.path, branch, head: item.head, ignored } };
+}
+
 export async function extraAction(r, { git, write, net, done }) {
   const error = formError(r);
   if (error) return { error };
@@ -94,11 +125,16 @@ export async function extraAction(r, { git, write, net, done }) {
       if (!validName(r.branch)) return { error: "Choose a local branch" };
       return apply(["branch", "-m", "--", r.branch, r.name]);
     case "worktree-add": return apply(["worktree", "add", "-b", r.name, "--", r.folder, "HEAD"], "Worktree created");
+    case "worktree-check": return inspectRemoval(r, git);
     case "worktree-remove": {
-      const current = await git(["-c", "core.quotepath=false", "worktree", "list", "--porcelain"]);
-      const item = current.code === 0 && worktrees(current.stdout).find(w => w.path === r.folder);
-      if (!item || item.main || item.locked || item.path === r.root) return { error: "Choose another unlocked linked worktree" };
-      return apply(["worktree", "remove", "--", item.path], "Worktree removed");
+      const { removal, error } = await inspectRemoval(r, git);
+      if (error) return { error };
+      const seen = r.removal;
+      if (seen?.folder !== removal.folder || seen.branch !== removal.branch || seen.head !== removal.head ||
+          !Array.isArray(seen.ignored) || seen.ignored.length !== removal.ignored.length ||
+          removal.ignored.some((path, i) => seen.ignored[i] !== path))
+        return { error: "The worktree or its ignored files changed. Review it again before removing it." };
+      return apply(["worktree", "remove", "--", removal.folder], "Worktree removed");
     }
     case "merge":
     case "rebase":
