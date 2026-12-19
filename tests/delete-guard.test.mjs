@@ -32,15 +32,75 @@ function fixture(t, { wsl = "Ubuntu", run } = {}) {
   const { deleteQuestion } = functionsFrom(source("confirm"), { ops, names }, ["deleteQuestion"]);
   function open(...items) {
     const confirm = deleteQuestion(root, null, items), { cx, settle } = events();
+    let frame;
+    function element() {
+      let id;
+      const el = new Proxy({}, { get: (_, method) => (value, next) => {
+        if (method === "id") id = value;
+        if (method === "when" && value) next(el);
+        if (method === "child" && typeof value === "string") frame.text.push(value);
+        if (method === "on_click") frame.click[id] = value;
+        if (method === "on_key_down") frame.key = (key, is_held) => value({ key, is_held }, { stop_propagation() {} });
+        return el;
+      } });
+      return el;
+    }
     const dialog = view(source("confirm"), {
       ops, names, props: () => ({ overlay: "delete", confirm: plain(confirm) }),
+      h_flex: element, v_flex: element, div: element, theme: () => ({}), window: () => ({}), formatShortcut: () => "Esc",
       closeOverlay: id => closed.push(id),
     });
     dialog.init({ ...cx, focus_handle: () => ({ focus() {} }) });
-    return { dialog, settle };
+    return { dialog, settle, render() { frame = { text: [], click: {} }; dialog.render(); return frame; } };
   }
   return { path, ops, open, closed, requests };
 }
+
+test("only a frame showing the verified name can confirm, even if a pending Enter arrives late", unix, async t => {
+  let release;
+  const wait = new Promise(resolve => { release = resolve; });
+  const { open, path, requests } = fixture(t, { run: async (args, sh) => { await wait; return sh(args); } });
+  writeFileSync(path("build"), "example");
+  const { render, settle } = open(entry("build"));
+  const pending = render();
+  assert.deepEqual(pending.text.filter(Boolean), ["Checking selection…", "Esc", "Cancel"]);
+  assert.deepEqual(Object.keys(pending.click), ["no"]);
+  pending.key("enter");
+  // The original name has not been presented as a deletion choice at this point.
+  writeFileSync(path("replacement"), "changed");
+  renameSync(path("replacement"), path("build"));
+  release();
+  await settle();
+  pending.key("enter");
+  const ready = render();
+  assert.ok(ready.text.includes("Delete “build” permanently?"));
+  assert.ok(ready.text.includes("Delete Permanently"));
+  assert.ok(ready.text.some(s => s.includes("can't be undone")));
+  ready.key("enter", true);
+  assert.equal(requests.length, 0);
+  ready.click.yes();
+  ready.key("enter");
+  assert.equal(requests.length, 1);
+});
+
+test("cancelling a pending check discards its result; stale handlers cannot confirm a later dialog", unix, async t => {
+  const { open, path, requests, closed } = fixture(t);
+  writeFileSync(path("build"), "example");
+  const first = open(entry("build"));
+  const pending = first.render();
+  pending.click.no();
+  await first.settle();
+  pending.key("enter");
+  assert.equal(first.render().click.yes, undefined);
+  const second = open(entry("build"));
+  await second.settle();
+  const ready = second.render();
+  ready.key("escape");
+  ready.click.yes();
+  ready.key("enter");
+  assert.deepEqual(closed, ["delete", "delete"]);
+  assert.equal(requests.length, 0);
+});
 
 test("confirming a file after another process replaced it with a directory keeps the entire selection", unix, async t => {
   const { open, path, ops, requests, closed } = fixture(t);
@@ -123,9 +183,13 @@ test("a stale tree row or a failed identity check never enables confirmation", u
   const { open, path, requests } = fixture(t);
   mkdirSync(path("build"));
   for (const name of ["build", "missing"]) {
-    const { dialog, settle } = open(entry(name));
+    const { dialog, settle, render } = open(entry(name));
     await settle();
     assert.match(dialog.error, /verified/);
+    const failed = render();
+    assert.ok(failed.text.includes(dialog.error));
+    assert.deepEqual(Object.keys(failed.click), ["no"]);
+    failed.key("enter");
     dialog.yes();
     assert.equal(requests.length, 0);
   }
