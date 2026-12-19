@@ -87,16 +87,21 @@ async function host(wsl = "Ubuntu", path = rc, keymap = defaults, layout = "loop
   const source = { tab: "old", space: "local", pane: "p1", terminal: "t1", cwd: "/tmp/a b$()" };
   const list = [{ pane: "p1", tab: "old", terminal: "t1" }];
   const commands = [], tasks = [];
-  const cx = { spawn: f => tasks.push(f(cx)), notify() {}, sleep: async () => {} };
-  const state = { config, space, source, list, commands, cx, probes: 0, failed: 0, bindings: [], warm };
+  const cx = { spawn: f => tasks.push(f(cx)), notify() {}, sleep: async ms => {
+    state.now += ms;
+    state.onSleep?.(ms);
+  } };
+  const state = { config, space, source, list, commands, cx, probes: 0, failed: 0, bindings: [], warm, now: 10000 };
   state.render = async () => { if (state.owner.recheck) state.owner.detect(cx, true); await Promise.all(tasks); };
   cx.bind_keys = list => state.bindings.push(...list.map(key => ({ ...key })));
   const api = {
+    Date: { now: () => state.now },
     shared: key => key === "layout" ? layout : null, keys: () => keymap, formatShortcut,
     spaces: () => [space], focused: () => source, panes: () => list,
     settings: () => config, checking: () => false, machines: () => [{ name: null, layout: "ready" }],
     appHome: () => "C:\\Program Files\\Herdr", exec: async () => {
       state.probes++;
+      if (state.rejectProbe) throw new Error("WSL busy");
       return { code: path ? 0 : 1, stdout: state.warm ? "warm:" + path : path };
     },
     run: (key, args) => {
@@ -274,4 +279,70 @@ test("native target and arguments survive remote sessions, distribution changes 
   h.owner.split({ pane: "p2", direction: "down" });
   assert.equal(h.commands[0][1].argv[3], rc);
   assert.deepEqual(h.commands[1], ["pane.split", { pane: "p2", direction: "down" }]);
+});
+
+test("slow WSL verification catches up without another launch or binding twice", async () => {
+  const h = await host("Ubuntu", rc, defaults, "loopy", false);
+  const args = { pane: "p1", direction: "right" };
+  h.start("tab.new");
+  const sleeps = [];
+  h.cx.sleep = async ms => {
+    if (!ms) return;
+    sleeps.push(ms);
+    h.owner.split(args);
+    assert.deepEqual(h.commands.at(-1), ["pane.split", args]);
+    if (sleeps.length === 2) h.warm = true;
+  };
+  await h.render();
+  assert.equal(sleeps.length, 2);
+  assert.equal(sleeps[0], 950);
+  assert.equal(h.probes, 3);
+  assert.equal(h.bindings.length, 2);
+  h.owner.split(args);
+  h.owner.shortcut("split-down");
+  for (const [, { argv }] of h.commands.slice(-2)) assert.equal(argv[3], rc);
+  await h.render();
+  assert.equal(h.probes, 3);
+  assert.equal(h.bindings.length, 2);
+});
+
+test("cold or failed WSL probes stop on idle and resume after a later ordinary launch", async () => {
+  for (const reject of [false, true]) {
+    const h = await host("Ubuntu", rc, defaults, "loopy", false);
+    const args = { direction: "down" };
+    h.rejectProbe = reject;
+    h.start("pane.split", args);
+    await h.render();
+    const after = h.probes;
+    assert.ok(after >= 2 && after <= 3);
+    assert.deepEqual(h.bindings, []);
+    for (let i = 0; i < 10; i++) {
+      h.now += 1000;
+      await h.render();
+    }
+    assert.equal(h.probes, after);
+    h.rejectProbe = false;
+    h.warm = true;
+    h.start("tab.new");
+    await h.render();
+    assert.equal(h.probes, after + 1);
+    assert.equal(h.bindings.length, 2);
+  }
+});
+
+test("a distribution change during the deferred probe keeps the split native", async () => {
+  const h = await host("Ubuntu", rc, defaults, "loopy", false);
+  h.start("tab.new");
+  h.onSleep = () => {
+    if (h.probes === 2) {
+      h.config.wsl = "Debian";
+      h.warm = true;
+    }
+  };
+  await h.render();
+  assert.equal(h.config.wsl, "Debian");
+  assert.equal(h.probes, 2);
+  assert.equal(h.bindings.length, 0);
+  h.owner.split({ direction: "right" });
+  assert.deepEqual(h.commands.at(-1), ["pane.split", { direction: "right" }]);
 });

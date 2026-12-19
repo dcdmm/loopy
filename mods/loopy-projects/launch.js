@@ -75,31 +75,37 @@ export class Launcher {
     this.recheck = false;
     cx.spawn(async task => {
       try {
-        if (retry) {
-          await task.sleep(950);
-          if (!this.active()) return;
-        }
         const file = appHome() + "/mods/loopy-projects/startup.bash";
-        const r = await exec("/bin/sh", ["-c", probe, "loopy", file], { timeout: 3000 });
-        if (r.code !== 0 || !/^(warm:)?\//.test(r.stdout) || /[\r\n\0]/.test(r.stdout)) return;
-        this.rc = r.stdout.replace(/^warm:/, "");
-        if (!r.stdout.startsWith("warm:")) {
-          this.cold = !retry;
+        // The first Conda/NVM validation can outlast the usual 950 ms. Give
+        // that launch one extra chance, then stop until another menu launch.
+        for (const delay of retry ? [950, 1900] : [0]) {
+          if (delay) {
+            await task.sleep(delay);
+            if (!this.active()) return;
+          }
+          const r = await exec("/bin/sh", ["-c", probe, "loopy", file], { timeout: 3000 });
+          if (r.code !== 0 || !/^(warm:)?\//.test(r.stdout) || /[\r\n\0]/.test(r.stdout)) return;
+          this.rc = r.stdout.replace(/^warm:/, "");
+          if (!r.stdout.startsWith("warm:")) continue;
+          // Resume under the activity bar's own mod before installing key bindings.
+          await task.sleep(0);
+          if (!this.active()) return;
+          this.ready = true;
+          bindShortcuts(task);
           return;
         }
-        // Resume under the activity bar's own mod before installing key bindings.
-        await task.sleep(0);
-        if (!this.active()) return;
-        this.ready = true;
-        bindShortcuts(task);
       } catch { /* Native launch is always available. */ }
+      finally {
+        this.cold = Boolean(this.rc && !this.ready);
+        if (retry && this.cold) this.retryAfter = Date.now() + 3000;
+      }
     });
   }
 
   // Only the next activity-bar render starts the retry. A timer owned by the
   // launch popup would be cancelled when that popup closes.
   afterLaunch() {
-    if (!this.cold) return;
+    if (!this.cold || Date.now() < this.retryAfter) return;
     this.cold = false;
     this.recheck = true;
   }
