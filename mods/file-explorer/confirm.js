@@ -66,15 +66,21 @@ export default class Confirm {
   }
 
   render() {
-    const t = theme();
-    // Bind each frame's handlers to the selection actually shown in that frame.
-    // An Enter event from "Checking…" cannot approve a check that just finished.
+    // The selection is known when the dialog opens. Only permission to
+    // confirm depends on stat. Bind Enter and clicks to this frame's check.
     const dialog = this.dialog, checked = this.checked;
-    const c = checked ? dialog.confirm : null;
-    const title = c ? c.title : this.error ? "Can't delete selection" : "Checking selection…";
-    const button = (id, label, bg, fg, onClick) =>
-      h_flex().id(id).h(32).px(14).items_center().rounded(8).border_1().border_color(id === "no" ? t.input : bg).bg(bg).text_color(fg)
-        .cursor_pointer().hover(s => s.opacity(0.88)).on_click(onClick).child(label);
+    if (!dialog) return div();
+    const t = theme(), c = dialog.confirm;
+    const title = this.error ? "Can't delete selection" : c.title;
+    // The destructive action keeps its color while the file check runs.
+    const button = (id, label, onClick, danger = false) => {
+      return h_flex().id(id).h(32).px(14).items_center().rounded(8)
+        .border_1().border_color(danger ? t.ansi1 : t.input).bg(danger ? t.ansi1 : t.raised)
+        .text_color(danger ? t.background : onClick ? t.foreground : t.muted).disabled(!onClick)
+        .when(id === "no", el => el.hover(s => s.opacity(0.88)))
+        .when(Boolean(onClick), el => el.cursor_pointer().on_click(onClick))
+        .child(label);
+    };
     return v_flex()
       .id("confirm")
       .track_focus(this.handle)
@@ -93,15 +99,15 @@ export default class Confirm {
       .bg(t.popover)
       .text_size(13)
       .child(h_flex().items_center().gap(8).child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(title)).child(div().flex_none().text_size(11).text_color(t.dim).child(formatShortcut("escape", window()?.platform === "macos"))))
-      .child(div().flex_1().min_h(0).text_color(t.muted).child(this.error || c?.detail || ""))
+      .child(div().flex_1().min_h(0).text_color(t.muted).child(this.error || c.detail))
       .child(
         h_flex()
           .gap(8)
           .text_size(12)
-          // Keep Cancel fixed so Delete never appears under a pointer aimed at Cancel.
-          .child(button("no", "Cancel", t.raised, t.foreground, () => this.cancel(dialog)))
+          .child(button("no", "Cancel", () => this.cancel(dialog)))
           .child(div().flex_1())
-          .when(Boolean(c), row => row.child(button("yes", c.button, t.ansi1, t.background, () => this.yes(checked)))),
+          // A press on the disabled button must not carry over to the enabled one.
+          .child(button(checked ? "yes" : "yes-disabled", c.button, checked ? () => this.yes(checked) : null, c.danger && !this.error)),
       );
   }
 }

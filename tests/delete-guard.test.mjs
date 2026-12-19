@@ -38,7 +38,10 @@ function fixture(t, { wsl = "Ubuntu", run } = {}) {
       const el = new Proxy({}, { get: (_, method) => (value, next) => {
         if (method === "id") id = value;
         if (method === "when" && value) next(el);
+        if (id?.startsWith("yes") && ["bg", "border_color", "text_color", "opacity"].includes(method))
+          frame.deleteStyle[method] = value;
         if (method === "child" && typeof value === "string") frame.text.push(value);
+        if (method === "disabled" && value) frame.disabled.push(id);
         if (method === "on_click") frame.click[id] = value;
         if (method === "on_key_down") frame.key = (key, is_held) => value({ key, is_held }, { stop_propagation() {} });
         return el;
@@ -47,40 +50,62 @@ function fixture(t, { wsl = "Ubuntu", run } = {}) {
     }
     const dialog = view(source("confirm"), {
       ops, names, props: () => ({ overlay: "delete", confirm: plain(confirm) }),
-      h_flex: element, v_flex: element, div: element, theme: () => ({}), window: () => ({}), formatShortcut: () => "Esc",
+      h_flex: element, v_flex: element, div: element, window: () => ({}), formatShortcut: () => "Esc",
+      theme: () => ({ ansi1: "red", background: "dark", raised: "gray", muted: "muted" }),
       closeOverlay: id => closed.push(id),
     });
     dialog.init({ ...cx, focus_handle: () => ({ focus() {} }) });
-    return { dialog, settle, render() { frame = { text: [], click: {} }; dialog.render(); return frame; } };
+    return { dialog, settle, render() { frame = { text: [], click: {}, disabled: [], deleteStyle: {} }; dialog.render(); return frame; } };
   }
   return { path, ops, open, closed, requests };
 }
 
-test("only a frame showing the verified name can confirm, even if a pending Enter arrives late", unix, async t => {
+test("the first frame shows the whole question but only a verified frame can confirm", unix, async t => {
   let release;
   const wait = new Promise(resolve => { release = resolve; });
   const { open, path, requests } = fixture(t, { run: async (args, sh) => { await wait; return sh(args); } });
   writeFileSync(path("build"), "example");
   const { render, settle } = open(entry("build"));
   const pending = render();
-  assert.deepEqual(pending.text.filter(Boolean), ["Checking selection…", "Esc", "Cancel"]);
+  assert.ok(pending.text.includes("Delete “build” permanently?"));
+  assert.ok(pending.text.some(s => s.includes("can't be undone")));
+  assert.deepEqual(pending.text.slice(-2), ["Cancel", "Delete Permanently"]);
+  assert.deepEqual(pending.deleteStyle, { bg: "red", border_color: "red", text_color: "dark" });
+  assert.deepEqual(pending.disabled, ["yes-disabled"]);
   assert.deepEqual(Object.keys(pending.click), ["no"]);
   pending.key("enter");
-  // The original name has not been presented as a deletion choice at this point.
+  // An Enter delivered from the disabled frame cannot approve the replacement.
   writeFileSync(path("replacement"), "changed");
   renameSync(path("replacement"), path("build"));
   release();
   await settle();
   pending.key("enter");
   const ready = render();
-  assert.ok(ready.text.includes("Delete “build” permanently?"));
-  assert.ok(ready.text.includes("Delete Permanently"));
-  assert.ok(ready.text.some(s => s.includes("can't be undone")));
+  assert.deepEqual(ready.text, pending.text);
+  assert.deepEqual(ready.deleteStyle, pending.deleteStyle);
+  assert.deepEqual(ready.disabled, []);
   ready.key("enter", true);
   assert.equal(requests.length, 0);
   ready.click.yes();
   ready.key("enter");
   assert.equal(requests.length, 1);
+});
+
+test("a mixed selection shows its names and recursive deletion warning before verification", unix, async t => {
+  const { open, path, requests, closed } = fixture(t);
+  mkdirSync(path("文件夹"));
+  writeFileSync(path("note.txt"), "keep");
+  const { render, settle } = open(entry("文件夹", true), entry("note.txt"));
+  const pending = render();
+  assert.ok(pending.text.includes("Delete 2 items permanently?"));
+  assert.ok(pending.text.some(s => s.includes("文件夹") && s.includes("note.txt") && s.includes("everything in them")));
+  assert.deepEqual(pending.text.slice(-2), ["Cancel", "Delete Permanently"]);
+  assert.deepEqual(Object.keys(pending.click), ["no"]);
+  pending.key("escape");
+  await settle();
+  assert.deepEqual(closed, ["delete"]);
+  assert.equal(render().click.yes, undefined);
+  assert.equal(requests.length, 0);
 });
 
 test("cancelling a pending check discards its result; stale handlers cannot confirm a later dialog", unix, async t => {
@@ -188,6 +213,9 @@ test("a stale tree row or a failed identity check never enables confirmation", u
     assert.match(dialog.error, /verified/);
     const failed = render();
     assert.ok(failed.text.includes(dialog.error));
+    assert.ok(failed.text.includes("Can't delete selection"));
+    assert.equal(failed.deleteStyle.bg, "gray");
+    assert.deepEqual(failed.disabled, ["yes-disabled"]);
     assert.deepEqual(Object.keys(failed.click), ["no"]);
     failed.key("enter");
     dialog.yes();
