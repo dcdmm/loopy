@@ -1,8 +1,6 @@
 # Loopy · Herdr 文件浏览器
 
-为 Windows 版 Herdr Desktop 添加项目侧栏、彩色文件树、预览与编辑、项目搜索、[Git 源代码管理](docs/git.md) 和 AI 额度栏。**原生 Windows 和 WSL 模式共用一套配置，只需安装一次。**
-
-![Loopy Monokai 下的代码编辑器和文件树](preview.png)
+为 Windows 版 Herdr Desktop 添加项目侧栏、[彩色文件树](docs/files.png)、预览与编辑、项目搜索、[Git 源代码管理](docs/git.md) 和 AI 额度栏。**原生 Windows 和 WSL 模式共用一套配置，只需安装一次。**
 
 ## 安装
 

@@ -4,7 +4,7 @@ import { functionsFrom, view } from "./mod-view.mjs";
 
 const source = name => new URL(`../mods/file-explorer/${name}.js`, import.meta.url);
 const ops = functionsFrom(source("ops"), {}, ["under", "parent", "base", "within"]);
-const { rowWindow, ROW, TREE_PAD } = functionsFrom(source("main"), { View: class {} }, ["rowWindow", "ROW", "TREE_PAD"]);
+const { rowWindow, ROW, TREE_PAD, gitMarks } = functionsFrom(source("main"), { ops, View: class {} }, ["rowWindow", "ROW", "TREE_PAD", "gitMarks"]);
 
 function tree() {
   const drawn = new Map(), jumps = [];
@@ -14,11 +14,17 @@ function tree() {
     viewport_size() { return { height: this.height }; },
     scroll_to_item(i) { jumps.push(i); },
   };
-  // Record only direct row geometry, handlers and drag payloads.
+  const nodes = new WeakMap();
   const element = () => {
-    const handlers = {};
+    const handlers = { children: [] };
     const el = new Proxy(handlers, { get: (node, method) => (...args) => {
       if (method === "id") drawn.set(args[0], node);
+      if (method === "when" && args[0]) args[1](el);
+      if (method === "child") {
+        if (typeof args[0] === "string") node.text = args[0];
+        else node.children.push(nodes.get(args[0]));
+      }
+      if (["text_color", "bg", "size", "opacity"].includes(method)) node[method] = args[0];
       if (method === "h") node.height = args[0];
       if (method === "height") return node.height;
       if (method === "drag_paths") node.paths = args[0];
@@ -26,6 +32,7 @@ function tree() {
       if (method === "on_mouse_down") node[args[0]] = args[1];
       return el;
     } });
+    nodes.set(el, handlers);
     return el;
   };
   const panel = view(source("main"), { ops, h_flex: element, div: element, svg: element, fileIcon() {} });
@@ -37,12 +44,62 @@ function tree() {
     selection: new Set(), nestedGit: new Map(), tree: [],
   });
   const git = { changed: {}, marks: {}, ignored: new Set() };
-  function draw() {
+  function draw(t = {}, state = {}) {
     drawn.clear();
-    return panel.rows("", 0, [], {}, { git });
+    return panel.rows("", 0, [], t, { git, ...state });
   }
   return { panel, scroll, drawn, draw, jumps };
 }
+
+test("Files colors names and aligns subdued Git badges with the dots on collapsed folders", () => {
+  const { panel, drawn, draw } = tree();
+  const git = gitMarks({ code: 0, stdout: [
+    " M mods/plugin/main.js", " M README.md", "?? image.png", "A  staged.js",
+    "!! cache/", "?? fresh/a", "A  fresh/b", " D removed/file",
+  ].join("\0") + "\0" }, panel.root);
+  panel.entries = new Map([["", [
+    ...["mods", "fresh", "removed", "cache"].map(name => ({name, dir: true})),
+    ...["README.md", "image.png", "staged.js", "clean"].map(name => ({name})),
+  ]]]);
+  const theme = { foreground: "regular", dim: "muted", git_modified: "gold", ansi2: "green", list_selection: "selected" };
+  const parts = path => drawn.get("file-" + path).children.slice(2);
+  draw(theme, { git, loopy: true, highlight: "image.png" });
+  assert.equal(drawn.get("file-image.png").bg, "selected");
+  for (const [path, color] of [["mods", "#e3c28e"], ["fresh", "#77ca92"], ["removed", "#f48771"]]) {
+    const [name, dot] = parts(path);
+    assert.equal(name.text_color, color);
+    assert.equal(dot.bg, color);
+    assert.equal(dot.opacity, 0.4);
+    assert.equal(dot.text, undefined);
+  }
+  for (const [path, mark, color] of [["README.md", "M", "#e3c28e"], ["image.png", "U", "#77ca92"], ["staged.js", "A", "#77ca92"]]) {
+    const [name, badge] = parts(path);
+    assert.equal(name.text_color, color);
+    assert.equal(badge.text, mark);
+    assert.equal(badge.text_color, color);
+    assert.equal(badge.opacity, 0.75);
+  }
+  assert.equal(parts("cache")[0].text_color, "muted");
+  assert.equal(parts("clean")[0].text_color, "#cecdcd");
+  for (const path of ["cache", "clean"]) assert.equal(parts(path).length, 1);
+  draw(theme, { git });
+  assert.equal(parts("mods")[0].text_color, "gold");
+  assert.equal(parts("image.png")[0].text_color, "green");
+  assert.equal(parts("clean")[0].text_color, "regular");
+});
+
+test("mixed changes reach every ancestor, with conflicts distinct from untracked files", () => {
+  const git = gitMarks({ code: 0, stdout: "?? src/new\0 M src/lib/edit\0AA src/lib/both\0AM edited\0" }, "/demo");
+  assert.equal(git.changed["/demo/src/lib"], "!");
+  assert.equal(git.changed["/demo/src"], "!");
+  assert.equal(git.rootMark, "!");
+  assert.equal(git.marks["/demo/edited"].mark, "M");
+  for (const xy of ["AA", "DD", "AU", "UD", "UA", "DU", "UU"]) {
+    assert.equal(gitMarks({ code: 0, stdout: xy + " file\0" }, "/demo").marks["/demo/file"].mark, "!");
+  }
+  const mixed = gitMarks({ code: 0, stdout: "?? src/new\0 M src/lib/edit\0" }, "/demo");
+  assert.equal(mixed.changed["/demo/src"], "M");
+});
 
 test("virtual rows cover the viewport after a jump, resize, collapse or reveal", () => {
   for (const n of [0, 1, 27, 50, 450, 5000]) {

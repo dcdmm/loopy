@@ -80,11 +80,18 @@ function inSheet() {
   return walk(layout(), false) === true;
 }
 
-// What a folder shows for the changes inside it: the one kind they all are, a conflict if there
-// is one, else "M".
-const mix = (a, b) => (!a || a === b ? b : a === "U" || b === "U" ? "U" : "M");
-const markColor = (t, mark) => mark === "A" ? t.git_added ?? t.ansi2
-  : mark === "D" || mark === "U" ? t.git_deleted ?? t.ansi1 : t.git_modified ?? t.blocked;
+// Keep the softer Explorer colors local to Loopy's dark file tree.
+const LOOPY_FILES = { foreground: "#cecdcd", git_added: "#77ca92", git_modified: "#e3c28e", git_deleted: "#f48771" };
+const added = mark => mark === "A" || mark === "U";
+const markColor = (t, mark) => added(mark) ? t.git_added ?? t.ansi2
+  : mark === "D" || mark === "!" ? t.git_deleted ?? t.ansi1 : t.git_modified ?? t.blocked;
+
+// A folder of new files stays green as they are staged. Conflicts take priority.
+function mix(a, b) {
+  if (!a || a === b) return b;
+  if (a === "!" || b === "!") return "!";
+  return added(a) && added(b) ? "A" : "M";
+}
 
 // What went wrong, as a toast's title.
 function failed(r) {
@@ -315,8 +322,12 @@ function gitMarks(status, root, checkout = root) {
     const xy = entry.slice(0, 2), relative = entry.slice(3), path = ops.under(root, relative);
     if (xy === "!!") { if (ignored.size < TOTAL) ignored.add(path.replace(/\/$/, "")); }
     else if (marked++ < TOTAL) {
-      const mark = xy === "??" || xy.includes("A") ? "A" : xy.includes("U") ? "U" : xy.includes("D") ? "D" : "M";
-      marks[path] = { mark, path: relative, group: xy[1] === " " ? "staged" : "unstaged" };
+      // Match Source Control: U is untracked, ! is an unmerged index entry.
+      // Show the working change first when it differs from the staged one.
+      const conflict = xy.includes("U") || xy === "AA" || xy === "DD";
+      const staged = xy[1] === " ", code = staged ? xy[0] : xy[1];
+      const mark = conflict ? "!" : xy === "??" ? "U" : code === "A" || code === "D" ? code : "M";
+      marks[path] = { mark, path: relative, group: staged ? "staged" : "unstaged", newFile: xy === "??" || xy.includes("A") };
       rootMark = mix(rootMark, mark);
       for (let dir = ops.parent(path); dir.length > root.length; dir = ops.parent(dir)) changed[dir] = mix(changed[dir], mark);
     }
@@ -1166,6 +1177,7 @@ export default class Files extends View {
       this.tree = this.rowIndex.map(row => row.path);
     }
     const rows = this.rowIndex;
+    const colors = s.loopy ? LOOPY_FILES : t;
     const target = this.scrollTo ? this.tree.indexOf(this.scrollTo) : -1;
     const { start, end } = this.visibleRows = rowWindow(rows.length, this.scroll, target);
     this.virtual = start > 0 || end < rows.length;
@@ -1181,6 +1193,7 @@ export default class Files extends View {
       let mark = (entry.dir ? git.changed[absolute] : null) ?? change?.mark;
       if (nested?.rootMark) mark = mix(mark, nested.rootMark);
       const ignored = rows[i].ignored || git.ignored.has(absolute);
+      const color = mark ? markColor(colors, mark) : colors.foreground;
       const icon = fileIcon(this.fileIcons, absolute, { dir: entry.dir, open, light: s.light });
       const picture = icon ? image(icon) : svg(entry.dir ? "mods/files/folder.svg" : "mods/files/file.svg").text_color(t.muted);
       // A drop goes into the folder the pointer is on, or the one the file under it is in.
@@ -1216,21 +1229,23 @@ export default class Files extends View {
           this.cursor = this.anchor = path;
           cx?.notify();
           const diff = !entry.dir && change ? { root: git.checkout, path: change.path, group: change.group } : null;
-          // A file git has: not one it ignores, and not a new one (mark A), which no commit changed.
-          const tracked = !entry.dir && git.root && !ignored && change?.mark !== "A" && absolute.startsWith(`${git.root}/`);
+          // A new file still has no history after another edit changes its badge to M.
+          const tracked = !entry.dir && git.root && !ignored && !change?.newFile && absolute.startsWith(`${git.root}/`);
           const history = tracked ? { root: git.checkout, path: absolute.slice(git.root.length + 1) } : null;
           this.menu({ path, dir: entry.dir, diff, history });
         })
         .on_drop((e, cx) => this.dropped(e.paths, into, cx))
         .child(entry.dir ? svg(`mods/file-explorer/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
         .child(picture.size(16).flex_none().when(ignored, el => el.opacity(0.45)))
-        .child(div().flex_1().min_w(0).truncate().text_color(ignored ? t.dim : t.foreground).child(entry.name))
+        .child(div().flex_1().min_w(0).truncate().text_color(ignored ? t.dim : color).child(entry.name))
         .when(Boolean(entry.repo) && ignored, el => el.child(div().id(`repo-${path}`).size(14).flex_none()
           .tooltip("Nested Git repository · ignored by the enclosing repository")
           .child(this.fileIcons ? image("mods/better-icons/icons/git.svg").size(14)
             : svg("mods/workspace-chrome/git-branch.svg").size(14).text_color(t.accent))))
-        // A file says what happened to it; a folder only that something inside changed.
-        .when(Boolean(mark), el => el.child(entry.dir ? div().size(7).mx(1).flex_none().rounded(4).bg(markColor(t, mark)) : div().text_size(11).text_color(markColor(t, mark)).child(mark))));
+        // Center dots and file badges in the same 16px column.
+        .when(Boolean(mark), el => el.child(entry.dir
+          ? div().size(6).mx(5).flex_none().rounded(3).bg(color).opacity(0.4)
+          : div().w(16).flex_none().text_center().text_size(11.5).font_semibold().text_color(color).opacity(0.75).child(mark))));
     }
     if (end < rows.length) out.push(div().h((rows.length - end) * ROW).flex_none());
     return out;
@@ -1311,9 +1326,9 @@ export default class Files extends View {
     const highlight = focusedTree ? this.cursor ?? shown ?? this.entries.get("")?.[0]?.name : shown;
     // What a drag from a row of several selected hands a terminal: all of their paths.
     const dragAll = this.root && this.selection.size > 1 ? outermost([...this.selection]).map(p => ops.under(this.root, p)) : null;
-    const indent = settings().theme === "loopy-monokai" ? 10 : 18;
+    const loopy = settings().theme === "loopy-monokai";
     const list = this.rows("", 0, [], t, {
-      light: isLight(t.background), ignored: this.inIgnored, git: this.git, highlight, dragAll, indent, focused: focusedTree,
+      light: isLight(t.background), ignored: this.inIgnored, git: this.git, highlight, dragAll, loopy, indent: loopy ? 10 : 18, focused: focusedTree,
     });
     // What is no longer drawn (moved, trashed, gone in a refresh, in a folder folded) is no
     // longer selected.

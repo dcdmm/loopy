@@ -166,11 +166,11 @@ function checkouts() {
     fileIcon() {}, folderIcon() {},
   });
   const root = "/project", cwd = `${root}/src`, nested = `${cwd}/nested`, checkout = "/worktrees/nested";
-  const git = gitMarks({ code: 0, stdout: "M  src/staged.txt\0MM src/both.txt\0?? src/new.txt\0!! src/ignored.txt\0" }, root);
+  const git = gitMarks({ code: 0, stdout: "M  src/staged.txt\0MM src/both.txt\0?? src/new.txt\0A  src/added.txt\0AM src/edited.txt\0!! src/ignored.txt\0" }, root);
   Object.assign(panel, {
     root: cwd, top: root, on: "remote", tree: [], folders: new Set(["nested"]),
     entries: new Map([
-      ["", ["staged.txt", "both.txt", "new.txt", "ignored.txt", "clean.txt"].map(name => ({ name })).concat({ name: "nested", dir: true, repo: checkout })],
+      ["", ["staged.txt", "both.txt", "new.txt", "added.txt", "edited.txt", "ignored.txt", "clean.txt"].map(name => ({ name })).concat({ name: "nested", dir: true, repo: checkout })],
       ["nested", [{ name: "[draft].txt" }]],
     ]),
     nestedGit: new Map([["nested", gitMarks({ code: 0, stdout: " M [draft].txt\0" }, nested, checkout)]]),
@@ -193,6 +193,8 @@ test("the Git diff action targets the clicked checkout, path and change group", 
     ["staged.txt", root, "src/staged.txt", "staged"],
     ["both.txt", root, "src/both.txt", "unstaged"],
     ["new.txt", root, "src/new.txt", "unstaged"],
+    ["added.txt", root, "src/added.txt", "staged"],
+    ["edited.txt", root, "src/edited.txt", "unstaged"],
     ["nested/[draft].txt", checkout, "[draft].txt", "unstaged"],
   ]) {
     diff(menuFor(file)).act();
@@ -210,7 +212,7 @@ test("a file git has opens its history in the diff pane, by its checkout and its
   const labels = (menu, installed = true) => Array.from(rows(menu, null, installed)).filter(row => row.act).map(row => row.label);
   const history = (menu, installed = true) => rows(menu, null, installed).find(row => row.label === "Open History");
   // No commit changed a file git doesn't have yet, or one it ignores; a folder has no history.
-  for (const path of ["new.txt", "ignored.txt", "nested"]) assert.equal(history(menuFor(path)), undefined);
+  for (const path of ["new.txt", "added.txt", "edited.txt", "ignored.txt", "nested"]) assert.equal(history(menuFor(path)), undefined);
   // The diff pane is not installed: nothing would show it.
   assert.equal(history(menuFor("clean.txt"), false), undefined);
   // A changed file has both, the diff first.
