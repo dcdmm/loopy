@@ -514,9 +514,8 @@ export default class FileEditor extends View {
     if (text === d.text) return false;
     d.prev = d.text;
     d.text = text;
-    // Undoing to the old base may differ from an intervening save or another editor's file.
-    const disk = d.notice === "changed" ? d.disk : d.base;
-    d.dirty = !d.readonly && (d.saving || text !== disk);
+    // A conflict snapshot may already be stale. Keep the draft until the conflict is resolved.
+    d.dirty = !d.readonly && (d.saving || d.notice === "changed" || text !== d.base);
     if (d.dirty) d.temporary = false;
     return true;
   }
@@ -975,10 +974,16 @@ export default class FileEditor extends View {
   }
 
   // Only the explicit command accepts a CSV cell still being edited.
-  save(d, cx) {
+  save(d, cx, overwrite = false) {
     if (!d?.state || d.readonly) return;
     this.finishCsv(d, cx);
     this.changed(d, cx);
+    if (overwrite && d.notice === "changed") {
+      // Check the expected version even if the edited text now equals that snapshot.
+      d.base = d.disk;
+      d.disk = d.notice = null;
+      d.dirty = true;
+    }
     this.flush(d, cx, true);
   }
 
@@ -2388,10 +2393,8 @@ export default class FileEditor extends View {
         this.take(d, d.disk, cx);
         if (!d.dirty && this.closing?.files.includes(d)) this.advanceClose();
       }),
-      // What is on disk now is what a save may replace.
       act(`fe-n-mine-${d.n}`, "Overwrite file", cx => {
-        d.base = d.disk; d.disk = null; d.notice = null; d.dirty = d.text !== d.base;
-        this.save(d, cx); this.focus();
+        this.save(d, cx, true); this.focus();
       }, true));
     if (d.notice === "gone") return row("This file is no longer on disk: it was moved or deleted. Saving writes it again.",
       act(`fe-n-ok-${d.n}`, "OK", () => { d.notice = null; this.focus(); }));

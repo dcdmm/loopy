@@ -181,12 +181,10 @@ test("shutdown samples every editor before the last native callbacks and cancels
   assert.equal(stored()[2].draft, undefined);
 });
 
-test("shutdown persists the last edit before returning, including a conflict on disk", async t => {
+async function diskProfile(t) {
   const dir = await mkdtemp(join(tmpdir(), "loopy-drafts-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const normal = join(dir, "正常.txt"), other = join(dir, "other.txt"), backup = join(dir, "storage.json");
-  await writeFile(normal, "start");
-  await writeFile(other, "agent");
+  const backup = join(dir, "storage.json");
   let snapshot;
   const host = {
     localStorage: {
@@ -199,6 +197,14 @@ test("shutdown persists the last edit before returning, including a conflict on 
       await writeFile(path, text);
     },
   };
+  return { dir, backup, host };
+}
+
+test("shutdown persists the last edit before returning, including a conflict on disk", async t => {
+  const { dir, backup, host } = await diskProfile(t);
+  const normal = join(dir, "正常.txt"), other = join(dir, "other.txt");
+  await writeFile(normal, "start");
+  await writeFile(other, "agent");
   const { ed, open } = editor(host);
   open(normal).state.text = "saved";
   open(other).state.text = "local draft";
@@ -217,6 +223,60 @@ test("shutdown persists the last edit before returning, including a conflict on 
   assert.equal(conflict.notice, "changed");
   assert.equal(conflict.disk, "agent");
   assert.ok(conflict.dirty);
+});
+
+test("a last edit matching an outdated conflict snapshot survives shutdown and reload", async t => {
+  const { dir, backup, host } = await diskProfile(t);
+  const file = join(dir, "feature.txt");
+  await writeFile(file, "start");
+  const { ed, open, type, tick, settle } = editor(host);
+  const d = open(file);
+  type(d, "feature");
+  await writeFile(file, "v2");
+  tick(1000);
+  await settle();
+  assert.equal(d.notice, "changed");
+  assert.equal(d.disk, "v2");
+  await writeFile(file, "v3");
+  d.state.text = "v2";
+  await ed.close();
+  assert.equal(await readFile(file, "utf8"), "v3");
+  const kept = await readFile(backup, "utf8");
+  assert.equal(JSON.parse(kept).open[0].draft, "v2");
+  const next = editor({ ...host, localStorage: { getItem: () => kept } });
+  next.ed.restore(next.cx);
+  await next.settle();
+  const restored = next.ed.doc();
+  assert.equal(restored.state.value(), "v2");
+  assert.equal(restored.disk, "v3");
+  assert.equal(restored.notice, "changed");
+  assert.ok(restored.dirty);
+});
+
+test("an unresolved conflict stays dirty and explicit overwrite rechecks the expected version", async () => {
+  const { ed, cx, open, type, tick, disk, settle, stored, writes } = editor();
+  const d = open("one");
+  type(d, "feature");
+  disk.set(d.path, "v2");
+  tick(1000);
+  await settle();
+  disk.set(d.path, "v3");
+  type(d, "v2");
+  tick(1000);
+  await settle();
+  assert.ok(d.dirty);
+  assert.equal(stored()[0].draft, "v2");
+  assert.equal(writes.length, 1);
+  ed.save(d, cx, true);
+  await settle();
+  assert.equal(disk.get(d.path), "v3");
+  assert.equal(d.disk, "v3");
+  assert.equal(d.notice, "changed");
+  assert.equal(stored()[0].draft, "v2");
+  ed.save(d, cx, true);
+  await settle();
+  assert.equal(disk.get(d.path), "v2");
+  assert.ok(!d.notice && !d.dirty);
 });
 
 test("shutdown during a write queues the last edit without starting a competing writer", async () => {
