@@ -37,7 +37,7 @@ function host() {
     setShared(key, value) { assert.equal(key, "loopy-projects.launch-menu"); state.writes++; state.cache = value; },
     theme: () => ({}), window: () => ({}), keys: () => [], formatShortcut: () => "",
     h_flex: element, v_flex: element, div: element, svg: element, image: element,
-    props: () => ({ overlay: 9 }), closeOverlay: id => state.closed.push(id),
+    props: () => ({ overlay: state.overlay ?? 9 }), closeOverlay: id => state.closed.push(id),
     startTerminal: (key, args) => state.commands.push([key, { ...args }]),
   }, ["LaunchMenu"]);
   state.open = result => { state.result = result; return new LaunchMenu(cx); };
@@ -116,6 +116,7 @@ test("quick clicks and shortcuts follow the displayed agent, never its cached co
     assert.deepEqual(h.commands, []);
     assert.deepEqual(h.closed, []);
     const fresh = { ...codex, run: ["codex", "--new", "with spaces"] };
+    h.overlay = 10; // Another view drew while knownAgents was pending.
     gate.resolve([pi, fresh]);
     await h.settle();
     assert.deepEqual(h.checks, [null]);

@@ -21,6 +21,8 @@ function shortcut(name) {
 
 export class LaunchMenu {
   constructor(cx) {
+    // After an await, props() may belong to a different view.
+    this.overlay = props().overlay;
     const space = spaces().find(s => s.active);
     this.space = space?.id;
     this.machine = space?.machine;
@@ -73,7 +75,7 @@ export class LaunchMenu {
       this.selected = null;
       if (!agent?.run?.length) return;
       this.close();
-      closeOverlay(props().overlay);
+      closeOverlay(this.overlay);
       startTerminal("tab.new", { space: this.space, argv: agent.run });
     });
   }
@@ -86,7 +88,7 @@ export class LaunchMenu {
         if (!enabled || this.closed) return;
         if (!action) return this.choose(id, cx);
         this.close();
-        closeOverlay(props().overlay);
+        closeOverlay(this.overlay);
         action();
       })
       .child(icon).child(div().flex_1().child(name)).child(div().text_size(11).text_color(t.dim).child(hint));
