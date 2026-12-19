@@ -5,6 +5,9 @@ import { codexRange, codexWork } from "./codex.js";
 import { BACK_TO_BOTTOM, promptAt, transcriptColumns, transcriptLines, transcriptMetrics, visibleTranscript, workLines } from "./turns.js";
 
 const linkColor = t => t.light ? "#175eaa" : "#68abf8";
+const pageSize = s => Math.max(24, s.tail.length * 2);
+const bufferStart = s => s.prompts.length - (s.buffer?.length ?? 0);
+
 // The Python prompt index truncates by Unicode code point, not UTF-16 unit.
 function samePrompt(item, prompt) {
   if (item.ordinal !== prompt.ordinal) return false;
@@ -60,8 +63,8 @@ export class Transcript {
     }
     // The window owns its scroll handle. A task started by the rail can
     // redraw only the rail, even if a shared promise wakes this view.
-    let lastY;
-    this.tracker = cx.timer.every(session.embedded ? 16 : 100, cx => {
+    let lastY, lastSignal = -Infinity;
+    const track = cx => {
       if (this.layout) return;
       if (session.embedded && session.jump != null && this.count) {
         const index = session.jump;
@@ -73,18 +76,18 @@ export class Transcript {
       }
       if (this.pending || !this.count) return;
       const y = this.scroll.offset().y;
-      if (y === lastY && !this.wheelPending) return;
+      if (y === lastY && !this.wheelPending && this.pageCenter == null) return;
       // A stationary transcript only needs the offset. Share one set of
       // host measurements between paging, bottom detection and the rail.
       const height = this.scroll.viewport_size().height;
       if (!height) return;
       const extent = this.scroll.content_size().height;
       if (!extent) return;
-      this.wheelPending = false;
       lastY = y;
       const bottom = !this.more() && y + height >= extent - 1;
       if (session.embedded) {
         this.prefetch(cx, y, height, extent);
+        this.wheelPending = false;
         if (bottom !== this.follow) { this.follow = bottom; cx.notify(); }
         if (bottom) { this.index = session.items.length - 1; return; }
       }
@@ -97,11 +100,23 @@ export class Transcript {
         // The embedded rail observes the index from its own window.
         if (!session.embedded) cx.notify();
       }
+    };
+    this.tracker = cx.timer.every(session.embedded ? 16 : 100, cx => {
+      // A replaced overlay must not consume the new reader's pending jump.
+      if (this.session !== session || (session.view && session.view.reader !== this)) return;
+      track(cx);
+      // Coalesce fast moves on this existing clock, without polling at rest.
+      if (!session.wakeRail || session.activeIndex === session.first + this.index) return;
+      const now = Date.now();
+      if (now >= lastSignal && now - lastSignal < 32) return;
+      lastSignal = now;
+      session.wakeRail();
     });
   }
 
   close() {
     this.wheelPending = false;
+    this.pageCenter = null;
     this.page = this.resume = this.center = null;
     this.pending?.cancel();
     this.pending = null;
@@ -152,14 +167,31 @@ export class Transcript {
   }
 
   prefetch(cx, y, h, extent) {
-    if (this.page) return;
+    // A prepend can move the scrollbar into the opposite preload zone on
+    // tall panes. Ignore just the expected recenter, never a wheel or drag.
+    if (this.pageCenter != null) {
+      const step = extent / this.count;
+      const target = Math.max(0, Math.min(extent - h, (this.pageCenter + 0.5) * step - h / 2));
+      this.pageCenter = null;
+      if (!this.wheelPending && Math.abs(y - target) <= step / 2 + 1) return;
+    }
+    const s = this.session, last = s.first + s.items.length;
+    const more = last < s.prompts.length;
     const below = extent - h - y;
-    // Outside the in-memory suffix allow more lead time for the WSL read.
-    const s = this.session;
-    const cold = s.buffer && s.first <= s.prompts.length - s.buffer.length;
-    const lead = cold ? 5 : 2;
-    if (s.first && y <= h * lead && (!this.more() || y <= below)) this.load(cx, -1);
-    else if (this.more() && below <= h * lead) this.load(cx, 1);
+    const up = s.first > 0 && (!more || y <= below);
+    // Even one missing turn needs a process round trip. Decide using the
+    // start of the requested page, not the start of the visible window.
+    const from = up ? Math.max(0, s.first - pageSize(s)) : last;
+    const cold = from < bufferStart(s);
+    // A short initial tail may already be within five screens. Keep startup
+    // local until scrolling begins, unless there is no scroll range at all.
+    if (cold && !more && below <= 1 && y > 0 && this.follow && !this.wheelPending) return;
+    const lead = h * (cold ? 5 : 2);
+    const direction = up && y <= lead ? -1 : more && below <= lead ? 1 : 0;
+    if (this.page) {
+      // Keep a single read in flight. A rail jump always takes precedence.
+      this.page.reversed = direction !== 0 && this.page.direction === -direction;
+    } else if (direction) this.load(cx, direction);
   }
 
   // Pages use the same global prompt index as the rail. Only the adjacent
@@ -168,19 +200,27 @@ export class Transcript {
   load(cx, direction, target) {
     const s = this.session, { prompts, first, items, tail } = s;
     const last = first + items.length;
-    const batch = Math.max(24, tail.length * 2);
+    const batch = pageSize(s);
     const latest = target === prompts.length - 1;
     const from = latest ? prompts.length - tail.length : direction < 0 ? Math.max(0, first - batch)
       : direction > 0 ? last : Math.max(0, target - Math.floor(batch / 2));
     const end = direction < 0 ? first : Math.min(prompts.length, from + batch);
     if (from >= end) return;
-    const job = this.page = {};
-    const live = () => this.session === s && this.page === job && s.items === items && s.jump == null;
+    const job = this.page = { direction };
+    const live = () => this.session === s && this.page === job && !job.reversed &&
+      (!s.view || s.view.reader === this) && s.items === items && s.jump == null;
     cx.spawn(async task => {
       try {
-        const offset = prompts.length - (s.buffer?.length || 0);
-        const chunk = latest ? tail : from >= offset ? s.buffer.slice(from - offset, end - offset)
-          : await codexRange(s.thread, s.cwd, prompts[from].ordinal, prompts[end - 1].ordinal);
+        const offset = bufferStart(s);
+        let chunk;
+        if (latest) chunk = tail;
+        else if (from >= offset) chunk = s.buffer.slice(from - offset, end - offset);
+        else {
+          const until = Math.min(end, offset);
+          chunk = await codexRange(s.thread, s.cwd, prompts[from].ordinal, prompts[until - 1].ordinal);
+          if (!live() || chunk?.length !== until - from) return;
+          if (end > offset) chunk = chunk.concat(s.buffer.slice(0, end - offset));
+        }
         if (!live() || chunk?.length !== end - from ||
             chunk.some((item, i) => !samePrompt(item, prompts[from + i]))) return;
         let next = direction < 0 ? chunk.concat(items) : direction > 0 ? items.concat(chunk) : chunk;
@@ -236,7 +276,13 @@ export class Transcript {
         if (!direction) this.selected = null;
         task.notify();
       } catch { /* Leave the last readable page in place. A wheel or click retries. */ }
-      finally { if (this.page === job) this.page = null; }
+      finally {
+        if (this.page === job) {
+          this.page = null;
+          // Recheck the latest edge once, even if the thumb has stopped.
+          if (job.reversed && s.jump == null) this.wheelPending = true;
+        }
+      }
     });
   }
 
@@ -246,7 +292,7 @@ export class Transcript {
     if (this.columns === columns) return;
     const { items } = this.session;
     const job = this.layout = {};
-    this.page = null;
+    this.page = this.pageCenter = null;
     if (this.count && !this.pending) {
       if (this.session.embedded && !this.follow) this.resume = this.anchor();
       const top = this.top();
@@ -394,7 +440,7 @@ export class Transcript {
 
   seek(index, cx) {
     if (index < 0 || index >= this.session.items.length) return;
-    this.page = this.resume = this.center = null;
+    this.page = this.resume = this.center = this.pageCenter = null;
     this.follow = false;
     this.index = index;
     this.offset = 0;
@@ -408,7 +454,7 @@ export class Transcript {
 
   bottom(cx) {
     if (this.session.returnToNative) return this.session.returnToNative(cx);
-    this.page = this.resume = this.center = null;
+    this.page = this.resume = this.center = this.pageCenter = null;
     if (this.more()) return this.load(cx, 0, this.session.prompts.length - 1);
     this.index = this.session.items.length - 1;
     this.pending?.cancel();
@@ -456,6 +502,7 @@ export class Transcript {
       else if (this.session.embedded) {
         const half = Math.floor((this.session.height / height - 1) / 2);
         const center = this.center ?? (this.resumeRow() + half);
+        this.pageCenter = this.center;
         this.scroll.scroll_to_item(Math.max(0, Math.min(rows.length - 1, center)), "center");
         this.center = null;
       } else this.restore(cx, this.resumeRow());

@@ -57,8 +57,12 @@
     "0cb2cc8829b17aeb3615c7af119ddb73ea965f27a07ab8338585e5843c9304a9",
     "55fa6be943d27b1e9ed81bbdcb82c8913eef2c6681354b7629d1809ace0d27a5"
   ],
+  "mods/loopy-timeline/main.js": [
+    "fb70ae77cda1a204f351f8b8872a365de9437b383ab82bb724842e44afb61628"
+  ],
   "mods/loopy-timeline/transcript.js": [
     "1eafde02f48d21206c972fa43a49530cca5c060f2a088594b81336172e82a38f",
+    "67944254e0145d70c2679c829904fa80374f96c7228f67765c24b91899d62c05",
     "6be5c88a8b47b7cb63a07671ae59450b496f21d8124419e4d1a81a621cad0f04"
   ],
   "mods/loopy-timeline/turns.js": [

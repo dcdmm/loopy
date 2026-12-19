@@ -192,6 +192,7 @@ export default class Timeline extends View {
   reveal() {
     this.monitor?.cancel();
     this.monitor = null;
+    this.layer?.wakeRail?.();
     if (this.layer) layers.delete(this.layer.token);
     this.layer = null;
     if (this.cover) closeOverlay(this.cover);
@@ -327,8 +328,26 @@ export default class Timeline extends View {
           layer.failed = () => { if (this.layer === layer) this.reveal(); };
           this.fit();
           if (this.layer !== layer) return;
-          // terminalRows doesn't subscribe to output. Observe only the
-          // composer and virtual scroll position while this panel is present.
+          const syncIndex = tick => {
+            if (this.layer !== layer) return;
+            const index = layer.view?.reader.index;
+            if (index == null) return;
+            layer.index = index;
+            if (layer.activeIndex === layer.first + index) return;
+            layer.activeIndex = layer.first + index;
+            tick.notify();
+          };
+          // Wait without polling. The overlay only wakes this task; notify
+          // must run on the rail's own context, not on the overlay's clock.
+          if (this.cover) task.spawn(async rail => {
+            while (this.layer === layer) {
+              await new Promise(wake => { layer.wakeRail = wake; });
+              layer.wakeRail = null;
+              syncIndex(rail);
+            }
+          });
+          // Keep the more expensive composer checks at the original rate.
+          // Also catch positions restored when the overlay is replaced.
           this.monitor = task.timer.every(150, tick => {
             if (this.layer !== layer) return;
             const input = composerRows((i, n) => terminalRows(layer.id, i, n), layer.rows);
@@ -339,12 +358,7 @@ export default class Timeline extends View {
               layer.reserve = input.reserve;
               this.fit();
             }
-            const index = layer.view?.reader.index;
-            if (index != null && layer.activeIndex !== layer.first + index) {
-              layer.activeIndex = layer.first + index;
-              tick.notify();
-            }
-            if (index != null) layer.index = index;
+            syncIndex(tick);
           });
           return;
         }

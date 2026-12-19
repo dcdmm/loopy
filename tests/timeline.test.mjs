@@ -106,13 +106,18 @@ test("both clipped and already folded pages use one in-place list, no terminal k
     const term = { address: "t1", turn: 0, foreground: { name: "codex", cwd: "/project", argv: ["codex", "resume", thread] } };
     const model = turns.target(here, [full], [term]);
     let fire, tick, split = false, found = true, paint, props = {};
+    let now = 0, y = 252, reads = 0, railPaints = 0, listener;
     cx.timer.after = (_ms, f) => { fire = f; return { cancel() {} }; };
-    cx.timer.every = (_ms, f) => { tick = f; return { cancel() { tick = null; } }; };
+    cx.timer.every = (ms, f) => {
+      assert.equal(ms, 150);
+      tick = f;
+      return { cancel() { tick = null; } };
+    };
     const ids = new Map(), el = testElements(ids), settings = () => ({ zoom: 1.2 });
     const { Transcript } = functionsFrom(new URL("../mods/loopy-timeline/transcript.js", import.meta.url), {
-      ...turns, settings, div: el, h_flex: el, Scrollbar: { vertical: el },
+      ...turns, settings, div: el, h_flex: el, Scrollbar: { vertical: el }, Date: { now: () => now },
       VirtualListScrollHandle: { new: () => ({
-        viewport_size: () => ({ height: 36 }), content_size: () => ({ height: 288 }),
+        offset: () => ({ y }), viewport_size: () => ({ height: 36 }), content_size: () => ({ height: 288 }),
         scroll_to_bottom() { actions.push("end"); }, scroll_to_item(i) { actions.push(i); },
       }) },
       v_virtual_list(_id, count, _height, _key, render) {
@@ -127,7 +132,7 @@ test("both clipped and already folded pages use one in-place list, no terminal k
       layout: () => layout, settings,
       window: { viewport_size: () => ({ width: 1320, height: 900 }) },
       VirtualListScrollHandle: { new: () => ({ scroll_to_item() {} }) },
-      terminalRows: (_id, i, n) => read(screen)(i, n),
+      terminalRows: (_id, i, n) => { reads++; return read(screen)(i, n); },
       openOverlay(spec) {
         assert.equal(spec.frame, "none");
         assert.equal(spec.at.x, 340 * 1.2);
@@ -149,6 +154,13 @@ test("both clipped and already folded pages use one in-place list, no terminal k
     }, ["Timeline"]);
     const mod = new Timeline();
     mod.init();
+    // The rail listener stays alive after mount and has its own task context.
+    const spawn = cx.spawn;
+    cx.spawn = fn => {
+      if (!mod.cover) return spawn(fn);
+      assert.equal(listener, undefined);
+      listener = fn({ notify() { railPaints++; } });
+    };
     function start() { mod.reset(model.key); mod.schedule(model, cx); }
     start();
     assert.deepEqual(actions, [], "native screen stays visible before the read");
@@ -174,21 +186,63 @@ test("both clipped and already folded pages use one in-place list, no terminal k
     assert.deepEqual(actions.splice(0), ["end"]);
     mod.jump(model.key, mod.items[0], cx);
     paint(panelCx);
-    tick(cx);
+    await Promise.resolve();
+    assert.equal(railPaints, 1);
     assert.equal(mod.layer.index, 0);
     // Different ranges can center two distant clicks at the same local row.
     mod.layer.first = 27;
     tick(cx);
     assert.equal(mod.layer.activeIndex, 27);
     mod.layer.first = 0;
+    tick(cx);
+    const before = reads;
+    // Coalesce rapid moves and still deliver the last one after scrolling stops.
+    now += 16;
+    paint(panelCx);
+    await Promise.resolve();
+    assert.equal(reader.index, 1);
+    assert.equal(mod.layer.activeIndex, 0);
+    now += 16;
+    paint(panelCx);
+    await Promise.resolve();
+    assert.equal(mod.layer.activeIndex, 1);
+    for (let i = 0; i < 60; i++) { now += 16; paint(panelCx); }
+    await Promise.resolve();
+    assert.equal(railPaints, 2);
+    y = 0;
+    paint(panelCx);
+    await Promise.resolve();
+    assert.equal(mod.layer.activeIndex, 0);
+    assert.equal(railPaints, 3);
+    assert.equal(reads, before, "rail tracking doesn't scan the composer");
+    const previous = mod.layer;
+    // A resized overlay may still receive one final tick after being replaced.
+    previous.view = { reader: { index: 1 } };
+    previous.jump = 1;
+    now += 32;
+    y = 252;
+    paint(panelCx);
+    await Promise.resolve();
+    assert.equal(previous.jump, 1);
+    assert.equal(previous.activeIndex, 0);
+    assert.equal(railPaints, 3);
+    previous.view = panel;
     mod.jump(model.key, mod.items[1], cx);
+    now += 32;
     paint(panelCx);
     assert.deepEqual(actions.splice(0), [0, "end"]);
     mod.schedule({ ...model, status: "done" }, cx);
     assert.equal(mod.layer.view.reader, reader);
     assert.deepEqual(actions, []);
+    const oldMonitor = tick;
     mod.schedule({ ...model, status: "working" }, cx);
     panel.close();
+    await listener;
+    const closed = reads;
+    oldMonitor(cx);
+    assert.equal(reads, closed);
+    assert.equal(previous.wakeRail, null);
+    assert.equal(railPaints, 3, "an already signalled update cannot redraw a closed layer");
     assert.equal(tick, null);
     assert.deepEqual(actions.splice(0), ["close"]);
     split = true;
@@ -575,7 +629,7 @@ test("a new answer reuses unchanged folded rows, never stale text, widths or dis
   assert.ok(!cache.has(0));
 });
 
-async function pagedReader() {
+async function pagedReader(viewRows = 11) {
   const { cx, settle } = events();
   const all = Array.from({ length: 500 }, (_, i) => ({
     text: "问题 " + i, answer: "回复 " + i, work: recent[0], ordinal: 2 * i,
@@ -584,14 +638,14 @@ async function pagedReader() {
   const session = {
     embedded: true, thread, cwd: "/work", prompts: all.map(({ ordinal, text }) => ({ ordinal, text })),
     first: all.length - tail.length, items: tail, tail, index: tail.length - 1, cache, columns,
-    base: await turns.transcriptLines(tail, columns, async () => true, cache), height: 198,
+    base: await turns.transcriptLines(tail, columns, async () => true, cache), height: viewRows * 18,
   };
   const ids = new Map(), el = testElements(ids), calls = [], wrapped = [];
   let extent, y, tick, read = (a, b) => all.slice(a / 2, b / 2 + 1);
   const handle = {
-    viewport_size: () => ({ height: 198 }), content_size: () => ({ height: extent }),
-    offset: () => ({ y }), scroll_to_bottom() { y = extent - 198; },
-    scroll_to_item(i) { y = (i - 5) * 18; },
+    viewport_size: () => ({ height: session.height }), content_size: () => ({ height: extent }),
+    offset: () => ({ y }), scroll_to_bottom() { y = extent - session.height; },
+    scroll_to_item(i) { y = Math.max(0, Math.min(extent - session.height, (i - Math.floor((viewRows - 1) / 2)) * 18)); },
   };
   const { Transcript } = functionsFrom(new URL("../mods/loopy-timeline/transcript.js", import.meta.url), {
     ...turns, div: el, h_flex: el, Scrollbar: { vertical: el }, VirtualListScrollHandle: { new: () => handle },
@@ -636,7 +690,7 @@ test("a stationary reader polls only its offset and a move samples each dimensio
 test("high frequency wheels share one measurement per tick and can retry at a stationary edge", async () => {
   const { reader, ids, session, cx, wheel, tick, calls, settle, setRead } = await pagedReader();
   session.grid = { columns: session.columns + 2, height: 18 };
-  wheel(45);
+  wheel(70);
   reader.render({}, () => {}, cx);
   const gesture = ids.get("codex-folded").on_scroll_wheel;
   let reads = 0, redraws = 0;
@@ -647,9 +701,9 @@ test("high frequency wheels share one measurement per tick and can retry at a st
   }
   for (let i = 0; i < 8; i++) gesture({}, cx);
   assert.equal(reads, 0);
-  wheel(26);
+  wheel(56);
   assert.equal(reads, 3);
-  assert.equal(reader.index, turns.promptAt(reader.plan.starts, 26));
+  assert.equal(reader.index, turns.promptAt(reader.plan.starts, 56));
   assert.equal(redraws, 0);
   setRead(() => null);
   wheel(0);
@@ -661,6 +715,160 @@ test("high frequency wheels share one measurement per tick and can retry at a st
   await settle();
   assert.equal(calls.length, 2);
   assert.equal(calls[1][0], calls[0][0]);
+});
+
+test("a partial buffer does not start an external read just for opening at the bottom", async () => {
+  const { session, reader, all, calls, tick, wheel, settle } = await pagedReader(24);
+  session.buffer = all.slice(467);
+  tick();
+  await settle();
+  assert.deepEqual(calls, []);
+  wheel(reader.count - 25);
+  await settle();
+  assert.deepEqual(calls, [[928, 932]]);
+});
+
+test("prefetch looks five screens ahead for a missing prefix and only reads uncached turns", async () => {
+  for (const cached of [0, 1, 12, 21, 23, 24]) {
+    const { session, all, calls, wheel, render, settle } = await pagedReader();
+    session.buffer = all.slice(session.first - cached);
+    wheel(56); // Just beyond five screens.
+    assert.deepEqual(calls, []);
+    wheel(55);
+    await settle();
+    if (cached === 24) {
+      assert.equal(session.first, 488);
+      wheel(22); // A complete cached page can wait until two screens.
+      await settle();
+      assert.deepEqual(calls, []);
+    } else {
+      assert.deepEqual(calls, [[928, (487 - cached) * 2]]);
+    }
+    render();
+    assert.equal(session.first, 464);
+    assert.deepEqual(session.items, all.slice(464));
+  }
+});
+
+test("forward paging and distant jumps share the buffer without rereading the overlap", async () => {
+  const { session, all, reader, calls, jump, wheel, settle, render } = await pagedReader();
+  session.buffer = all.slice(265);
+  jump(240); // [228, 252)
+  await settle();
+  render();
+  wheel(reader.count - 11 * 5);
+  await settle();
+  render();
+  assert.deepEqual(calls, [[456, 502], [504, 528]]);
+  assert.deepEqual(session.items, all.slice(228, 276));
+  wheel(reader.count - 11 * 4);
+  await settle();
+  assert.equal(session.items.length, 48);
+  wheel(reader.count - 11 * 3);
+  await settle();
+  assert.equal(session.items.length, 72);
+  assert.equal(calls.length, 2);
+  jump(10);
+  await settle();
+  render();
+  jump(268);
+  await settle();
+  render();
+  assert.deepEqual(calls.at(-1), [512, 528]);
+  assert.equal(session.items[reader.index], all[268]);
+});
+
+test("a partial page rejects a short read, rollback or stale cache without retrying on idle ticks", async () => {
+  for (const problem of ["short", "rollback", "cache"]) {
+    const { session, reader, all, calls, wheel, tick, settle, setRead } = await pagedReader();
+    const original = reader.plan;
+    session.buffer = all.slice(467);
+    if (problem === "cache") session.buffer[0] = { ...session.buffer[0], text: "different" };
+    if (problem === "short") setRead(() => all.slice(464, 466));
+    if (problem === "rollback") setRead(() => all.slice(463, 466));
+    wheel(0);
+    await settle();
+    for (let i = 0; i < 10; i++) tick();
+    assert.deepEqual(calls, [[928, 932]]);
+    assert.equal(session.first, 488);
+    assert.equal(reader.plan, original);
+  }
+});
+
+async function fullReader(viewRows) {
+  const p = await pagedReader(viewRows);
+  p.session.buffer = p.session.tail;
+  p.jump(240);
+  await p.settle();
+  p.render();
+  for (const row of [1, 2, 3]) {
+    p.wheel(row);
+    await p.settle();
+    p.render();
+  }
+  assert.equal(p.session.first, 156);
+  assert.equal(p.session.items.length, 96);
+  return p;
+}
+
+test("a fast reversal at either edge loads the latest side without another wheel or parallel reads", async () => {
+  for (const down of [true, false]) {
+    const { reader, session, all, calls, wheel, tick, settle, render, setRead } = await fullReader();
+    const count = calls.length, end = reader.count - 11;
+    let release;
+    setRead((a, b) => new Promise(resolve => { release = () => resolve(all.slice(a / 2, b / 2 + 1)); }));
+    wheel(down ? 0 : end);
+    for (const row of [1, 2, 0]) wheel(down ? end - row : row);
+    assert.equal(calls.length, count + 1);
+    setRead((a, b) => all.slice(a / 2, b / 2 + 1));
+    release();
+    await settle();
+    render();
+    for (let i = 0; i < 10; i++) {
+      tick();
+      await settle();
+      render();
+    }
+    assert.equal(session.first, down ? 180 : 132);
+    assert.equal(calls.length, count + 2);
+  }
+});
+
+test("reversing twice keeps the first read, while a jump or new overlay makes it stale", async () => {
+  for (const action of ["return", "jump", "replace"]) {
+    const { session, all, calls, reader, jump, wheel, tick, render, setRead, settle } = await fullReader();
+    const count = calls.length;
+    let release;
+    setRead((a, b) => new Promise(resolve => { release = () => resolve(all.slice(a / 2, b / 2 + 1)); }));
+    wheel(0);
+    wheel(reader.count - 11);
+    setRead((a, b) => all.slice(a / 2, b / 2 + 1));
+    wheel(1);
+    if (action === "jump") jump(499);
+    if (action === "replace") session.view = { reader: {} };
+    release();
+    await settle();
+    render();
+    tick();
+    await settle();
+    assert.equal(calls.length, count + 1);
+    assert.equal(session.first, { return: 132, jump: 488, replace: 156 }[action]);
+  }
+});
+
+test("recentering a page in a tall viewport cannot trigger an idle prefetch loop", async () => {
+  const { session, calls, wheel, tick, settle, render } = await fullReader(72);
+  const count = calls.length;
+  for (let i = 0; i < 25; i++) {
+    tick();
+    await settle();
+    render();
+  }
+  assert.equal(calls.length, count);
+  assert.equal(session.first, 156);
+  wheel(0);
+  await settle();
+  assert.equal(session.first, 132);
 });
 
 test("adjacent pages only wrap incoming turns, including after eviction in either direction", async () => {
@@ -749,7 +957,7 @@ test("a cached history needs no subprocess for fast scrolling, distant clicks or
 
 test("prepending pages preserves the same message while the reader scrolls during the read", async () => {
   const { reader, session, calls, settle, wheel, render, jump } = await pagedReader();
-  wheel(50);
+  wheel(56);
   assert.deepEqual(calls, []);
   wheel(15);
   wheel(9);
