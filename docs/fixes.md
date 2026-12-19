@@ -42,7 +42,7 @@
 
   **验收**　模拟首次验证超过 950 毫秒，期间仍可正常分屏。缓存就绪后，分屏按钮和默认快捷键都能恢复加速，无需重启 Herdr。
 
-- [ ] **7. 启动 Agent 时使用当前环境的命令** · [启动菜单](../mods/loopy-projects/launch-menu.js)
+- [x] **7. 启动 Agent 时使用当前环境的命令** · [启动菜单](../mods/loopy-projects/launch-menu.js)
 
   按 Windows 和各 WSL 发行版隔离缓存。菜单可以先显示缓存列表，执行前核对当前命令和参数。
 

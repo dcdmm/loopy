@@ -82,6 +82,7 @@ export default class Projects extends View {
 
   async close() {
     this.launcher?.close();
+    this.overlay?.close?.();
     // Herdr also calls close for Escape and clicks outside the popup.
     if (this.popupId != null) globalThis[popupKey]?.delete(this.popupId);
   }
