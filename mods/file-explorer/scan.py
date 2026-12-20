@@ -24,6 +24,9 @@ def children(folder, limit, candidates=None, deadline=None):
                 continue
             kind = "f"
             if entry.is_dir():
+                # Exclude before counting rows in both open and prefetched folders.
+                if entry.name == "__pycache__":
+                    continue
                 marker = os.path.join(entry.path, ".git")
                 kind = "g" if os.path.exists(marker) else "d"
                 # Show directory links, but never follow them speculatively.

@@ -154,6 +154,7 @@ function location() {
 }
 const key = () => JSON.stringify(location());
 const PER_FOLDER = 500, TOTAL = 5000;
+const PY_CACHE = "__pycache__";
 const ROW = 26, BUFFER = 8, TREE_PAD = 5;
 
 // Virtualize the ordinary scroll area. A native virtual list forbids handlers
@@ -210,6 +211,9 @@ function remember(context, path, entries) {
 }
 
 async function directory(path, on) {
+  // The raw listing also serves drop conflict checks. Leave room for the
+  // hidden directory and one extra visible row to signal truncation.
+  const limit = PER_FOLDER + 2;
   const windowsDirectory = async () => {
     // Windows PowerShell otherwise uses the console code page; exec decodes UTF-8.
     // Links keep directory attributes even when dangling; check their target.
@@ -217,7 +221,7 @@ async function directory(path, on) {
     // PowerShell reads curly single quotes as quotes too, so they're doubled like '.
     const script = `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
       & { param($p)
-        @(Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop | Where-Object Name -ne '.git' | Select-Object -First 501 | ForEach-Object {
+        @(Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop | Where-Object Name -ne '.git' | Select-Object -First ${limit} | ForEach-Object {
           $dir = $_.PSIsContainer -and (-not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $_.LinkType -or ($_.Target -and [IO.Directory]::Exists(([IO.Path]::Combine([IO.Path]::GetDirectoryName($_.FullName), $_.Target[0])))))
           @{ name=$_.Name; dir=$dir; gitMarker=($dir -and (Test-Path -LiteralPath (Join-Path $_.FullName '.git'))) }
         }) | ConvertTo-Json -Compress
@@ -239,7 +243,7 @@ async function directory(path, on) {
         if [ -d "$p/.git" ] || [ -f "$p/.git" ]; then kind=g; fi
       fi
       printf "%s\\0%s\\0" "$kind" "$name"
-      n=$((n+1)); [ "$n" -gt 500 ] && break
+      n=$((n+1)); [ "$n" -ge ${limit} ] && break
     done
     test -d "$1"`;
   let r;
@@ -477,7 +481,7 @@ export default class Files extends View {
         if (path && !this.folders.has(path)) continue;
         const entries = await this.listFolder(path ? ops.under(root, path) : root, on);
         if (!current()) return;
-        show(path, entries);
+        show(path, entries.filter(e => !e.dir || e.name !== PY_CACHE));
         cx.notify();
       }
     }
@@ -822,6 +826,7 @@ export default class Files extends View {
   // An entry has a new path: what was open in it stays open, and it shows in its new place
   // at once (the reload that follows only confirms it).
   moved(from, to) {
+    if (ops.base(to) === PY_CACHE && this.entry(from)?.dir) return this.gone(from);
     this.rowIndex = null;
     const swap = path => path === from ? to : path.startsWith(from + "/") ? to + path.slice(from.length) : path;
     if (this.cursor) this.cursor = swap(this.cursor);
@@ -839,6 +844,7 @@ export default class Files extends View {
 
   // A new entry: the folder it is in opens, so it is seen, and it shows there at once.
   made(path, dir) {
+    if (dir && ops.base(path) === PY_CACHE) return;
     this.rowIndex = null;
     const into = ops.parent(path), list = this.entries.get(into);
     if (into) this.folders.add(into);
@@ -1074,6 +1080,7 @@ export default class Files extends View {
   reveal(cx) {
     const path = this.activeFile();
     if (!path) return notify({ title: "Cannot reveal this file", body: "The active editor file must be inside the folder shown in Files." });
+    if (ops.parent(path).split("/").includes(PY_CACHE)) return notify({ title: "Files hides Python cache folders" });
     for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) this.folders.add(path.slice(0, i));
     this.handle.focus();
     this.cursor = this.scrollTo = path;

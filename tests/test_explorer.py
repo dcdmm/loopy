@@ -24,6 +24,20 @@ class DirectoryScan(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
+    def test_python_cache_folders_are_hidden_before_counting_or_prefetching(self):
+        (self.root / "__pycache__").mkdir()
+        (self.root / "src" / "__pycache__" / ".git").mkdir(parents=True)
+        (self.root / "src" / "__pycache__-notes").touch()
+        (self.root / "src" / "nested").mkdir()
+        (self.root / "src" / "nested" / "__pycache__").touch()
+        with patch.object(scan.time, "monotonic", return_value=0):
+            batch = scan.scan(self.root, [""])
+        self.assertEqual(batch["listing"], [("", [("src", "d")])])
+        ahead = dict(batch["ahead"])
+        self.assertEqual(dict(ahead["src"]), {"nested": "d", "__pycache__-notes": "f"})
+        self.assertEqual(ahead["src/nested"], [("__pycache__", "f")])
+        self.assertEqual(dict(scan.scan(self.root, ["src"])["listing"])["src"], ahead["src"])
+
     def test_open_folders_and_git_markers(self):
         folder = self.root / "代码 and 'quotes'"
         (folder / "worktree").mkdir(parents=True)

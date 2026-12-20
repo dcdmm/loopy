@@ -36,6 +36,9 @@
   "mods/file-explorer/ops.js": [
     "89180d8314c82cfee0c4bac1e5a625542771a178d097b8de7dd2649691c22367"
   ],
+  "mods/file-explorer/scan.py": [
+    "6ad34dd18afa95fb8d7031f9b26da29df782924cddc0c9cbb75efebb75ef8278"
+  ],
   "mods/git-diff/confirm.js": [
     "e5c3628fe248b58da059a9aae0b7d01610591b3d2c1b23768481dc65e0ed91a4"
   ],

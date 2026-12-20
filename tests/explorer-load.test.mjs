@@ -129,6 +129,40 @@ test("missing Python falls back to single directory reads, and remote roots neve
   assert.equal(attempts, 1);
 });
 
+test("the fallback tree hides only Python cache directories and keeps raw drop checks intact", async () => {
+  const raw = [{ name: "__pycache__", dir: true }, { name: "src", dir: true },
+    ...Array.from({ length: 499 }, (_, i) => ({ name: String(i), dir: false }))];
+  const { panel, visit, cx, settle } = explorer(async cmd => {
+    if (cmd === "powershell") return { code: 0, stdout: JSON.stringify(raw) };
+    return { code: 1 };
+  }, { settings: () => ({}) });
+  visit("C:/demo");
+  await settle();
+  assert.equal(panel.entry("__pycache__"), undefined);
+  assert.equal(panel.entries.get("").length, 500);
+  assert.equal(panel.limited, false);
+  assert.equal((await panel.listFolder("C:/demo", null))[0].name, "__pycache__");
+  raw.splice(0, raw.length, { name: "__pycache__", dir: false });
+  panel.toggle("src", cx);
+  await settle();
+  assert.equal(panel.entry("src/__pycache__").dir, false);
+});
+
+test("creating or renaming a folder to __pycache__ never flashes it in Files", async () => {
+  const { panel, visit, settle } = explorer(async cmd => cmd === "git" ? { code: 1 }
+    : result([["", [["src", "d"]]]]));
+  visit("/demo");
+  await settle();
+  panel.made("__pycache__", true);
+  assert.equal(panel.entry("__pycache__"), undefined);
+  panel.folders.add("src");
+  panel.moved("src", "__pycache__");
+  assert.equal(panel.entries.get("").length, 0);
+  assert.equal(panel.folders.size, 0);
+  panel.made("__pycache__", false);
+  assert.equal(panel.entry("__pycache__").dir, false);
+});
+
 test("a file system change invalidates look-ahead even when the next Git scan is delayed", async () => {
   let changed = false;
   const { panel, visit, cx, settle } = explorer(async cmd => {
