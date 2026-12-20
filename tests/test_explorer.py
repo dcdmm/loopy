@@ -24,19 +24,52 @@ class DirectoryScan(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
-    def test_python_cache_folders_are_hidden_before_counting_or_prefetching(self):
+    def test_exclusions_apply_to_files_folders_and_prefetched_entries(self):
         (self.root / "__pycache__").mkdir()
         (self.root / "src" / "__pycache__" / ".git").mkdir(parents=True)
         (self.root / "src" / "__pycache__-notes").touch()
         (self.root / "src" / "nested").mkdir()
         (self.root / "src" / "nested" / "__pycache__").touch()
+        filters = scan.Excludes(["**/__pycache__"])
         with patch.object(scan.time, "monotonic", return_value=0):
-            batch = scan.scan(self.root, [""])
+            batch = scan.scan(self.root, [""], filters)
         self.assertEqual(batch["listing"], [("", [("src", "d")])])
         ahead = dict(batch["ahead"])
         self.assertEqual(dict(ahead["src"]), {"nested": "d", "__pycache__-notes": "f"})
-        self.assertEqual(ahead["src/nested"], [("__pycache__", "f")])
-        self.assertEqual(dict(scan.scan(self.root, ["src"])["listing"])["src"], ahead["src"])
+        self.assertEqual(ahead["src/nested"], [])
+        listing = dict(scan.scan(self.root, ["src", "src/__pycache__"], filters)["listing"])
+        self.assertEqual(listing["src"], ahead["src"])
+        self.assertEqual(listing["src/__pycache__"], [])
+        for disabled in (None, scan.Excludes([])):
+            listing = dict(scan.scan(self.root, ["src", "src/nested"], disabled)["listing"])
+            self.assertIn(("__pycache__", "g"), listing["src"])
+            self.assertEqual(listing["src/nested"], [("__pycache__", "f")])
+
+    def test_path_segments_case_and_excluded_ancestors(self):
+        filters = scan.Excludes(["out", "**/target/**", "src/**/b?/cache", "**/*.tmp", "a[b].js"])
+        self.assertTrue(filters.for_folder("")("out"))
+        self.assertTrue(filters.for_folder("")("a[b].js"))
+        self.assertFalse(filters.for_folder("")("ab.js"))
+        self.assertFalse(filters.for_folder("src")("out"))
+        self.assertTrue(filters.for_folder("src")("target"))
+        self.assertIsNone(filters.for_folder("src/target/subdir"))
+        self.assertTrue(filters.for_folder("src/b1")("cache"))
+        self.assertTrue(filters.for_folder("src/lib/sub/b2")("cache"))
+        self.assertFalse(filters.for_folder("src/lib/b12")("cache"))
+        self.assertTrue(filters.for_folder("src")("note.tmp"))
+        self.assertFalse(filters.for_folder("src")("note.TMP"))
+        folded = scan.Excludes(["**/TEMP", "Src/*.Tmp"], fold=True)
+        self.assertTrue(folded.for_folder("src")("Temp"))
+        self.assertTrue(folded.for_folder("SRC")("NOTE.TMP"))
+
+    def test_hidden_entries_do_not_consume_the_scan_budget(self):
+        for i in range(12):
+            (self.root / f"skip{i}").touch()
+        for name in ("a", "b"):
+            (self.root / name).touch()
+        with patch.object(scan, "PER_FOLDER", 2), patch.object(scan, "TOTAL", 2):
+            result = scan.scan(self.root, [""], scan.Excludes(["**/skip*"]))
+        self.assertCountEqual(dict(result["listing"])[""], [("a", "f"), ("b", "f")])
 
     def test_open_folders_and_git_markers(self):
         folder = self.root / "代码 and 'quotes'"
@@ -44,8 +77,10 @@ class DirectoryScan(unittest.TestCase):
         (folder / "worktree" / ".git").touch()
         (folder / ".git").mkdir()
         (folder / "a file.ts").touch()
+        (folder / "omit.log").touch()
         paths = ["", folder.name, "removed"]
         raw = subprocess.check_output([sys.executable, "-I", "-B", "-S", "-c", SCRIPT.read_text(encoding="utf8"),
+                                       "--exclude", json.dumps({"patterns": ["**/*.log"], "fold": False}),
                                        str(self.root), json.dumps(paths)])
         result = json.loads(raw)
         listing = dict(result["listing"])
@@ -109,6 +144,7 @@ class DirectoryScan(unittest.TestCase):
         folder = project / "组件"
         folder.mkdir(parents=True)
         (folder / "old.txt").touch()
+        (folder / "omit.log").touch()
 
         def receive(n):
             reply = channel / f"{n}.json"
@@ -119,6 +155,7 @@ class DirectoryScan(unittest.TestCase):
             return json.loads(reply.read_bytes())
 
         with subprocess.Popen([sys.executable, "-I", "-B", "-S", "-c", SCRIPT.read_text(encoding="utf8"),
+                               "--exclude", json.dumps({"patterns": ["**/*.log"], "fold": False}),
                                "--serve", str(project), str(channel)]) as proc:
             try:
                 # A partial write must neither block later requests nor get a partial answer.

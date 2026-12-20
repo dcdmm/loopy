@@ -16,6 +16,8 @@ MODS = ("better-icons", "file-editor", "project-search", "git-diff", "file-explo
         "loopy-usage", "loopy-projects", "loopy-timeline")
 PI_EXTENSION = ROOT / "pi/loopy-timeline.js"
 MANIFEST = ".loopy-files.json"
+LOOPY_SETTINGS = "loopy/settings.json"
+DEFAULT_EXCLUDES = {f"**/{name}": True for name in ("__pycache__", ".idea", ".ipynb_checkpoints", "out", "target")}
 FONT_FILES = {
     "LoopyLarkPlusSC-OFL.txt": "d204b8f64bd4160f3e69bab087a6f9828841e903d7f7a897645cb897029e0f9f",
     "LoopyLarkPlusSC-Regular.ttf": "7f84ae0be33e6b7945bceca0407f3677beb92f7fe45867a7dae250e1bf415bde",
@@ -79,7 +81,7 @@ def check_path(path, directory=False):
 def digest(path, data):
     # The Windows and WSL checkouts may use different endings for text assets.
     # Bash needs LF. Keep exact byte comparisons for user data and the manifest.
-    if path.suffix != ".bash" and path.name not in ("keys.json", "keys.json.bak-loopy", MANIFEST):
+    if path.suffix != ".bash" and path.name not in ("keys.json", "keys.json.bak-loopy", "settings.json", MANIFEST):
         data = data.replace(b"\r\n", b"\n")
     return hashlib.sha256(data).hexdigest()
 
@@ -133,14 +135,22 @@ def publish(app, changes):
             # Record intent first. An interrupt can arrive immediately after
             # replace succeeds, before the next Python statement runs.
             published.append((name, old, new))
-            (staged / name).replace(target)
+            if name == LOOPY_SETTINGS:
+                # Publish this private file only if absent, even if another
+                # writer created it between the check above and this call.
+                os.link(staged / name, target)
+            else:
+                (staged / name).replace(target)
         cleanup = True
     except BaseException as failure:
         # Roll back in reverse order. Never destroy a concurrent edit or the only backup.
         keep = False
         for name, old, new in reversed(published):
             try:
-                if (staged / name).exists():
+                if name == LOOPY_SETTINGS:
+                    if not check_path(app / name) or not (staged / name).samefile(app / name):
+                        continue  # Never remove a settings file created by another writer.
+                elif (staged / name).exists():
                     continue  # The atomic replacement never happened.
                 if installed(app, name) != new:
                     keep = True
@@ -170,6 +180,36 @@ def publish(app, changes):
 def add_data(changes, name, data, original=None):
     old = digest(Path(name), original) if original is not None else None
     changes[name] = (data, old, digest(Path(name), data))
+
+
+def seed_settings(app, changes):
+    """Import previous Files preferences once. The user owns the file after creation."""
+    target = app / LOOPY_SETTINGS
+    if check_path(target.parent, directory=True) and check_path(target):
+        return
+
+    def preference(filename, *keys):
+        path = app / filename
+        if not check_path(path):
+            return None
+        try:
+            value = json.loads(path.read_bytes())
+        except ValueError:
+            return None
+        for key in keys:
+            if not isinstance(value, dict):
+                return None
+            value = value.get(key)
+        return value
+
+    rules = preference("shared.json", "files.exclude")
+    if not isinstance(rules, dict) or not all(isinstance(v, bool) for v in rules.values()):
+        rules = DEFAULT_EXCLUDES
+    config = {"files.exclude": rules}
+    if preference("settings.json", "layouts", "loopy", "files_exclude") is False:
+        config["files.excludeEnabled"] = False
+    data = json.dumps(config, ensure_ascii=False, indent=2) + "\n"
+    add_data(changes, LOOPY_SETTINGS, data.encode("utf-8"))
 
 
 def fonts():
@@ -308,6 +348,7 @@ def install(app, upgrade=False):
             changes[name] = (source, old, new)
     if conflicts:
         raise SystemExit("以下文件已在本机修改或版本未知，未写入任何文件。请先备份并核对。\n" + "\n".join(conflicts))
+    seed_settings(app, changes)
     if not upgrade:
         add_data(changes, "keys.json.bak-loopy", original)
         add_data(changes, "keys.json", merged, original)

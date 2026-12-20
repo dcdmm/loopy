@@ -30,6 +30,9 @@ import * as ops from "./ops.js";
 import { formatShortcut } from "./shortcut.js";
 import { sh } from "./sh.js";
 import { FolderWorker } from "./worker.js";
+import { currentExcludes } from "./exclude.js";
+import { ExcludeDialog } from "./exclude-dialog.js";
+import { RuleWatcher } from "./exclude-store.js";
 
 const MOD = "file-explorer";
 // The mod that shows a file, one pane a tab, and what it reads in shared state (its header).
@@ -154,7 +157,6 @@ function location() {
 }
 const key = () => JSON.stringify(location());
 const PER_FOLDER = 500, TOTAL = 5000;
-const PY_CACHE = "__pycache__";
 const ROW = 26, BUFFER = 8, TREE_PAD = 5;
 
 // Virtualize the ordinary scroll area. A native virtual list forbids handlers
@@ -183,7 +185,7 @@ async function scanTree(context, paths, worker, cx, current) {
     scanner ??= await readTextFile(appHome() + "/mods/" + MOD + "/scan.py");
     if (!scanner || !current()) return null;
     const command = wsl ? "python3" : "py";
-    const args = ["-I", "-B", "-S", "-c", scanner];
+    const args = ["-I", "-B", "-S", "-c", scanner, "--exclude", context.exclude.argument];
     if (!wsl) args.unshift("-3");
     let batch = await worker?.read(command, args, root, paths, cx);
     if (!batch) {
@@ -210,10 +212,8 @@ function remember(context, path, entries) {
   while (cache.size > 48) cache.delete(cache.keys().next().value);
 }
 
-async function directory(path, on) {
-  // The raw listing also serves drop conflict checks. Leave room for the
-  // hidden directory and one extra visible row to signal truncation.
-  const limit = PER_FOLDER + 2;
+// The raw listing also serves drop conflict checks. Apply rules only to tree rows.
+async function directory(path, on, limit) {
   const windowsDirectory = async () => {
     // Windows PowerShell otherwise uses the console code page; exec decodes UTF-8.
     // Links keep directory attributes even when dangling; check their target.
@@ -345,7 +345,7 @@ export default class Files extends View {
   init(_props, cx) {
     // Opened by itself as a popup or a dialog: the menu, the name prompt, the delete question.
     const p = props();
-    const Other = p?.menu ? Menu : p?.naming ? Naming : p?.confirm ? Confirm : null;
+    const Other = p?.exclude ? ExcludeDialog : p?.menu ? Menu : p?.naming ? Naming : p?.confirm ? Confirm : null;
     if (Other) {
       this.other = new Other();
       this.other.init(cx);
@@ -376,6 +376,8 @@ export default class Files extends View {
     this.refresh(cx);
     // Background work: not in a check, which would leave the timer and the loop stranded.
     if (checking()) return;
+    this.ruleWatcher = new RuleWatcher();
+    this.ruleWatcher.start(cx);
     followFileIcons(this, cx);
     cx.timer.every(500, cx => this.refreshIfDue(cx));
     // Native scrollbar jumps can bypass wheel and mouse events.
@@ -392,6 +394,12 @@ export default class Files extends View {
         if (command === "delete") this.removeSelected(cx);
       }
     });
+  }
+
+  close() {
+    this.other?.close?.();
+    this.ruleWatcher?.stop();
+    this.worker?.stop();
   }
 
   // Refreshes when it is time to: the window came back to the front after something changed,
@@ -457,13 +465,13 @@ export default class Files extends View {
     const batch = await scanTree(context, paths, this.worker, cx, current);
     if (!current()) return;
     const markers = [];
-    const show = (path, entries) => {
+    const show = (path, entries, partial = false) => {
       if (path && !this.folders.has(path)) return;
       this.publish(path, entries);
       const rows = this.entries.get(path);
       // A batch can stop part way through a directory at the overall tree limit.
       // Only reuse full listings or those with the 501st truncation marker.
-      if (path && context.dirtyAt === dirtyAt && (entries.length === rows.length || entries.length > PER_FOLDER)) {
+      if (path && !partial && context.dirtyAt === dirtyAt && (entries.length === rows.length || entries.length > PER_FOLDER)) {
         remember(context, path, entries);
       }
       for (const entry of rows) {
@@ -479,9 +487,19 @@ export default class Files extends View {
     } else {
       for (const path of paths) {
         if (path && !this.folders.has(path)) continue;
-        const entries = await this.listFolder(path ? ops.under(root, path) : root, on);
-        if (!current()) return;
-        show(path, entries.filter(e => !e.dir || e.name !== PY_CACHE));
+        // A wildcard can hide hundreds of entries. Only extend the fallback
+        // read if exclusions exhausted the first batch of visible results.
+        const folder = path ? ops.under(root, path) : root;
+        for (const limit of [PER_FOLDER + 65, TOTAL + 1]) {
+          const entries = await this.listFolder(folder, on, limit);
+          if (!current()) return;
+          const visible = entries.filter(e => !context.exclude.matches(path ? path + "/" + e.name : e.name));
+          const partial = entries.length >= limit && visible.length <= PER_FOLDER;
+          if (partial && limit <= TOTAL) continue;
+          if (partial) this.limited = true;
+          show(path, visible, partial);
+          break;
+        }
         cx.notify();
       }
     }
@@ -498,9 +516,8 @@ export default class Files extends View {
     await Promise.all(Array.from({ length: Math.min(4, markers.length) }, verify));
   }
 
-  // A folder's entries as they are on disk, uncut (drop()).
-  listFolder(path, on) {
-    return directory(path, on);
+  listFolder(path, on, limit = PER_FOLDER + 2) {
+    return directory(path, on, limit);
   }
 
   entry(path) {
@@ -523,8 +540,10 @@ export default class Files extends View {
       }
       this.cursor = this.scrollTo = null;
       const saved = this.saved.get(next);
-      this.context = { key: next, cwd, on, dirtyAt: 0, cache: new Map(), generation: 0 };
-      this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
+      const exclude = currentExcludes(null, on);
+      this.context = { key: next, cwd, on, exclude, dirtyAt: 0, cache: new Map(), generation: 0 };
+      this.root = cwd; this.on = on; this.entries = new Map();
+      this.folders = new Set([...(saved?.folders ?? [])].filter(path => !exclude.matches(path)));
       this.pending = new Set(); this.git = EMPTY_GIT; this.nestedGit = new Map(); this.error = null; this.limited = false;
       this.inIgnored = false; this.top = null; this.drag = null; this.over = null;
       // What undo takes back, and what was selected, are of the folder that was shown.
@@ -826,7 +845,7 @@ export default class Files extends View {
   // An entry has a new path: what was open in it stays open, and it shows in its new place
   // at once (the reload that follows only confirms it).
   moved(from, to) {
-    if (ops.base(to) === PY_CACHE && this.entry(from)?.dir) return this.gone(from);
+    if (this.context?.exclude.matches(to)) return this.gone(from);
     this.rowIndex = null;
     const swap = path => path === from ? to : path.startsWith(from + "/") ? to + path.slice(from.length) : path;
     if (this.cursor) this.cursor = swap(this.cursor);
@@ -844,7 +863,7 @@ export default class Files extends View {
 
   // A new entry: the folder it is in opens, so it is seen, and it shows there at once.
   made(path, dir) {
-    if (dir && ops.base(path) === PY_CACHE) return;
+    if (this.context?.exclude.matches(path)) return;
     this.rowIndex = null;
     const into = ops.parent(path), list = this.entries.get(into);
     if (into) this.folders.add(into);
@@ -1080,7 +1099,7 @@ export default class Files extends View {
   reveal(cx) {
     const path = this.activeFile();
     if (!path) return notify({ title: "Cannot reveal this file", body: "The active editor file must be inside the folder shown in Files." });
-    if (ops.parent(path).split("/").includes(PY_CACHE)) return notify({ title: "Files hides Python cache folders" });
+    if (this.context?.exclude.matches(path)) return notify({ title: "Hidden by Files: Exclude" });
     for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) this.folders.add(path.slice(0, i));
     this.handle.focus();
     this.cursor = this.scrollTo = path;
@@ -1308,10 +1327,29 @@ export default class Files extends View {
     if (!d.moving && Math.hypot(e.position.x - d.x, e.position.y - d.y) > DRAG_FROM) { d.moving = true; cx.notify(); }
   }
 
+  syncExcludes(cx) {
+    const context = this.context;
+    const exclude = currentExcludes(context.exclude, context.on);
+    if (exclude === context.exclude) return false;
+    // The Python worker and every cached listing belong to the previous rules.
+    this.worker?.stop();
+    context.exclude = exclude;
+    this.pendingPreview = null;
+    this.drag = this.over = null;
+    for (const path of this.folders) {
+      if (exclude.matches(path)) { this.folders.delete(path); this.entries.delete(path); }
+    }
+    for (const [path, rows] of this.entries) {
+      this.entries.set(path, rows.filter(e => !exclude.matches(path ? path + "/" + e.name : e.name)));
+    }
+    this.refresh(cx, true);
+    return true;
+  }
+
   render(cx) {
     if (this.other) return this.other.render(cx);
     if (key() !== this.context?.key) this.refresh(cx);
-    else this.refreshIfDue(cx);
+    else if (!this.syncExcludes(cx)) this.refreshIfDue(cx);
     // A menu or a dialog left something to do. Taken in a task: only one copy gets it.
     // Waits one step first, in its own scope and outside the draw: act() notifies. A second render
     // meanwhile finds nothing to take.
@@ -1375,6 +1413,10 @@ export default class Files extends View {
         .when(Boolean(active), el => el.child(h_flex().id("files-reveal").size(24).flex_none().items_center().justify_center().rounded(6).cursor_pointer()
           .hover(st => st.bg(t.hover)).tooltip("Reveal active file in Files").on_click((_e, cx) => this.reveal(cx))
           .child(svg("mods/file-explorer/reveal.svg").size(15).text_color(t.muted))))
+        .child(h_flex().id("files-exclude").size(24).flex_none().items_center().justify_center().rounded(6).cursor_pointer()
+          .hover(st => st.bg(t.hover)).tooltip("Files: Exclude")
+          .on_click(() => openOverlay({ mod: MOD, kind: "dialog", width: 760, height: 504, props: { exclude: true } }))
+          .child(svg("mods/file-explorer/filter.svg").size(15).flex_none().text_color(t.muted)))
         // To the Search panel, which takes this one's place.
         .child(h_flex().id("files-search").size(24).flex_none().items_center().justify_center().rounded(6).cursor_pointer()
           .hover(st => st.bg(t.hover))

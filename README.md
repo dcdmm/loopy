@@ -31,6 +31,10 @@ WSL 下，Loopy 顶部 **+** 和右键菜单支持加速启动 Bash 和常用 Ag
 
 Files 只绘制可见行和附近几行。有 Python 3 时，本机目录由同一进程批量读取和预读，空闲 45 秒后退出。进程不监听网络端口，缺少 Python 时自动回退。
 
+单击左下角齿轮或 Files 顶部漏斗进入 **Settings → Files**。在 **List** 中添加、勾选或删除规则，点击规则名可修改。也可切换 **JSON** 编辑同一份配置，点 **Save** 生效。右键齿轮直达 Herdr 原生设置。
+
+Windows 和 WSL 项目共用 `%USERPROFILE%\.config\herdr-app\loopy\settings.json`。直接修改 `files.exclude` 也会刷新文件树，升级保留。比如 `"**/*.log": true` 隐藏所有目录下的日志。`*` 和 `?` 匹配单层名称，`**` 跨目录。
+
 ## 使用
 
 - 左侧图标栏默认打开会话。再点当前图标收起侧栏，切回项目时恢复上次的视图。会话图标上的 **!** 表示有 Agent 正在等待。

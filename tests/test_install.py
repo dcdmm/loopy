@@ -1,6 +1,8 @@
 """Exercise Loopy installation in isolated Herdr profiles."""
 import filecmp
 import json
+import os
+import re
 import shutil
 import sys
 import tempfile
@@ -19,6 +21,73 @@ class HerdrProfile(unittest.TestCase):
         self.app = Path(folder.name)
         (self.app / "layouts").mkdir()
         (self.app / "keys.json").write_text("{}")
+
+
+class FilesSettingsTests(HerdrProfile):
+    def setUp(self):
+        super().setUp()
+        self.config = self.app / "loopy" / "settings.json"
+
+    def test_new_settings_match_the_dialog_defaults_and_are_not_managed_assets(self):
+        installer.install(self.app)
+        dialog = (installer.ROOT / "mods/file-explorer/exclude.js").read_text(encoding="utf-8")
+        literals = re.search(r"DEFAULT_EXCLUDES = Object\.freeze\((\{.*?\})\)", dialog, re.S).group(1)
+        defaults = json.loads(re.sub(r",\s*}", "}", literals))
+        self.assertEqual(json.loads(self.config.read_bytes()), {"files.exclude": defaults})
+        manifest = json.loads((self.app / installer.MANIFEST).read_bytes())
+        self.assertNotIn("loopy/settings.json", manifest["files"])
+
+    def test_upgrade_migrates_only_exclusions_and_preserves_empty_rules_and_disabled_state(self):
+        installer.install(self.app)
+        settings = self.app / "settings.json"
+        shared = self.app / "shared.json"
+        original = b'{"layouts":{"loopy":{"files_exclude":false}}}'
+        settings.write_bytes(original)
+        for rules in ({"**/缓存": True, "**/out": False}, {}):
+            self.config.unlink()  # Before this version, preferences lived only in Herdr.
+            data = json.dumps({"files.exclude": rules, "other": 3}).encode("utf-8-sig")
+            shared.write_bytes(data)
+            installer.install(self.app, upgrade=True)
+            self.assertEqual(json.loads(self.config.read_bytes()),
+                             {"files.exclude": rules, "files.excludeEnabled": False})
+            self.assertEqual(shared.read_bytes(), data)
+            self.assertEqual(settings.read_bytes(), original)
+
+    def test_preserve_existing_config_even_when_in_the_middle_of_an_edit(self):
+        self.config.parent.mkdir()
+        self.config.write_bytes(b'{"files.exclude": {\r\n')
+        before = self.config.stat().st_mtime_ns
+        for upgrade in (False, True):
+            installer.install(self.app, upgrade=upgrade)
+            self.assertEqual(self.config.read_bytes(), b'{"files.exclude": {\r\n')
+            self.assertEqual(self.config.stat().st_mtime_ns, before)
+
+    def test_settings_created_concurrently_win_before_atomic_publish(self):
+        self.config.parent.mkdir()
+        link = os.link
+
+        def create_first(src, dest):
+            self.config.write_text("concurrent")
+            link(src, dest)
+
+        with patch.object(os, "link", create_first), self.assertRaises(FileExistsError):
+            installer.install(self.app)
+        self.assertEqual(self.config.read_text(), "concurrent")
+        self.assertFalse((self.app / installer.MANIFEST).exists())
+        self.assertFalse((self.app / "mods").exists())
+
+    @unittest.skipIf(os.name == "nt", "Windows symlinks need additional permissions")
+    def test_refuse_linked_settings_directory_or_file(self):
+        with tempfile.TemporaryDirectory() as other:
+            self.config.parent.symlink_to(other, target_is_directory=True)
+            with self.assertRaisesRegex(SystemExit, "路径类型"):
+                installer.install(self.app)
+            self.config.parent.unlink()
+            self.config.parent.mkdir()
+            self.config.symlink_to(Path(other) / "file")
+            with self.assertRaisesRegex(SystemExit, "路径类型"):
+                installer.install(self.app)
+            self.assertEqual(list(Path(other).iterdir()), [])
 
 
 class CodexLaunchTests(HerdrProfile):

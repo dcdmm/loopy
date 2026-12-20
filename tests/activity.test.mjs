@@ -20,6 +20,7 @@ function fixture() {
       if (method === "id") nodes.set(value, node);
       if (method === "child") node.children.push(value);
       else if (method === "children") node.children.push(...value);
+      else if (method === "on_mouse_down") node[value] = args[1];
       else if (method !== "when") node[method] = value;
       return el;
     } });
@@ -29,6 +30,7 @@ function fixture() {
     layout: () => layout, checking: () => false, spaces: () => [space], agents: () => agents,
     settings: () => settings, window: () => ({ platform: "windows" }), updates: () => ({ app: {} }),
     shared: key => shared.get(key), setShared: (key, val) => shared.set(key, val),
+    openOverlay(options) { log.push([options.mod, options.kind, options.props.exclude]); },
     localStorage: { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) },
     run(name, args) {
       log.push(name);
@@ -58,7 +60,7 @@ function fixture() {
   };
 }
 
-test("the rail keeps Settings as the only bottom button on local and remote projects", () => {
+test("the only gear opens editable Files settings on first click and native settings on right click", () => {
   const f = fixture();
   for (const machine of [null, "build"]) {
     f.space.machine = machine;
@@ -67,8 +69,9 @@ test("the rail keeps Settings as the only bottom button on local and remote proj
       "activity-bar", "activity-projects", "activity-files", "activity-search", "activity-git", "activity-settings",
     ]);
     f.click("settings");
+    f.nodes.get("activity-settings").right({}, { stop_propagation() {} });
   }
-  assert.deepEqual(f.log, ["app.settings", "app.settings"]);
+  assert.deepEqual(f.log, [["file-explorer", "dialog", true], "app.settings", ["file-explorer", "dialog", true], "app.settings"]);
 });
 
 test("the active tool collapses just the shared sidebar and opens it again at the saved width", () => {

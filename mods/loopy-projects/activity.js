@@ -2,7 +2,7 @@
 // stays outside the sidebar so it can always reopen a collapsed view.
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, checking, keys, layout, nextCommand, run, settings, shared, setShared, spaces, updates, window } from "herdr";
+import { agents, checking, keys, layout, nextCommand, openOverlay, run, settings, shared, setShared, spaces, updates, window } from "herdr";
 import { icon } from "./card.js";
 import { formatShortcut } from "./shortcut.js";
 
@@ -117,7 +117,12 @@ export class ActivityBar {
             .bg(t.blocked).text_color(t.background).text_size(11).font_semibold().child("!")));
       }))
       .child(div().flex_1())
-      .child(button("settings", icon("settings", 21), "Settings", () => run("app.settings"))
+      .child(button("settings", icon("settings", 21), "Settings", () =>
+        openOverlay({ mod: "file-explorer", kind: "dialog", width: 760, height: 504, props: { exclude: true } }))
+        .on_mouse_down("right", (_e, cx) => {
+          cx.stop_propagation();
+          run("app.settings");
+        })
         .when(Boolean(update), el => el.child(div().absolute().top(7).right(7).size(5).rounded_full().bg(t.accent))));
   }
 }
