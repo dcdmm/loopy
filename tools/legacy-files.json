@@ -18,6 +18,9 @@
   "mods/file-editor/main.js": [
     "e7625b520d1236ad4db6e2b3427bfacf802110e5d12529f55d5b64c99be29f10"
   ],
+  "mods/file-editor/preview.js": [
+    "bea05ba72b07d6bf1d93bb09b231fe919317415139448602499a54bf003ecfbf"
+  ],
   "mods/file-explorer/confirm.js": [
     "97cce6122cbab6b7d085fe58499412538899e56bc50a5e6dbe42e9b00afe7d70"
   ],

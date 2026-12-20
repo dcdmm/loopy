@@ -432,6 +432,9 @@ export default class FileEditor extends View {
     // Older versions could edit RTF source. Preserve existing unsaved drafts.
     if (draft !== null && previews.binary(d.kind)) d.kind = null;
     d.markdown = d.kind === "markdown";
+    // A file-tree SVG opens as a picture. Search hits, restored preferences
+    // and unsaved source keep their original editing behavior.
+    if (d.kind === "svg" && o.preview == null && !o.select && draft === null) d.preview = true;
     d.preview = Boolean(d.kind && !previews.binary(d.kind) && d.preview);
     // Each side has one temporary tab, used again in place.
     const previous = d.temporary && this.docs.find(file => file.temporary && file.side === side);
@@ -646,7 +649,7 @@ export default class FileEditor extends View {
   // Text previews use the draft. Raster and PDF data is refreshed when the file changes.
   refreshPreview(d, cx, force = false) {
     d = d.of ?? d;
-    if (!this.docs.includes(d)) return;
+    if (this.closed || !this.docs.includes(d)) return;
     if (d.markdown && d.state && (d.preview || this.pageBeside(d))) {
       return this.refreshMarkdown(d, cx, force ? "reload" : "check");
     }
@@ -655,12 +658,12 @@ export default class FileEditor extends View {
     if (kind === "csv") { this.loadCsv(d); return; }
     if (!binary && kind !== "svg" && kind !== "html") return;
     if (d.previewJob) {
-      if ((force && kind !== "image") || path !== d.previewJob.path || kind !== d.previewJob.kind || (!binary && text !== d.previewJob.text)) d.previewAgain = true;
+      if (force || path !== d.previewJob.path || kind !== d.previewJob.kind || (!binary && text !== d.previewJob.text)) d.previewAgain = true;
       return;
     }
     if (!binary && !force && d.media?.text === text && d.media.path === path) return;
     const job = d.previewJob = { text, path, kind }, old = d.media;
-    const current = () => d.previewJob === job && this.docs.includes(d) && d.path === path && d.kind === kind && (binary || d.text === text);
+    const current = () => !this.closed && d.previewJob === job && this.docs.includes(d) && d.path === path && d.kind === kind && (binary || d.text === text);
     if (force) {
       d.mediaError = null;
       if (binary && kind !== "image") previews.retryTools?.();
@@ -679,13 +682,17 @@ export default class FileEditor extends View {
     cx.spawn(async cx => {
       let result;
       try {
-        if (binary) {
+        // A first local image can check its version and render in one process.
+        // Polls still use the cheap version check and reuse an unchanged asset.
+        if (kind === "image" && !on && (force || (!old && !d.previewFailed)) && app()?.platform === "windows") {
+          result = await previews.readMedia(path, on, kind, undefined, null, d.page, force);
+        } else if (binary) {
           const info = await previews.stamp(path, on);
           if (!current()) return;
           d.info = info;
           job.key = info?.key ?? null;
           if (!force && d.previewFailed?.path === path && d.previewFailed.key === job.key) return;
-          result = await previews.readMedia(path, on, kind, info, force ? null : old, d.page);
+          result = await previews.readMedia(path, on, kind, info, force ? null : old, d.page, force);
         } else {
           if (d.readonly) throw new Error(d.readonly);
           result = await previews.readTextPreview(kind, path, on, text);
@@ -696,6 +703,7 @@ export default class FileEditor extends View {
           return;
         }
         d.media = binary ? result : { ...result, text, path };
+        if (result.info) d.info = result.info;
         d.mediaError = null;
         d.previewFailed = null;
         if (result !== old) {
@@ -1225,7 +1233,8 @@ export default class FileEditor extends View {
     if (!d.of || !source.preview) this.clearMarkdown(source);
     d.state?.release();
     d.csvScroll?.release();
-    previews.discard(d.media?.dir);
+    if (d.media?.cacheKey && !d.mediaError) previews.releaseMedia(d.media);
+    else previews.discard(d.media?.dir);
   }
 
   cancelClose() {

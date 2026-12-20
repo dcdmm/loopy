@@ -2,10 +2,12 @@
 // path to PowerShell only when staging a preview or opening a document externally.
 // Preview files are staged under data/, where GPUI's image loader can read them.
 // Each version gets a new path so GPUI cannot reuse a texture from an earlier render.
-import { appHome, exec, home, window as app } from "herdr";
+import { appHome, exec, home, settings, window as app } from "herdr";
 import { sh } from "./sh.js";
+import { hostPath, nativeSnapshot, windowsImage } from "./windows-image.js";
+import { ImageCache } from "./image-cache.js";
 import { documentPreview, renderPage, forgetTools } from "./documents.js";
-import { mkdir, unlink, writeFile } from "fs/promises";
+import { exists, mkdir, readdir, rmdir, unlink, writeFile } from "fs/promises";
 
 const MAX_BYTES = 50 * 1024 * 1024;
 const RASTER = /\.(png|jpe?g|gif|webp|bmp|ico|icns|tiff?|hei[cf]|avif)$/i;
@@ -73,8 +75,14 @@ async function checked(command, args, options, run = exec) {
   return result.stdout.trim();
 }
 
+const helper = () => appHome() + "/mods/file-editor/image-snapshot.py";
 export async function stamp(path, on, run = exec) {
-  const r = !on && app()?.platform === "windows" && !path.startsWith("/")
+  const native = !on && windows() && !path.startsWith("/");
+  if (native && RASTER.test(path) && run === exec) {
+    const snapshot = await nativeSnapshot(helper(), path, null, null, run, MAX_BYTES);
+    if (snapshot) return snapshot.info;
+  }
+  const r = native
     ? await run("powershell.exe", ["-NoProfile", "-Command",
       `$f = Get-Item -LiteralPath ${literal(path)} -ErrorAction Stop; if (!$f.PSIsContainer) { Write-Output "$($f.Length) $($f.LastWriteTimeUtc.Ticks)" }`], { timeout: 5000 })
     : await run("sh", ["-c", STAT, "preview-stat", path], { on, timeout: 5000 });
@@ -142,8 +150,19 @@ export async function directory(run = exec) {
 }
 
 export async function discard(dir) {
-  if (dir && windows()) return powershell("Remove-Item -LiteralPath " + literal(dir) + " -Recurse -Force").catch(() => {});
-  if (dir) await exec("rm", ["-rf", "--", dir], { timeout: 3000 }).catch(() => {});
+  if (!dir) return;
+  if (windows()) {
+    // Most image tabs leave just one asset, or an empty directory on error.
+    // Only more complex caches need recursive cleanup through PowerShell.
+    try {
+      await Promise.all(["image.png", "image.jpg", "source"].map(name => removePage(dir + "/" + name)));
+      await rmdir(dir);
+      return;
+    } catch {
+      return powershell("Remove-Item -LiteralPath " + literal(dir) + " -Recurse -Force").catch(() => {});
+    }
+  }
+  await exec("rm", ["-rf", "--", dir], { timeout: 3000 }).catch(() => {});
 }
 
 export async function removePage(file) {
@@ -151,11 +170,18 @@ export async function removePage(file) {
 }
 
 let pruned = false;
+async function pruneWindows() {
+  const root = cacheRoot(), cutoff = Date.now() - 2 * 86400000;
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    const match = /^preview\.(\d{13})-[a-z0-9]+$/.exec(entry.name);
+    if (match && Number(match[1]) < cutoff && entry.isDirectory()) await discard(root + "/" + entry.name);
+  }
+}
 export function prune() {
   if (pruned) return;
   pruned = true;
   if (windows()) {
-    powershell("Get-ChildItem -LiteralPath " + literal(cacheRoot()) + " -Directory -Filter 'preview.*' | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-2) } | Remove-Item -Recurse -Force").catch(() => {});
+    pruneWindows().catch(() => {});
     return;
   }
   exec("find", [cacheRoot(), "-mindepth", "1", "-maxdepth", "1", "-type", "d",
@@ -186,15 +212,70 @@ done`;
 
 function asset(path) { return path.slice(appHome().length + 1); }
 
-export async function readMedia(path, on, kind, info, previous, page) {
-  if (!info) throw new Error("This file is no longer there");
+let idle;
+const imageCache = () => idle ??= new ImageCache(discard);
+
+export function releaseMedia(media) {
+  imageCache().put(media);
+}
+
+function sameVersion(media, info) {
+  return info && media.key === info.key && (!media.info?.identity || media.info.identity === info.identity);
+}
+
+export async function readMedia(path, on, kind, info, previous, page, force = false) {
+  const localImage = kind === "image" && !on && windows();
+  const cacheKey = localImage && JSON.stringify([settings()?.wsl || "", path]);
+  if (force && localImage) imageCache().drop(cacheKey);
+  if (localImage && !force && !previous) {
+    const cached = imageCache().take(cacheKey);
+    if (cached) {
+      try {
+        if (info === undefined) info = await stamp(path, on);
+        if (sameVersion(cached, info) && await exists(cached.file)) return cached;
+      } catch (error) {
+        await discard(cached.dir);
+        throw error;
+      }
+      await discard(cached.dir);
+    }
+  }
+  // A null stamp means the file disappeared. An omitted stamp on first open
+  // lets the Windows reader check the file while it is open for decoding.
+  if (info === null || (!localImage && !info)) throw new Error("This file is no longer there");
   if (format(path) !== kind) throw new Error("The file type changed. Close and reopen it.");
-  if (previous?.key === info.key && previous.kind === kind && previous.path === path) {
+  if (!force && previous && sameVersion(previous, info) && previous.kind === kind && previous.path === path &&
+      (!localImage || (previous.cacheKey === cacheKey && await exists(previous.file)))) {
     if (previous.pages && previous.page !== page) return pdfPage(previous, page);
     return previous;
   }
+  if (info?.size > MAX_BYTES) throw new Error("This file exceeds the 50 MiB preview limit");
   const dir = await directory();
   try {
+    if (localImage) {
+      let image;
+      try {
+        // GPUI cannot report a failed image load. Explicit Reload always
+        // runs the full decoder, even if the original passed our fast checks.
+        if (!force && !path.startsWith("/") && /\.(png|jpe?g)$/i.test(path)) {
+          image = await nativeSnapshot(helper(), path, dir, info, exec, MAX_BYTES);
+          if (image?.info === null) throw new Error("This file is no longer there");
+        }
+        image ??= await windowsImage(path, dir, info, FILE_STAMP, exec, MAX_BYTES, force);
+      } finally {
+        if (path.startsWith("/")) await removePage(dir + "/source");
+      }
+      if (image) {
+        const file = dir + (image.ext === "jpg" ? "/image.jpg" : "/image.png");
+        return { ...image, cacheKey, file, asset: asset(file), dir, key: image.info.key, kind, path };
+      }
+      // Don't copy a rejected file a second time if there is no other decoder.
+      await checked("magick", ["-version"], { timeout: 3000 }).catch(() => {
+        throw new Error("This image is damaged or its format is unsupported");
+      });
+      info ??= await stamp(path, on);
+      if (!info) throw new Error("This file is no longer there");
+    }
     const extension = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
     const source = `${dir}/file.${extension}`;
     await stage(path, on, info, source);
@@ -204,8 +285,11 @@ export async function readMedia(path, on, kind, info, previous, page) {
         pdfPage({ ...base, ...pdf, cache: new Map() }, page), stamp);
       return { ...base, ...result };
     }
-    const image = await raster(source, dir);
-    return { ...image, dir, key: info.key, kind, path };
+    const renderDir = localImage && path.startsWith("/")
+      ? await checked("wslpath", ["-u", hostPath(dir)], { timeout: 5000 }) : dir;
+    const image = await raster(source, dir, localImage ? INLINE_FORMAT[extension] : null, exec, renderDir);
+    if (localImage) await removePage(source);
+    return { ...image, cacheKey, dir, key: info.key, info, kind, path };
   } catch (error) {
     await discard(dir);
     throw error;
@@ -296,10 +380,11 @@ async function pngSize(file, run = exec) {
   return { width, height };
 }
 
-async function raster(source, dir, inlineFormat = null, run = exec) {
+async function raster(source, dir, inlineFormat = null, run = exec, renderDir = dir) {
   // Header-only probes can succeed for broken images. Decode to a bounded PNG before
   // giving anything to GPUI, whose image element has no load/error callback.
-  const file = `${dir}/image.png`, first = `${inlineFormat ? inlineFormat + ":" : ""}${source}[0]`;
+  const file = `${dir}/image.png`;
+  const first = `${inlineFormat ? inlineFormat + ":" : ""}${renderDir}${source.slice(dir.length)}[0]`;
   const sizeLimit = (width, height) => {
     if (inlineFormat && width * height > MAX_INLINE_PIXELS) throw new RangeError("This image is too large to decode inline");
   };
@@ -327,7 +412,7 @@ async function raster(source, dir, inlineFormat = null, run = exec) {
     const [width, height] = output.split(/\s+/).map(Number);
     if (!width || !height) throw new Error("Missing image dimensions");
     sizeLimit(width, height);
-    await checked("magick", [...limits, first, "-resize", "2400x2400>", file], { timeout: 8000 }, run);
+    await checked("magick", [...limits, first, "-resize", "2400x2400>", renderDir + "/image.png"], { timeout: 8000 }, run);
     const { width: displayWidth, height: displayHeight } = await pngSize(file, run);
     return { file, asset: asset(file), width, height, displayWidth, displayHeight };
   } catch (error) {
