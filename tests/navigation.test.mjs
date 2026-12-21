@@ -231,8 +231,9 @@ test("a file git has opens its history in the diff pane, by its checkout and its
   // The diff pane is not installed: nothing would show it.
   assert.equal(history(menuFor("clean.txt"), false), undefined);
   // A changed file has both, the diff first.
-  assert.deepEqual(labels(menuFor("both.txt")).slice(4, 6), ["Open Diff", "Open History"]);
-  assert.equal(labels(menuFor("clean.txt"))[4], "Open History");
+  const gitGroup = path => labels(menuFor(path)).filter(name => ["Open Diff", "Open History", "Git Blame", "Git Graph"].includes(name));
+  assert.deepEqual(gitGroup("both.txt"), ["Open Diff", "Open History", "Git Blame", "Git Graph"]);
+  assert.deepEqual(gitGroup("clean.txt"), ["Open History", "Git Blame", "Git Graph"]);
 
   history(menuFor("clean.txt")).act();
   assert.deepEqual(JSON.parse(JSON.stringify(commands.at(-1))), ["pane.split", { pane: "terminal", direction: "right", mod: "git-diff", props: { tab: "tab" } }]);

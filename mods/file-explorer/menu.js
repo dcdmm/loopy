@@ -64,19 +64,19 @@ function rows(m, apps, diffInstalled, localCopy) {
   const share = ops.canShare(m.on);
   const windows = share && window()?.platform === "windows";
   const transfer = paths => {
+    if (!paths.length) return [];
     const copy = { label: "Copy", icon: "copy", key: windows && "Ctrl+C",
-      act: !paths.length ? null : () => ops.request(paths.length === 1
+      act: () => ops.request(paths.length === 1
         ? { op: "clip", root: m.root, on: m.on, from: paths[0] }
         : { op: "clip", root: m.root, on: m.on, paths }) };
     if (!windows) return [copy];
     return [{ label: "Cut", icon: "cut", key: "Ctrl+X",
-      act: !paths.length ? null : () => ops.request({ op: "cut", root: m.root, on: m.on, paths }) }, copy];
+      act: () => ops.request({ op: "cut", root: m.root, on: m.on, paths }) }, copy];
   };
   // Keep the same row and keyboard position when Shift changes its action.
   const remove = items => {
     const permanent = () => askToDelete(m.root, m.on, items);
     const row = { icon: "trash", rule: true };
-    if (!items.length) return { ...row, label: "Delete", key: windows && "Del" };
     if (!ops.canTrash(m.on)) return { ...row, label: "Delete Permanently…", act: permanent };
     const destination = "Move to " + ops.trashName(ops.under(m.root, items[0].path));
     const act = () => ops.request(items.length === 1
@@ -94,13 +94,11 @@ function rows(m, apps, diffInstalled, localCopy) {
     const paths = m.paths, outer = m.selection ?? paths.map(path => ({ path, dir: false }));
     out.push({ section: `${paths.length} items` });
     if (share) out.push(...transfer(outer.map(i => i.path)));
-    out.push(
-      copyPath(paths, false, share), copyPath(paths, true),
-      remove(outer),
-    );
+    out.push(copyPath(paths, false, share && outer.length > 0), copyPath(paths, true));
+    if (outer.length) out.push(remove(outer));
     return out;
   }
-  // Every target has a containing directory for creation, search and paste.
+  // Only directories offer creation. A file uses its parent for paste, search and the terminal.
   const path = m.path || "", folder = !path || Boolean(m.dir);
   const abs = path ? ops.under(m.root, path) : m.root;
   const into = folder ? path : ops.parent(path);
@@ -111,7 +109,7 @@ function rows(m, apps, diffInstalled, localCopy) {
     out.push(...items);
   }
 
-  group(...create(into));
+  if (folder) group(...create(into));
   const open = opening({ path: abs, dir: folder });
   if (m.tab) open.push({ label: "Open in Integrated Terminal", icon: "terminal",
     act: () => openTerminal(into ? ops.under(m.root, into) : m.root, m.on, m.tab) });
@@ -147,11 +145,11 @@ function rows(m, apps, diffInstalled, localCopy) {
   if (share) group(...transfer(items.map(item => item.path)), paste(into), add(into));
   const targets = paths.length ? paths : [""];
   group(copyPath(targets, false), copyPath(targets, true));
-  group(
-    { label: "Rename…", icon: "rename", act: one && (() => naming({ path: one.path })) },
-    { label: "Duplicate", icon: "duplicate", act: one && (() => ops.request({ op: "copy", root: m.root, on: m.on, from: one.path, dir: one.dir })) },
+  if (one) group(
+    { label: "Rename…", icon: "rename", act: () => naming({ path: one.path }) },
+    { label: "Duplicate", icon: "duplicate", act: () => ops.request({ op: "copy", root: m.root, on: m.on, from: one.path, dir: one.dir }) },
   );
-  group(remove(items));
+  if (items.length) group(remove(items));
   if (m.on && !folder && localCopy === abs) {
     const local = app => ops.request({ op: "open", app, path: abs, dir: false, on: null, localCopy: true });
     group(
@@ -318,10 +316,10 @@ export default class Menu {
         else if (e.key === "enter") { if (choices[this.at]) choose(choices[this.at], e, cx); }
         else if (e.modifiers?.control && !e.modifiers.shift && !e.modifiers.alt && !e.modifiers.platform &&
             (e.key === "x" || e.key === "c" || e.key === "v")) {
-          const item = list.find(r => r.key === "Ctrl+" + e.key.toUpperCase());
-          if (!item) return;
+          // Hidden actions must not fall through to the tree or terminal.
           cx.stop_propagation();
-          if (item.act && !e.is_held) choose(item, e, cx);
+          const item = choices.find(r => r.key === "Ctrl+" + e.key.toUpperCase());
+          if (item && !e.is_held) choose(item, e, cx);
           return;
         }
         else if (e.key === "delete" && !e.modifiers?.alt && !e.modifiers?.control && !e.modifiers?.platform) {

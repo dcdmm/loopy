@@ -255,10 +255,15 @@ test("background, folder and file share groups without duplicate project actions
     const dir = !target.path || Boolean(target.dir);
     assert.equal(names.filter(l => l === "Open in VS Code").length, 1);
     assert.equal(popup.list.filter(row => row.section).length, 1);
-    assert.deepEqual(names.slice(0, 5), ["New File…", "New Folder…", "Open in VS Code", "Open in Integrated Terminal", "Find in Folder…"]);
-    f.clicks.get("mi-1")({});
-    assert.equal(f.dialogs.at(-1).into, target.dir ? target.path : "");
-    if (!dir) {
+    const open = ["Open in VS Code", "Open in Integrated Terminal", "Find in Folder…"];
+    assert.ok(!popup.list[1].rule);
+    if (dir) {
+      assert.deepEqual(names.slice(0, 5), ["New File…", "New Folder…", ...open]);
+      f.clicks.get("mi-1")({});
+      assert.equal(f.dialogs.at(-1).into, target.path ?? "");
+    } else {
+      assert.deepEqual(names.slice(0, 3), open);
+      assert.ok(!popup.list.some(row => row.label === "New File…" || row.label === "New Folder…"));
       const git = names.indexOf("Open Diff");
       assert.deepEqual(names.slice(git, git + 4), ["Open Diff", "Open History", "Git Blame", "Git Graph"]);
       assert.ok(popup.choices[git].rule);
@@ -269,21 +274,31 @@ test("background, folder and file share groups without duplicate project actions
   }
 });
 
-test("the three Windows menus keep the same shared rows, separators and destination rules", async () => {
+test("Windows menus keep shared actions in order and offer creation only on directories", async () => {
   const f = fixture(true);
   f.warm();
   f.apps[0]("VS Code");
   f.reads[0]("{}");
   await f.advance(10);
   const root = "/repo", base = { root, repo: root, tab: "t", transfer: true };
-  let pattern;
   for (const [extra, into] of [[{}, ""], [{ path: "src/lib", dir: true }, "src/lib"], [{ path: "src/lib/a.js" }, "src/lib"]]) {
     const popup = f.open({ ...base, ...extra });
-    const layout = Array.from(popup.list.slice(1), row => [row.icon, row.rule, row.label.replace(/^Paste in .*/, "Paste")]);
-    pattern ??= layout;
-    assert.deepEqual(layout, pattern);
+    const groups = [];
+    for (const row of popup.list.slice(1)) {
+      if (row.rule || !groups.length) groups.push([]);
+      groups.at(-1).push(row.label.replace(/^Paste in .*/, "Paste"));
+    }
+    const directory = !extra.path || extra.dir;
+    assert.deepEqual(groups, [
+      ...(directory ? [["New File…", "New Folder…"]] : []),
+      ["Open in VS Code", "Open in Integrated Terminal", "Find in Folder…"],
+      ["Git Graph"],
+      [...(extra.path ? ["Cut", "Copy"] : []), "Paste", "Add Files…"],
+      ["Copy Path", "Copy Relative Path"],
+      ...(extra.path ? [["Rename…", "Duplicate"], ["Delete"]] : []),
+    ]);
     const run = label => popup.choices.find(r => r.label.startsWith(label)).act();
-    for (const action of ["New File", "New Folder"]) {
+    if (directory) for (const action of ["New File", "New Folder"]) {
       run(action);
       assert.equal(f.dialogs.at(-1).into, into);
     }
@@ -299,20 +314,17 @@ test("the three Windows menus keep the same shared rows, separators and destinat
   }
 });
 
-test("background without a selection skips item actions with the pointer, arrows and shortcuts", async () => {
+test("background without a selection hides item actions and consumes their shortcuts", async () => {
   const f = fixture(true);
   f.warm();
   f.apps[0]("VS Code");
   f.reads[0]("{}");
   await f.advance(1);
   const popup = f.open({ root: "/repo", tab: "t", shift: true });
-  const disabled = popup.list.filter(row => !row.section && !row.act);
-  assert.deepEqual(Array.from(disabled, r => r.label), ["Cut", "Copy", "Rename…", "Duplicate", "Delete"]);
-  for (const row of disabled) {
-    assert.equal(f.clicks.has("mi-" + popup.list.indexOf(row)), false);
-    assert.ok(!popup.choices.includes(row));
-    assert.equal(row.permanent, undefined);
-  }
+  assert.ok(popup.list.every(row => row.section || row.act));
+  assert.ok(!popup.list.some(row => ["Cut", "Copy", "Rename…", "Duplicate", "Delete"].includes(row.label)));
+  assert.equal(f.clicks.size, popup.choices.length);
+  assert.ok(popup.list.find(row => row.icon === "paste").rule);
   f.press("up");
   assert.equal(popup.choices[popup.at].label, "Copy Relative Path");
   for (const key of ["x", "c"]) f.press(key, { modifiers: { control: true } });
@@ -340,7 +352,7 @@ test("background actions target the explicit selection, while paste and new stil
     ["trash", selected[0]], ["paste", ""]]);
   const all = ["src", "src/one.js", "two.js"], outer = [{ path: "src", dir: true }, { path: "two.js" }];
   const many = f.open({ ...base, selected: all, selection: outer });
-  for (const label of ["Rename…", "Duplicate"]) assert.ok(!labels(many).includes(label));
+  for (const label of ["Rename…", "Duplicate"]) assert.ok(!many.list.some(row => row.label === label));
   for (const label of ["Cut", "Delete", "Copy Relative Path"]) many.choices.find(r => r.label === label).act();
   assert.deepEqual(f.requests.slice(-3).map(r => [r.op, Array.from(r.paths)]),
     [["cut", ["src", "two.js"]], ["trash", ["src", "two.js"]], ["copy-path", all]]);
@@ -364,7 +376,7 @@ test("a cold file popup publishes its clickable rows once, in either probe order
     await f.advance(40);
     popup.render();
     assert.equal(f.paints(), 1);
-    assert.deepEqual(labels(popup).slice(2, 8), ["Open in VS Code", "Open in Integrated Terminal", "Find in Folder…", "Open History", "Git Blame", "Git Graph"]);
+    assert.deepEqual(labels(popup).slice(0, 6), ["Open in VS Code", "Open in Integrated Terminal", "Find in Folder…", "Open History", "Git Blame", "Git Graph"]);
     assert.equal(f.clicks.size, popup.choices.length);
   }
 });
@@ -393,7 +405,7 @@ test("a warm folder menu opens synchronously and a refresh never moves Rename or
   f.clicks.get(id)();
   assert.deepEqual(f.dialogs.map(d => d.path), ["themes", "themes"]);
   const next = f.open(file);
-  assert.equal(labels(next)[2], "Open in Another Editor");
+  assert.equal(labels(next)[0], "Open in Another Editor");
   assert.ok(!labels(next).includes("Git Graph"));
   assert.equal(next.list[0].section, "LICENSE");
 });
@@ -404,7 +416,7 @@ test("a slow probe cannot insert actions after the deadline or hide them on the 
   f.reads[0]("{}");
   await f.advance(500);
   const before = labels(popup);
-  assert.deepEqual(before.slice(2, 5), ["Open in Integrated Terminal", "Find in Folder…", "Open History"]);
+  assert.deepEqual(before.slice(0, 3), ["Open in Integrated Terminal", "Find in Folder…", "Open History"]);
   f.apps[0]("VS Code");
   await f.advance(1000);
   assert.deepEqual(labels(popup), before);
