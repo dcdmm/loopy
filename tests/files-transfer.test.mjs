@@ -18,7 +18,7 @@ function panel({ on = null, wsl = distro, read, copy, pickFiles } = {}) {
     exec(name, args) { calls.push([name, ...args]); return { code: 0, stdout: "true" }; },
     sh(args) { calls.push(["shell", ...args.slice(3)]); return { code: 0, stdout: args[5] }; },
   }, ["perform", "base", "parent", "under", "slashes", "within", "canShare", "canTrash", "canShiftDelete", "wsl",
-      "clipboardFiles", "filesApp", "trashName", "importSources"]);
+      "clipboardFiles", "filesApp", "trashName", "importSources", "pasteImage", "join"]);
   const selection = functionsFrom(src("selection"), ops, ["ordered", "outermost", "steps"]);
   const p = view(src("main"), { window, ops, ...selection, pickFiles, notify: n => toasts.push(n) });
   const { rows } = functionsFrom(src("menu"), { window, ops, external: { choices: () => [] } }, ["rows"]);
@@ -93,6 +93,60 @@ test("stale clipboard reads and concurrent changes cannot import into a differen
   await settle();
   assert.deepEqual(calls, [["read", distro]]);
   assert.equal(p.changing, false);
+});
+
+test("screenshot paste targets the displayed, selected or containing directory on Windows and WSL", async () => {
+  for (const wsl of [null, distro]) {
+    for (const [cursor, to] of [["", ""], ["a", "a"], ["a/x", "a"]]) {
+      const image = () => ({ paths: [], imageToken: "51" });
+      const { p, root, wslFiles, key, calls, settle, toasts } = panel({ wsl, read: image });
+      wslFiles.readWindowsClipboard = image;
+      wslFiles.saveClipboardImage = async (token, into, distribution) => {
+        calls.push(["save", token, into, distribution]);
+        return { name: "image-1.png" };
+      };
+      p.cursor = cursor;
+      p.context.exclude = { matches: () => false };
+      p.entries = new Map([[to, []]]);
+      const refresh = [];
+      p.refresh = (_, force) => refresh.push(force);
+      p.cut = { token: "50" };
+      assert.ok(key("v"));
+      await settle();
+      assert.deepEqual(calls.at(-1), ["save", "51", to ? root + "/" + to : root, wsl]);
+      assert.equal(p.cut, null);
+      assert.equal(p.entries.get(to)[0].name, "image-1.png");
+      assert.equal(p.entries.get(to)[0].dir, false);
+      assert.equal(p.folders.has("a"), Boolean(to));
+      assert.deepEqual(refresh, [true]);
+      assert.equal(p.changing, false);
+      assert.deepEqual(toasts, []);
+    }
+  }
+});
+
+test("a delayed screenshot cannot start a write after switching projects", async () => {
+  let finish;
+  const { p, key, calls, settle, wslFiles } = panel({ read: () => new Promise(resolve => { finish = resolve; }) });
+  wslFiles.saveClipboardImage = async () => { calls.push(["unexpected write"]); };
+  key("v");
+  p.context = {};
+  finish({ paths: [], imageToken: "51" });
+  await settle();
+  assert.deepEqual(calls, [["read", distro]]);
+  assert.equal(p.changing, false);
+});
+
+test("a failed image paste keeps undo available and does not create a phantom entry", async () => {
+  const { p, key, settle, wslFiles, toasts } = panel({ read: () => ({ paths: [], imageToken: "51" }) });
+  wslFiles.saveClipboardImage = async () => ({ error: "clipboard changed" });
+  const undo = p.last = { op: "restore" };
+  key("v");
+  await settle();
+  assert.equal(p.last, undo);
+  assert.equal(p.changing, false);
+  assert.equal(p.folders.size, 0);
+  assert.equal(toasts.at(-1).body, "clipboard changed");
 });
 
 test("empty and failed pastes leave undo available and release the Files lock", async () => {

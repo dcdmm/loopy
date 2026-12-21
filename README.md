@@ -66,6 +66,7 @@ Windows 和 WSL 项目共用 `%USERPROFILE%\.config\herdr-app\loopy\settings.jso
 - 右键空白处时，选中后才显示剪切、复制和删除，单选时还可重命名或创建副本。未选中时 **Copy Relative Path** 复制 `.`。
 - 用 `Ctrl+C`、`Ctrl+V` 在 Files 和 Windows 资源管理器间复制文件或文件夹，支持多选和拖入。WSL 支持本地盘和当前发行版，遇到同名目标会跳过并提示。
 - 在 Files 中点击空白处后按 `Ctrl+V` 粘贴到当前目录，点文件夹粘贴到该文件夹，点文件粘贴到文件所在目录。右键菜单打开时也可按 `Ctrl+V`。
+- Windows 和 WSL 支持直接粘贴截图，保存为 `image.png`。重名时自动使用 `image-1.png`、`image-2.png` 等。
 - 在同一文件树内用 **Cut**（`Ctrl+X`）和 `Ctrl+V` 移动文件，`Esc` 取消剪切，`Alt+Shift+Z` 撤销最近一次移动。切换项目或粘贴到资源管理器时按复制处理。
 - 在 Files 中单击图片预览，按 `+`、`-` 缩放，`0` 适应窗口。SVG 可切换到 Edit，动图只显示首帧。常用 PNG 和 JPEG 可直接预览，Windows 自动使用已有的 Python 3，WSL 使用已有的 FFmpeg 工具。缺少工具时自动回退。
 - `Ctrl + F` 在文件内查找。`Ctrl + Shift + P` 搜索 `Toggle Line Wrap` 切换换行。与编辑器或 Git 并排时，鼠标移到终端上边缘可显示分屏按钮。

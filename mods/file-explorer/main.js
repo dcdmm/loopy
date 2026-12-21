@@ -1129,15 +1129,28 @@ export default class Files extends View {
   }
 
   async importFiles(r, context, cx) {
+    const current = () => !this.closed && this.context === context && r.root === this.root &&
+      (r.on ?? null) === (this.on ?? null);
     let sources = r.sources ?? [];
     if (r.op === "paste") {
       const cut = this.cut;
       const got = await ops.clipboardFiles(r.on);
-      if (this.closed || this.context !== context || cut !== this.cut) return;
+      if (!current() || cut !== this.cut) return;
       if (got.error) return notify({ title: "Couldn't paste", body: got.error, level: "error" });
       if (cut?.token && got.cutToken === cut.token) return this.pasteCut(cut, r, got, context, cx);
       this.cut = null;
-      if (!got.paths.length) return notify({ title: "Nothing to paste", body: `The clipboard holds no files: copy some in ${ops.filesApp()} first` });
+      if (!got.paths.length && got.imageToken) {
+        const saved = await ops.pasteImage(r, got.imageToken, current);
+        if (!current()) return;
+        if (saved.error) return notify({ title: "Couldn't paste image", body: saved.error, level: "error" });
+        this.last = null;
+        this.made(ops.join(r.to, saved.name), false);
+        this.refresh(cx, true);
+        cx.notify();
+        return;
+      }
+      if (!got.paths.length) return notify({ title: "Nothing to paste", body: window()?.platform === "windows"
+        ? "Copy a file or screenshot first." : `Copy files in ${ops.filesApp()} first.` });
       sources = got.paths;
     }
     if (r.op === "pick") {
@@ -1156,8 +1169,7 @@ export default class Files extends View {
       sources = got.paths;
     }
     // A picker or clipboard request can finish after the project changed.
-    if (this.closed || this.context !== context || r.root !== this.root ||
-        (r.on ?? null) !== (this.on ?? null)) return;
+    if (!current()) return;
     const made = [], missed = [];
     // As in act(): nothing to take back while this runs, nor after it unless it all failed.
     const before = this.last, turn = ++this.turn;

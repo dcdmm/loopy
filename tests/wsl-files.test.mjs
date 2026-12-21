@@ -22,7 +22,7 @@ const name = "张’s file 👋 $(echo 'hello') & `x`.txt";
 const windows = ["C:\\docs\\" + name, "\\\\wsl.localhost\\Ubuntu-22.04\\home\\me\\folder"];
 const linux = ["/other-mount/c/docs/" + name, "/home/me/folder"];
 
-test("WSL paste reads only a file-drop list and translates it as one selection", async () => {
+test("WSL paste translates the entire file-drop list as one selection", async () => {
   const h = host(success(JSON.stringify(windows)), fields(linux));
   assert.deepEqual(Array.from((await h.readClipboard(distro)).paths), linux);
   const [read, translate] = h.calls;

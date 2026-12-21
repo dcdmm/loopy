@@ -425,7 +425,8 @@ export async function importSources(paths, on) {
   return { paths };
 }
 
-// The files on the clipboard: { paths, cutToken? } (absolute), or { error }.
+// File lists have priority. A Windows screenshot without files yields an
+// imageToken instead. Never read the local clipboard for a remote project.
 export async function clipboardFiles(on) {
   if (!canShare(on)) return { error: "Only folders on this computer can take files from it" };
   try {
@@ -443,6 +444,13 @@ export async function clipboardFiles(on) {
   } catch (e) {
     return { error: String(e?.message ?? e) };
   }
+}
+
+// Only called by the paste handler, never from a shared-state command.
+export async function pasteImage({ root, on, to }, token, current) {
+  if (on || (!windows() && !wsl()) || !absolute(root) || (to !== "" && !plainPath(to)))
+    return { error: "Invalid image destination." };
+  return wslFiles.saveClipboardImage(token, to ? under(root, to) : root, settings()?.wsl, current);
 }
 
 // Runs a request. Resolves with { error }, or with what it made: { name } for a copy,
