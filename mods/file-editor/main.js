@@ -76,6 +76,14 @@ const LOOK_EVERY = 5000, LOOK_TICK = 1000;
 // How long after the last key the unsaved text is put in localStorage.
 const STASH_AFTER = 800;
 const AUTO_SAVE_AFTER = 1000;
+// A short, in-memory history lets each Files panel catch up independently.
+// Never persist paths or file contents just to wake the Git decorations.
+const SAVES = Symbol.for("loopy.fileSaves.v1");
+function savedFile(path, on, created) {
+  const recent = globalThis[SAVES] ??= [];
+  recent.push({ path, on: on ?? null, at: Date.now(), created });
+  if (recent.length > 64) recent.shift();
+}
 // How long after a key the marks of what changed are worked out again, and the least time
 // between two looks at what the last commit has.
 const MARK_AFTER = 200, HEAD_EVERY = 2000;
@@ -1036,6 +1044,7 @@ export default class FileEditor extends View {
         d.dirty = d.text !== text;
         d.notice = null; d.disk = null;
         if (!d.dirty) this.cancelSave(d);
+        savedFile(path, on, base === null);
       } while (d.dirty && d.saveAgain);
     } finally {
       d.saving = false;

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { events, view } from "./mod-view.mjs";
 
 const source = new URL("../mods/file-editor/main.js", import.meta.url);
+const SAVES = Symbol.for("loopy.fileSaves.v1");
 
 function editor(host = {}) {
   const { cx, settle } = events();
@@ -52,7 +53,8 @@ function editor(host = {}) {
 }
 
 test("each file saves one second after its last edit, even in a background tab", async () => {
-  const { open, type, tick, settle, writes } = editor();
+  const memory = {};
+  const { open, type, tick, settle, writes } = editor({ globalThis: memory });
   const a = open("one");
   type(a, "a");
   tick(600);
@@ -69,6 +71,7 @@ test("each file saves one second after its last edit, even in a background tab",
   tick(400);
   await settle();
   assert.deepEqual(writes[1], ["two", "c", "start"]);
+  assert.deepEqual(Array.from(memory[SAVES], s => s.path), ["one", "two"]);
   assert.equal(b.dirty, false);
 });
 
@@ -89,9 +92,28 @@ test("no toolbar Save button, and the save command flushes once without waiting"
   assert.equal(d.dirty, false);
 });
 
+test("Files gets a bounded history of successful writes, including explicit recreation", async () => {
+  const saves = Array.from({ length: 64 }, (_, i) => ({ path: String(i) }));
+  const { ed, cx, open, disk, type, tick, settle } = editor({ [SAVES]: saves, Date: { now: () => 1234 } });
+  const d = open("/repo/one");
+  ed.save(d, cx);
+  type(d, "changed");
+  disk.delete(d.path);
+  tick(1000);
+  await settle();
+  assert.equal(d.notice, "gone");
+  assert.equal(saves[0].path, "0");
+  ed.save(d, cx);
+  await settle();
+  assert.equal(saves.length, 64);
+  assert.equal(saves[0].path, "1");
+  assert.deepEqual({ ...saves.at(-1) }, { path: d.path, on: null, at: 1234, created: true });
+});
+
 test("undo during a slow remote write waits for its result and uses the updated base", async () => {
-  const first = Promise.withResolvers(), sent = [];
+  const first = Promise.withResolvers(), sent = [], saves = [];
   const { open, type, tick, settle } = editor({
+    [SAVES]: saves,
     remote: { async write(...args) { sent.push(args); if (sent.length === 1) await first.promise; } },
   });
   const d = open("one", { on: "remote" });
@@ -101,9 +123,11 @@ test("undo during a slow remote write waits for its result and uses the updated 
   tick(1200);
   assert.equal(sent.length, 1);
   assert.ok(d.saving && d.dirty);
+  assert.equal(saves.length, 0);
   first.resolve();
   await settle();
   assert.deepEqual(sent, [["one", "remote", "pending", "start"], ["one", "remote", "start", "pending"]]);
+  assert.deepEqual(saves.map(s => [s.path, s.on]), [["one", "remote"], ["one", "remote"]]);
   assert.ok(!d.saving && !d.dirty);
 });
 
@@ -140,7 +164,9 @@ test("closing a tab flushes even a native edit whose change event is still queue
 });
 
 test("a failed save leaves the tab open and offers a manual retry", async () => {
+  const saves = [];
   const { ed, cx, open, type, settle, notices, stored } = editor({
+    [SAVES]: saves,
     writeTextFile: async () => { throw Error("no space left"); },
   });
   const d = open("one");
@@ -151,6 +177,7 @@ test("a failed save leaves the tab open and offers a manual retry", async () => 
   assert.ok(d.dirty && !d.saving);
   assert.equal(stored()[0].draft, "unsaved");
   assert.equal(notices[0].level, "error");
+  assert.equal(saves.length, 0);
 });
 
 test("pane shutdown flushes only new edits and leaves recovered drafts and read-only files alone", async () => {
@@ -205,12 +232,14 @@ test("shutdown persists the last edit before returning, including a conflict on 
   const normal = join(dir, "正常.txt"), other = join(dir, "other.txt");
   await writeFile(normal, "start");
   await writeFile(other, "agent");
-  const { ed, open } = editor(host);
+  const saves = [];
+  const { ed, open } = editor({ ...host, [SAVES]: saves });
   open(normal).state.text = "saved";
   open(other).state.text = "local draft";
   await ed.close();
   assert.equal(await readFile(normal, "utf8"), "saved");
   assert.equal(await readFile(other, "utf8"), "agent");
+  assert.deepEqual(saves.map(s => [s.path, s.on, s.created]), [[normal, null, false]]);
 
   const kept = await readFile(backup, "utf8");
   const next = editor({ ...host, localStorage: { getItem: () => kept } });

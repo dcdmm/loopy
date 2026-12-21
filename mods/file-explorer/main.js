@@ -340,6 +340,57 @@ function gitMarks(status, root, checkout = root) {
 }
 
 const EMPTY_GIT = gitMarks(null);
+const SAVES = Symbol.for("loopy.fileSaves.v1");
+const windowsPath = path => path.replace(/\\/g, "/").replace(/^\/\/\?\/UNC\//i, "//")
+  .replace(/^\/\/\?\//, "").toLowerCase();
+
+// Windows reports Herdr's atomic replace as a temporary file plus its destination.
+// Only consume that exact pair once. A delete, a second external write, or a
+// batch containing anything else must still reach the normal directory watcher.
+function editorWrite(context, paths) {
+  const saves = globalThis[SAVES];
+  if (!saves?.length || paths.length !== 2 || window()?.platform !== "windows" || settings()?.wsl) return false;
+  const [a, b] = paths.map(windowsPath);
+  if (ops.parent(a) !== ops.parent(b)) return false;
+  const temp = /\/\.herdr-app-write-\d+$/;
+  const target = temp.test(a) ? b : temp.test(b) ? a : null;
+  if (!target || temp.test(target)) return false;
+  const now = Date.now();
+  for (let i = saves.length - 1; i >= 0; i--) {
+    const save = saves[i];
+    if (now - save.at > 500) break;
+    if (save.on || windowsPath(save.path) !== target) continue;
+    const seen = context.seenWrites ??= new WeakSet();
+    if (save.created || seen.has(save)) break;
+    seen.add(save);
+    return true;
+  }
+  return false;
+}
+
+// Compare display paths (possibly aliases), but run Git in the actual checkout.
+function saveTargets(files, saves) {
+  const windows = !files.on && window()?.platform === "windows" && !settings()?.wsl;
+  const normalize = windows ? windowsPath : path => path;
+  const prefix = dir => normalize(dir).replace(/\/+$/, "") + "/";
+  const root = prefix(files.root);
+  const targets = new Map();
+  for (const save of saves) {
+    if (save.on !== (files.on ?? null)) continue;
+    const path = normalize(save.path);
+    if (!path.startsWith(root)) continue;
+    if (save.created) return null; // Recreating a deleted file also changes the directory listing.
+    let folder = "", git = files.git;
+    for (const [child, nested] of files.nestedGit) {
+      if (child.length > folder.length && files.folders.has(child) && path.startsWith(prefix(nested.root))) {
+        folder = child;
+        git = nested;
+      }
+    }
+    if (git.checkout) targets.set(folder, { git, after: save.at + 1 });
+  }
+  return targets;
+}
 
 export default class Files extends View {
   init(_props, cx) {
@@ -382,6 +433,7 @@ export default class Files extends View {
     cx.timer.every(500, cx => this.refreshIfDue(cx));
     // Native scrollbar jumps can bypass wheel and mouse events.
     cx.timer.every(60, cx => {
+      this.refreshSaved(cx);
       if (this.virtual && window()?.visible !== false) this.syncWindow(cx);
     });
     cx.spawn(async cx => {
@@ -397,9 +449,62 @@ export default class Files extends View {
   }
 
   close() {
+    this.closed = true;
     this.other?.close?.();
     this.ruleWatcher?.stop();
     this.worker?.stop();
+  }
+
+  // Consume each editor save once per panel on the existing tick. An in-flight
+  // listing/scan keeps its place; later saves are folded into the next batch.
+  refreshSaved(cx) {
+    const context = this.context, recent = globalThis[SAVES];
+    if (!recent?.length || !context?.cwd || context.lastSave === recent.at(-1) || this.loading ||
+        this.closed || !this.current(context)) return;
+    const start = context.lastSave ? recent.indexOf(context.lastSave) + 1 : 0;
+    const missed = context.lastSave ? !start : recent.length === 64;
+    context.lastSave = recent.at(-1);
+    const targets = missed ? null : saveTargets(this, recent.slice(start));
+    if (!targets) return this.refresh(cx, true);
+    if (!targets.size) return;
+
+    const generation = context.generation;
+    const current = () => !this.closed && context.generation === generation && this.context === context;
+    this.loading = true;
+    cx.spawn(async cx => {
+      try {
+        for (const [folder, { git, after }] of targets) {
+          const request = { after, urgent: true, allowInactive: true };
+          // A shared scan may already have been running when the save landed.
+          let scan = await repoStatus(git.checkout, context.on, request, cx, current);
+          if (scan && scan.started < after && current()) {
+            scan = await repoStatus(git.checkout, context.on, request, cx, current);
+          }
+          if (!scan || !current() || !this.current(context)) return;
+          if (scan.status?.code !== 0) continue; // Keep good badges until the regular retry.
+          const next = gitMarks(scan.status, git.root, git.checkout);
+          if (folder) this.nestedGit.set(folder, next);
+          else {
+            this.git = next;
+            this.inIgnored = [...next.ignored].some(path => ops.within(context.cwd, path));
+          }
+          this.rowIndex = null;
+          cx.notify();
+        }
+      } finally {
+        this.finishRefresh(context, cx);
+      }
+    });
+  }
+
+  finishRefresh(context, cx) {
+    if (this.context !== context || this.closed) return;
+    this.loading = false;
+    if (this.again) {
+      const forced = this.again === "force";
+      this.again = false;
+      this.refresh(cx, forced);
+    }
   }
 
   // Refreshes when it is time to: the window came back to the front after something changed,
@@ -430,6 +535,7 @@ export default class Files extends View {
           const paths = await watch.pending;
           // A cancelled watch answers with nothing.
           if (paths.length && context.watch === watch && this.current(context)) {
+            if (editorWrite(context, paths)) continue;
             context.cache.clear();
             context.dirtyAt = Date.now() + 1;
             this.refreshIfDue(cx);
@@ -541,7 +647,8 @@ export default class Files extends View {
       this.cursor = this.scrollTo = null;
       const saved = this.saved.get(next);
       const exclude = currentExcludes(null, on);
-      this.context = { key: next, cwd, on, exclude, dirtyAt: 0, cache: new Map(), generation: 0 };
+      this.context = { key: next, cwd, on, exclude, dirtyAt: 0, cache: new Map(), generation: 0,
+        lastSave: globalThis[SAVES]?.at(-1) };
       this.root = cwd; this.on = on; this.entries = new Map();
       this.folders = new Set([...(saved?.folders ?? [])].filter(path => !exclude.matches(path)));
       this.pending = new Set(); this.git = EMPTY_GIT; this.nestedGit = new Map(); this.error = null; this.limited = false;
@@ -619,10 +726,7 @@ export default class Files extends View {
         this.inIgnored = [...git.ignored].some(path => ops.within(cwd, path));
       } catch (e) { if (this.current(context)) this.error = String(e); }
       finally {
-        if (this.context === context) {
-          this.loading = false;
-          if (this.again) { const forced = this.again === "force"; this.again = false; this.refresh(cx, forced); }
-        }
+        this.finishRefresh(context, cx);
         cx.notify();
       }
     });
