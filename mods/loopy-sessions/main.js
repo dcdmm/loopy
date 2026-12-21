@@ -208,6 +208,12 @@ export default class Sessions extends View {
     const row = this.items.find(item => item.key === key);
     if (!row || this.starting) return;
     const now = Date.now();
+    const target = this.live.get(key);
+    if (target) {
+      this.click = null;
+      this.preview = null;
+      return this.resume(row, cx, target.address);
+    }
     if (this.click?.key === key && now - this.click.at < 400) {
       this.click = null;
       return this.resume(row, cx);
@@ -242,15 +248,28 @@ export default class Sessions extends View {
     cx.notify();
   }
 
-  resume(row, cx) {
+  resume(row, cx, jumpTo = null) {
     const ticket = this.generation, where = this.where;
-    if (!this.current(ticket) || this.starting || (this.recent?.key === row.key && Date.now() < this.recent.until)) return;
+    if (!this.current(ticket) || this.starting || (!jumpTo && this.recent?.key === row.key && Date.now() < this.recent.until)) return;
     const before = localTerminals();
     this.starting = row.key;
     this.error = null;
     cx.spawn(async cx => {
       try {
-        const result = await read(where, { op: "resume", ...reference(row), terminals: before });
+        // A single click can only navigate. The CLI may have switched
+        // sessions in place since the badge was drawn, even under the same PID.
+        if (jumpTo) {
+          const result = await read(where, { op: "running", terminals: identities(before) });
+          if (!this.current(ticket)) return;
+          const current = liveRows([row], before, result.running || {}, where.windows).get(row.key);
+          if (current?.address !== jumpTo) {
+            this.watch = null;
+            return this.show(row, cx);
+          }
+          launch(where, row, { address: jumpTo }, before, this.root);
+          return;
+        }
+        const result = await read(where, { op: "resume", ...reference(row), terminals: identities(before) });
         if (!this.current(ticket) || this.preview?.row.key !== row.key) return;
         launch(where, row, result, before, this.root);
         this.recent = { key: row.key, until: Date.now() + 3500 };
@@ -318,7 +337,7 @@ export default class Sessions extends View {
     if (row.group) return h_flex().h(GROUP_HEIGHT).items_center().px(10).gap(9)
       .child(div().text_size(12).text_color(t.muted).font_semibold().child(row.group))
       .child(div().flex_1().h(1).bg(t.border));
-    const active = this.preview?.row.key === row.key;
+    const active = this.preview?.row.key === row.key || this.starting === row.key;
     const live = this.live.get(row.key);
     const folder = row.cwd.split(/[\\/]/).filter(Boolean).pop() || row.cwd;
     return h_flex().h(ROW_HEIGHT).w_full().items_center().px(10).gap(9).rounded(5).cursor_pointer()

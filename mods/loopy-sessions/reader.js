@@ -115,12 +115,15 @@ export function launch(where, row, result, before, root) {
   if (location()?.key !== where.key || where.remote) return;
   if (result.ambiguous) throw Error("This session may already be running. Check Projects first.");
   const live = localTerminals();
-  const unchanged = (old, now) => old.address === now.address && old.pid === now.pid &&
+  const unchanged = (old, now) => old.address === now.address && old.pid === now.pid && old.created === now.created &&
     old.foreground.pid === now.foreground.pid && old.agent === now.agent &&
     JSON.stringify([old.argv, old.foreground.argv]) === JSON.stringify([now.argv, now.foreground.argv]);
   if (result.address) {
     const old = before.find(t => t.address === result.address);
-    if (!old || !live.some(t => unchanged(old, t)))
+    // Detaching a pane can drop its directory and title while the same
+    // foreground process remains available through terminal.peek.
+    if (!old || !live.some(t => unchanged(old, t) && (!old.cwd || !t.cwd || old.cwd === t.cwd) &&
+        (!old.title || !t.title || old.title === t.title)))
       throw Error("The running terminal changed. Try again.");
     const pane = panes().find(p => p.terminal === old.address);
     return pane ? run("pane.focus", { pane: pane.pane }) : run("terminal.peek", { terminal: old.address });

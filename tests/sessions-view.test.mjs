@@ -16,7 +16,7 @@ const pending = () => {
 // Step delayed input and double-click handlers without any wall-clock timers.
 function fixture(read) {
   const { cx, settle } = events();
-  const timers = new Set(), nodes = new Map(), inputEvents = {}, requests = [], launches = [], terminals = [];
+  const timers = new Set(), nodes = new Map(), inputEvents = {}, requests = [], launches = [], jumps = [], terminals = [];
   let where = { key: "wsl", cwd: first.cwd }, query = "", pick;
   cx.timer.after = (delay, action) => {
     const task = { delay, action, cancel: () => timers.delete(task) };
@@ -41,7 +41,8 @@ function fixture(read) {
     scroll_to_item() {}, release() {} };
   const mod = view(main, {
     ...functionsFrom(reader, {}, ["agents", "reference", "liveRows", "identities"]), checking: () => false,
-    location: () => where, localTerminals: () => terminals.slice(), launch: (_, item) => launches.push(item.key),
+    location: () => where, localTerminals: () => terminals.slice(),
+    launch: (_, item, result) => result.address ? jumps.push(result.address) : launches.push(item.key),
     read: (_, req) => { requests.push(req); return read?.(req) ?? (req.op === "list" ? result : req.op === "resume" ?
       { ready: true } : { total: 1, messages: [{ role: "user", text: req.id }] }); },
     InputState: { new: () => input }, Input: { new: element }, theme: () => ({}),
@@ -57,7 +58,7 @@ function fixture(read) {
   mod.init({}, cx);
   const paint = () => { nodes.clear(); mod.render(cx); };
   const click = id => { nodes.get(id)({}, cx); paint(); };
-  return { mod, paint, click, pick: key => pick(key, cx), expire, settle, input, requests, launches, nodes, timers, terminals,
+  return { mod, paint, click, pick: key => pick(key, cx), expire, settle, input, requests, jumps, launches, nodes, timers, terminals,
     move(to) { where = to; } };
 }
 
@@ -126,6 +127,46 @@ test("late process matches cannot attach a badge to a new terminal", async () =>
   gate.resolve({ running });
   await f.settle();
   assert.equal(f.mod.live.size, 0);
+  f.mod.close();
+});
+
+test("clicking an open session rechecks its ID and only focuses the original address", async () => {
+  const f = fixture(req => req.op === "running" ? { running } : undefined);
+  f.terminals.push(liveTerminal);
+  f.paint(); await f.settle(); f.paint();
+  f.pick(first.key); f.pick(first.key); await f.settle();
+  assert.deepEqual(f.jumps, ["t1"]);
+  assert.deepEqual(f.launches, []);
+  assert.equal(f.mod.preview, null);
+  assert.deepEqual(f.requests.map(req => req.op), ["list", "running", "running"]);
+  f.mod.close();
+});
+
+test("an in-place session switch during a click can only show a preview, never start a CLI", async () => {
+  let response = running;
+  const f = fixture(req => req.op === "running" ? { running: response } : undefined);
+  f.terminals.push(liveTerminal);
+  f.paint(); await f.settle(); f.paint();
+  response = { t1: { agent: first.agent, id: "another" } };
+  f.pick(first.key); await f.settle();
+  assert.deepEqual(f.jumps, []);
+  assert.deepEqual(f.launches, []);
+  assert.equal(f.mod.preview.row.key, first.key);
+  assert.ok(!f.requests.some(req => req.op === "resume"));
+  f.mod.close();
+});
+
+test("a delayed focus cannot pull the user back to a project they left", async () => {
+  let wait = false;
+  const gate = pending();
+  const f = fixture(req => req.op === "running" ? (wait ? gate.promise : { running }) : undefined);
+  f.terminals.push(liveTerminal);
+  f.paint(); await f.settle(); f.paint();
+  wait = true;
+  f.pick(first.key); f.move({ key: "another", cwd: "/another" });
+  gate.resolve({ running }); await f.settle();
+  assert.deepEqual(f.jumps, []);
+  assert.deepEqual(f.launches, []);
   f.mod.close();
 });
 
