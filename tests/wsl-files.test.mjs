@@ -109,3 +109,16 @@ test("WSL translates existing paths and rejects wslpath's symlink substitutions"
   assert.deepEqual(Array.from(await translate(hostPaths, distro, false)), files);
   await assert.rejects(translate(["/proc/self/exe"], distro, true));
 });
+
+test("a mixed host drop accepts normalized Linux files without weakening clipboard validation", async () => {
+  const drop = host(fields(linux));
+  assert.deepEqual(Array.from((await drop.guestPaths([windows[0], linux[1]], distro, true)).paths), linux);
+  assert.deepEqual(drop.calls[0].slice(5), [windows[0], linux[1]]);
+  for (const path of ["/a/../b", "//server/share", "/root//x", "/"]) {
+    assert.ok((await drop.guestPaths([path], distro, true)).error);
+  }
+  assert.equal(drop.calls.length, 1);
+  const clipboard = host(success(JSON.stringify(linux)));
+  assert.ok((await clipboard.readClipboard(distro)).error);
+  assert.equal(clipboard.calls.length, 1);
+});

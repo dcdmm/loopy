@@ -56,7 +56,7 @@ Windows 和 WSL 项目共用 `%USERPROFILE%\.config\herdr-app\loopy\settings.jso
 - 悬停项目看 Git、Agent 和本机进程的资源、监听端口快照（WSL 需要 Python 3）。点 **Add note…** 写本地备注，清空后保存即可删除。
 - `Ctrl + 单击` 终端中可识别的文件路径可跳转到源码。`Ctrl + P` 按文件名或路径模糊搜索，支持 `main.js:128:6`（行、列），优先显示最近打开的文件。
 - 单击预览，双击保留标签。停止输入 1 秒后自动保存，`Ctrl + S` 立即保存。`Alt + Shift + F` 切换项目搜索，`Ctrl + Shift + L` 切换布局。
-- 文件树聚焦时用 `Ctrl+C`、`Ctrl+V` 在 Files 和 Windows 资源管理器间复制文件或文件夹，支持多选。WSL 支持本地盘和当前发行版，遇到同名目标会跳过并提示。
+- 文件树聚焦时用 `Ctrl+C`、`Ctrl+V` 在 Files 和 Windows 资源管理器间复制文件或文件夹，支持多选。也可从资源管理器拖入，或右键 **Add Files…** 选择文件。WSL 支持本地盘和当前发行版，复制保留源文件，遇到同名目标会跳过并提示。
 - 在 Files 中单击图片预览，按 `+`、`-` 缩放，`0` 适应窗口。SVG 可切换到 Edit，动图只显示首帧。常用 PNG 和 JPEG 可直接预览，Windows 自动使用已有的 Python 3，WSL 使用已有的 FFmpeg 工具。缺少工具时自动回退。
 - `Ctrl + F` 在文件内查找。`Ctrl + Shift + P` 搜索 `Toggle Line Wrap` 切换换行。与编辑器或 Git 并排时，鼠标移到终端上边缘可显示分屏按钮。
 - 左侧 **Git** 或 `Ctrl + Shift + G` 打开[源代码管理](docs/source-control.png)。鼠标移到文件上，点 `+` 暂存或 `−` 取消暂存。在底部填写说明，按 `Ctrl + Enter` 提交。

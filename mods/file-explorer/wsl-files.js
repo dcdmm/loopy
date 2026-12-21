@@ -36,18 +36,24 @@ for item do
     result=$(wslpath -w "$source") || exit 2
     back=$(wslpath -u "$result") && [ "$source" = "$back" ] || exit 3
   else
-    result=$(wslpath -u "$item") || exit 2
+    case "$item" in
+      /*) result=$item ;;
+      *) result=$(wslpath -u "$item") || exit 2 ;;
+    esac
     source=$result
   fi
   [ -f "$source" ] || [ -d "$source" ] || exit 18
   printf '%s\\000' "$result"
 done`;
 
-async function translate(paths, distro, toWindows) {
+async function translate(paths, distro, toWindows, allowGuest = false) {
   if (!Array.isArray(paths) || typeof distro !== "string" || !distro) throw Error(INVALID);
   if (!paths.length) return [];
   const windows = path => windowsPath(path, distro);
-  const inputs = paths.map(toWindows ? linuxPath : windows);
+  // The host may already have translated picker/drop paths. The Windows
+  // clipboard, however, can only supply Windows paths.
+  const inputs = paths.map(p => toWindows || (allowGuest && typeof p === "string" && /^\/[^/]/.test(p))
+    ? linuxPath(p) : windows(p));
   const result = await exec("sh", ["-c", TRANSLATE, "loopy-paths", toWindows ? "-w" : "-u", ...inputs], { timeout: 30000 });
   if (result.code === 18) throw Error("A selected file is missing or unavailable in WSL.");
   if (result.code === 3) throw Error("Windows cannot address this path without changing its destination.");
@@ -57,8 +63,8 @@ async function translate(paths, distro, toWindows) {
 }
 
 // Both Explorer drops and clipboard pastes must pass the same path checks.
-export async function guestPaths(paths, distro) {
-  try { return { paths: await translate(paths, distro, false) }; }
+export async function guestPaths(paths, distro, allowGuest = false) {
+  try { return { paths: await translate(paths, distro, false, allowGuest) }; }
   catch (e) { return { error: String(e.message ?? e) }; }
 }
 

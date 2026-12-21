@@ -10,7 +10,7 @@
 // terminal to paste its path there: its name follows the pointer (Herdr's own file drag).
 // Cmd-click (Ctrl-click off macOS) and Shift-click select several rows (selection.js), and so do
 // Shift+↑/↓: a drag, the menu and the delete key then take all of them.
-// Files dropped from Finder, pasted from the clipboard or picked (the menu's "Add Files…") are
+// Files dropped from the desktop, pasted from the clipboard or picked (the menu's "Add Files…") are
 // copied in.
 // The header's lens, and a folder's "Find in Folder…", go to the Search panel (`project-search`).
 // The key command `file-explorer.undo` takes back the last move, rename or Trash (all the items
@@ -1033,6 +1033,11 @@ export default class Files extends View {
       if (!got?.length) return;
       sources = got;
     }
+    if (r.op !== "paste") {
+      const got = await ops.importSources(sources, r.on);
+      if (got.error) return notify({ title: "Couldn't add files", body: got.error, level: "error" });
+      sources = got.paths;
+    }
     // A picker or clipboard request can finish after the project changed.
     if (this.closed || this.context !== context || r.root !== this.root ||
         (r.on ?? null) !== (this.on ?? null)) return;
@@ -1062,6 +1067,7 @@ export default class Files extends View {
   dropped(paths, to, cx) {
     this.drag = null;
     this.over = null;
+    if (!this.root || !paths?.length) return;
     this.act({ op: "add", root: this.root, on: this.on, to, sources: paths }, cx);
   }
 

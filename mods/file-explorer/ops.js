@@ -371,6 +371,15 @@ const clip = (...args) => windows()
   ? powershell(args[0] === "write" ? WIN_CLIP_WRITE(args.slice(1)) : WIN_CLIP_READ)
   : exec("osascript", ["-l", "JavaScript", "-e", CLIP, ...args]);
 
+// Drops and picker selections come from the desktop. Clipboard paths are
+// already normalized by clipboardFiles() and must not be translated twice.
+export async function importSources(paths, on) {
+  if (!canShare(on) || !Array.isArray(paths) || !paths.length) return { error: "Choose local files to copy." };
+  if (wsl()) return wslFiles.guestPaths(paths, settings().wsl, true);
+  if (!paths.every(absolute)) return { error: "Invalid file selection." };
+  return { paths };
+}
+
 // The files on the clipboard: { paths } (absolute), or { error }.
 export async function clipboardFiles(on) {
   if (!canShare(on)) return { error: "Only folders on this computer can take files from it" };

@@ -18,7 +18,7 @@ function panel({ on = null, wsl = distro, read, copy, pickFiles } = {}) {
     exec(name, args) { calls.push([name, ...args]); return { code: 0, stdout: "true" }; },
     sh(args) { calls.push(["shell", ...args.slice(3)]); return { code: 0, stdout: args[5] }; },
   }, ["perform", "base", "parent", "under", "slashes", "within", "canShare", "canTrash", "wsl",
-      "clipboardFiles", "filesApp", "trashName"]);
+      "clipboardFiles", "filesApp", "trashName", "importSources"]);
   const selection = functionsFrom(src("selection"), ops, ["ordered", "outermost", "steps"]);
   const p = view(src("main"), { window, ops, ...selection, pickFiles, notify: n => toasts.push(n) });
   const { rows } = functionsFrom(src("menu"), { ops, external: { choices: () => [] } }, ["rows"]);
@@ -115,4 +115,55 @@ test("native Windows still uses its own clipboard and file copy", async () => {
   assert.equal((await ops.perform({ op: "add", root, source: "C:\\in\\file.txt", to: "" })).name, "file.txt");
   assert.deepEqual(calls[1].slice(0, 3), ["shell", "C:/in/file.txt", root]);
   assert.equal(p.last, undefined);
+});
+
+test("File Explorer drops and Add Files translate the same batch once before copying to a WSL folder", async () => {
+  const sources = ["C:/量表.xlsx", "//wsl$/Ubuntu-22.04/home/me/pics"];
+  for (const pick of [false, true]) {
+    const { p, root, menu, calls, wslFiles, cx, settle } = panel({ pickFiles: () => sources });
+    wslFiles.guestPaths = (paths, name, allowGuest) => {
+      calls.push(["translate", ...paths, name, allowGuest]);
+      return { paths: ["/mnt/c/量表.xlsx", "/home/me/pics"] };
+    };
+    if (pick) menu({ path: "a/x", dir: false }).find(r => r.label === "Add Files…").act();
+    else {
+      p.drag = p.over = {};
+      p.dropped(sources, "a", cx);
+      assert.equal(p.drag, null);
+      assert.equal(p.over, null);
+    }
+    await settle();
+    assert.deepEqual(calls, [
+      ["translate", ...sources, distro, true], ["copy", "/mnt/c/量表.xlsx", root + "/a"], ["copy", "/home/me/pics", root + "/a"],
+    ]);
+    assert.ok(p.folders.has("a"));
+    assert.equal(p.changing, false);
+  }
+});
+
+test("cancelled pickers and unsupported drops preserve undo and copy nothing", async () => {
+  const { p, menu, wslFiles, calls, cx, settle, toasts } = panel({ pickFiles: () => null });
+  const undo = p.last = { op: "restore" };
+  wslFiles.guestPaths = () => ({ error: "wrong distribution" });
+  menu({}).find(r => r.label === "Add Files…").act();
+  await settle();
+  assert.equal(toasts.length, 0);
+  p.dropped(["//wsl$/Debian/home/user/file"], "", cx);
+  await settle();
+  assert.equal(toasts.at(-1).body, "wrong distribution");
+  assert.equal(p.last, undo);
+  assert.equal(p.changing, false);
+  assert.deepEqual(calls, []);
+});
+
+test("native drops keep drive paths, remote drops never start a local transfer", async () => {
+  const local = panel({ wsl: null });
+  local.p.dropped(["D:\\folder\\item"], "", local.cx);
+  await local.settle();
+  assert.deepEqual(local.calls[0].slice(0, 3), ["shell", "D:/folder/item", local.root]);
+  const remote = panel({ on: "remote" });
+  remote.p.dropped(["D:\\item"], "", remote.cx);
+  await remote.settle();
+  assert.equal(remote.calls.length, 0);
+  assert.equal(remote.toasts.at(-1).title, "Only local folders can receive files");
 });
