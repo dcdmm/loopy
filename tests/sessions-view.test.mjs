@@ -305,6 +305,68 @@ test("History cache isolates projects, scopes, agent filters and queries and res
   f.mod.close();
 });
 
+test("History paints a small first screen before the rest and resumes after a quick tab change", async () => {
+  const rows = Array.from({ length: 105 }, (_, i) => ({ ...first, id: "history" + i, key: "k" + i }));
+  const head = ["500", "k4"], cursor = ["100", "k99"];
+  const delayed = pending();
+  let fills = 0;
+  const f = fixture(req => {
+    if (req.op !== "list" || req.scope !== "project") return;
+    if (req.since) return { unchanged: true, stamp: "a" };
+    if (!req.before) return { rows: rows.slice(0, req.headLimit), before: head, stamp: "a",
+      latest: { k0: { role: "assistant", text: "first screen" } } };
+    if (req.before[1] === "k4") return ++fills === 1 ? delayed.promise :
+      { rows: rows.slice(5, 5 + req.limit), before: cursor };
+    return { rows: rows.slice(100) };
+  });
+  f.paint(); await f.settle(); f.paint();
+  f.click("sessions-history"); await Promise.resolve(); f.paint();
+  assert.equal(f.mod.loading, true);
+  assert.equal(f.mod.items.length, 5);
+  assert.ok(f.labels.includes("first screen"));
+  assert.equal(f.requests.at(-1).limit, 95);
+  assert.equal(f.requests.at(-1).latestLimit, undefined);
+  assert.ok(!f.nodes.has("session-more"));
+  f.click("sessions-recent"); f.click("sessions-history");
+  assert.equal(f.mod.items.length, 5);
+  assert.ok(f.labels.includes("first screen"));
+  assert.deepEqual(f.requests.at(-1).before, head);
+  delayed.resolve({ rows: [second] });
+  await f.settle(); f.paint();
+  assert.equal(f.mod.items.length, 100);
+  assert.equal(f.mod.extended, false);
+  assert.deepEqual(Array.from(f.mod.items, r => r.key), rows.slice(0, 100).map(r => r.key));
+  assert.equal(f.tick(), 650); await f.settle();
+  assert.equal(f.requests.at(-1).since, "a");
+  assert.equal(f.requests.at(-1).headLimit, undefined);
+  f.click("session-more"); await f.settle();
+  assert.deepEqual(f.requests.at(-1).before, cursor);
+  assert.deepEqual(Array.from(f.mod.items, r => r.key), rows.map(r => r.key));
+  f.mod.close();
+});
+
+test("a sparse History first screen survives a failed continuation and retries from its cursor", async () => {
+  let fail = true;
+  const f = fixture(req => {
+    if (req.op !== "list" || req.scope !== "project") return;
+    if (!req.before) return { rows: [], before: ["500", "skip"], stamp: "a" };
+    if (req.before[1] === "skip") return { rows: [first], before: ["200", "one"] };
+    if (fail) throw Error("temporarily unavailable");
+    return { rows: [second] };
+  });
+  f.paint(); f.click("sessions-history"); await f.settle(); f.paint();
+  assert.deepEqual(f.requests.filter(r => r.scope === "project").map(r => r.headLimit), [5, 5, undefined]);
+  assert.equal(f.mod.items[0].key, first.key);
+  assert.ok(f.nodes.has("session-more"));
+  fail = false;
+  f.click("session-more"); await f.settle(); f.paint();
+  assert.equal(f.requests.at(-1).limit, 99);
+  assert.equal(f.mod.items.length, 2);
+  assert.ok(!f.nodes.has("session-more"));
+  assert.equal(f.mod.error, null);
+  f.mod.close();
+});
+
 test("History restores the original first-page cursor after browsing older pages", async () => {
   const rows = Array.from({ length: 100 }, (_, i) => ({ ...first, key: "k" + i, id: "id" + i }));
   const cursor = ["42", "k99"];

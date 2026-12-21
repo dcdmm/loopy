@@ -172,7 +172,14 @@ def scan(req, home):
         result["stamp"] = list_stamp(entries, root, stores, limit, pins)
         if req.get("since") == result["stamp"]:
             return {"unchanged": True, "stamp": result["stamp"]}
-    end = time.monotonic() + (1.3 if query else 0.55)
+    # The viewport is only a delivery boundary within the same logical page.
+    # Keep it out of the stamp so a full refresh recognizes unchanged data.
+    head = req.get("headLimit")
+    first_screen = type(head) is int and 0 < head <= latest.MAX_ROWS and not (query or pins)
+    started = time.monotonic()
+    end = started + (1.3 if query else 0.55)
+    if first_screen:
+        limit = min(limit, head)
     last = None
     for entry in entries:
         modified, key, agent, path, sql = entry
@@ -213,6 +220,10 @@ def scan(req, home):
                 samples.append((rows[-1], entry))
             if not pinned:
                 ordinary += 1
+                if first_screen and ordinary == 1:
+                    # Return useful rows early in a sparse project, without
+                    # turning a run of non-matches into many empty requests.
+                    end = started + 0.060
         except INVALID:
             continue
     result["before"] = more

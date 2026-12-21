@@ -14,7 +14,7 @@ const logo = (agent, t) => {
   return (agent === "pi" ? svg(path).text_color(t.foreground) : image(path)).size(agent === "pi" ? 19 : 15).flex_none();
 };
 const pad = value => String(value).padStart(2, "0");
-const GROUP_HEIGHT = 30, ROW_HEIGHT = 44, HISTORY_HEIGHT = 62, RECENT_LIMIT = 12;
+const GROUP_HEIGHT = 30, ROW_HEIGHT = 44, HISTORY_HEIGHT = 62, RECENT_LIMIT = 12, HISTORY_PAGE = 100;
 const sessionId = row => row.agent + "/" + row.id;
 // The hover card is a native popup that can paint above a modal. Overlay
 // instances share only their live IDs with this window's sidebar.
@@ -358,6 +358,10 @@ export default class Sessions extends View {
         this.auto.stamp = page.stamp;
         // Rebuild date headings and live links from current desktop state.
         this.rebuild();
+        // A fast tab change may have interrupted the first page after the
+        // visible rows arrived. Continue at its cursor, even if the stamp
+        // has not changed since then.
+        if (this.more && this.items.length < HISTORY_PAGE) this.load(cx);
         this.queueMessages(cx);
         this.scheduleRefresh(cx, true);
         return;
@@ -426,7 +430,7 @@ export default class Sessions extends View {
     // extended list. Only compact summaries survive a tab change.
     const key = this.historyKey();
     this.historyPages.delete(key);
-    if (this.items.length > 100) return;
+    if (this.items.length > HISTORY_PAGE) return;
     this.historyPages.set(key, { at: Date.now(), root: this.root, stamp: this.auto.stamp,
       items: this.items.slice(), more: this.more, snippets: this.snippets });
     if (this.historyPages.size > 3) this.historyPages.delete(this.historyPages.keys().next().value);
@@ -507,8 +511,9 @@ export default class Sessions extends View {
     if (result.unchanged || this.mode !== "history") return result;
     // A budgeted scan can stop before finding even one project match.
     // Complete the first History page before replacing the visible rows.
-    while (result.before && result.rows.length < 100 && this.auto === state && visible()) {
-      const next = await read(this.where, { ...this.listRequest(result.before, result.rows.length), limit: 100 - result.rows.length });
+    while (result.before && result.rows.length < HISTORY_PAGE && this.auto === state && visible()) {
+      const next = await read(this.where, { ...this.listRequest(result.before, result.rows.length),
+        limit: HISTORY_PAGE - result.rows.length });
       result.rows.push(...next.rows);
       if (next.latest) Object.assign(result.latest ??= {}, next.latest);
       result.before = next.before;
@@ -579,15 +584,15 @@ export default class Sessions extends View {
 
   load(cx) {
     const ticket = this.generation, where = this.where;
-    const firstHistory = this.mode === "history" && !this.query && !this.more;
-    if (this.more) {
+    const firstHistory = this.mode === "history" && !this.query && this.items.length < HISTORY_PAGE;
+    if (this.more && !firstHistory) {
       this.resetRefresh(this.auto.stamp);
       // Detach the first page's summary cache before loading older pages.
       if (this.mode === "history") this.snippets = new Map(this.snippets);
     }
     const keys = new Set(this.items.map(row => row.key));
     const compact = this.mode === "recent" && !this.query;
-    const target = compact ? RECENT_LIMIT : this.items.length + 100;
+    const target = compact ? RECENT_LIMIT : firstHistory ? HISTORY_PAGE : this.items.length + HISTORY_PAGE;
     this.loading = true;
     this.error = this.listError = null;
     cx.spawn(async cx => {
@@ -595,10 +600,13 @@ export default class Sessions extends View {
         // Deliver matches progressively. A slow search may finish one
         // outstanding slice, but cannot replace a newer search or project.
         do {
-          const result = await read(where, this.listRequest(this.more, this.items.length));
+          const request = this.listRequest(this.more, this.items.length);
+          if (firstHistory && !this.items.length) request.headLimit = request.latestLimit;
+          if (this.mode === "history" && this.more) request.limit = target - this.items.length;
+          const result = await read(where, request);
           if (!this.current(ticket)) return;
           if (!this.more) this.auto.stamp = result.stamp;
-          else this.extended = true;
+          else if (!firstHistory) this.extended = true;
           this.root = result.root;
           for (const row of result.rows) {
             if (keys.has(row.key)) continue;
@@ -612,11 +620,11 @@ export default class Sessions extends View {
           this.more = result.before;
           this.rebuild();
           if (compact) this.cacheRecent();
+          if (firstHistory && (this.items.length || !this.more)) this.cacheHistory();
           this.queueMessages(cx);
           cx.notify();
         } while (this.more && (this.items.length < target || this.needRecent || this.needLive() ||
           (this.mode === "recent" && !this.query && this.doneOpen && this.missingDone)));
-        if (firstHistory) this.cacheHistory();
       } catch (err) {
         if (this.current(ticket)) this.error = this.listError = err.message;
       } finally {

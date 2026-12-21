@@ -93,6 +93,39 @@ class SessionRequests(unittest.TestCase):
         self.assertEqual(recent["rows"] + rest["rows"], self.request(scope="all")["rows"])
         self.assertEqual(len(self.request(limit=-1)["rows"]), 20)
 
+    def test_history_first_screen_and_tail_match_full_page_and_refresh_stamp(self):
+        for i in range(112):
+            path = self.pi(i)
+            os.utime(path, (1700000000 + i,) * 2)
+        options = dict(agent="pi", scope="project", cwd=str(self.sub))
+        full = self.request(**options)
+        with patch.object(sessions, "read", wraps=sessions.read) as read, \
+                patch.object(sessions.time, "monotonic", return_value=0):
+            head = self.request(**options, headLimit=13, latestLimit=13)
+            self.assertEqual(len(head["rows"]), 13)
+            self.assertEqual(len(head["latest"]), 13)
+            self.assertEqual(read.call_count, 26)
+        tail = self.request(**options, before=head["before"], limit=87)
+        self.assertEqual(head["rows"] + tail["rows"], full["rows"])
+        self.assertEqual(tail["before"], full["before"])
+        self.assertEqual(head["stamp"], full["stamp"])
+        self.assertTrue(self.request(**options, since=head["stamp"])["unchanged"])
+        self.assertEqual(len(self.request(**options, before=tail["before"])["rows"]), 12)
+
+    def test_sparse_project_can_paint_after_one_match_without_losing_older_rows(self):
+        for i in range(10):
+            path = self.pi(i, self.repo if i in (2, 5) else self.other)
+            os.utime(path, (1700000000 + i,) * 2)
+        options = dict(agent="pi", scope="project", cwd=str(self.repo))
+        with patch.object(sessions.time, "monotonic", side_effect=[0] + [0.09] * 10):
+            head = self.request(**options, headLimit=10)
+        self.assertEqual([r["id"] for r in head["rows"]], [sid(5)])
+        tail = self.request(**options, before=head["before"])
+        self.assertEqual([r["id"] for r in tail["rows"]], [sid(2)])
+        for invalid in (0, 25, True, 1.5, "1"):
+            self.assertEqual(len(self.request(**options, headLimit=invalid)["rows"]), 2)
+        self.assertEqual(len(self.request(**options, query="你好", headLimit=1)["rows"]), 2)
+
     def test_pins_outside_recent_do_not_scan_intervening_logs_or_consume_slots(self):
         for i in range(55):
             path = self.pi(i)
