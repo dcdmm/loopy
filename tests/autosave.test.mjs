@@ -75,6 +75,86 @@ test("each file saves one second after its last edit, even in a background tab",
   assert.equal(b.dirty, false);
 });
 
+test("hidden Herdr editors stop polling without stopping drafts or autosave", async () => {
+  const mine = { tab: "edit", mod: "file-editor" }, shell = { tab: "edit", focused: true };
+  for (const hidden of ["other tab", "zoomed sibling", "minimized", "inactive"]) {
+    const win = { visible: hidden !== "minimized", active: hidden !== "inactive" };
+    const focus = { tab: hidden === "other tab" ? "other" : "edit" };
+    let checks = 0;
+    const queries = [];
+    shell.zoomed = hidden === "zoomed sibling";
+    const { ed, open, type, tick, settle, cx, writes, stored } = editor({
+      app: () => { checks++; return win; }, focused: () => focus, panes: () => [mine, shell],
+      Date: { now: () => 10000 },
+    });
+    ed.tab = "edit";
+    ed.look = d => queries.push("file " + d.path);
+    ed.head = d => queries.push("git " + d.path);
+    const d = open("one");
+    type(d, "saved while hidden");
+    ed.poll(cx);
+    tick(800);
+    assert.equal(stored()[0].draft, "saved while hidden");
+    tick(200);
+    await settle();
+    assert.deepEqual(writes, [["one", "saved while hidden", "start"]]);
+    const paused = checks;
+    tick(60000);
+    assert.equal(checks, paused);
+    assert.deepEqual(queries, [], hidden);
+    win.active = win.visible = true;
+    shell.zoomed = false;
+    focus.tab = "edit";
+    ed.arrived(cx);
+    ed.arrived(cx);
+    assert.deepEqual(queries, []);
+    tick(0);
+    assert.deepEqual(queries, ["file one", "git one"]);
+  }
+});
+
+test("returning to a visible split rechecks both local files once, then resumes the normal cadence", async () => {
+  const focus = { tab: "edit" }, win = { visible: true, active: true };
+  const panes = [{ tab: "edit", mod: "file-editor" }, { tab: "edit", focused: true }, { tab: "other", zoomed: true }];
+  let now = 10000;
+  const reads = [], git = [];
+  const { ed, open, tick, settle, cx, disk } = editor({
+    app: () => win, focused: () => focus, panes: () => panes, Date: { now: () => now },
+    async readTextFile(path) { reads.push(path); return disk.get(path); },
+  });
+  ed.tab = "edit";
+  ed.head = d => git.push(d.path);
+  const a = open("one"), b = open("two");
+  a.side.active = a.id;
+  b.side = { active: b.id, find: { open: false } };
+  ed.sides.push(b.side);
+  Object.assign(a.state, { selected_range: () => ({ start: 0 }), set_value(text) { this.text = text; },
+    set_tab_size() {}, set_selected_range() {} });
+  const advance = async ms => { now += ms; tick(ms); await settle(); };
+  ed.poll(cx);
+  await settle();
+  assert.deepEqual(reads, ["one", "two"]);
+  focus.tab = "other";
+  await advance(1000);
+  disk.set(a.path, "edited by another app");
+  focus.tab = "edit";
+  ed.arrived(cx);
+  win.visible = false; // Hidden again before the deferred check runs.
+  await advance(0);
+  assert.equal(reads.length, 2);
+  win.visible = true;
+  ed.arrived(cx);
+  await advance(0);
+  assert.equal(a.state.text, "edited by another app");
+  assert.deepEqual(reads, ["one", "two", "one", "two"]);
+  b.on = "remote";
+  for (let i = 0; i < 4; i++) await advance(1000);
+  assert.equal(reads.length, 4);
+  await advance(1000);
+  assert.deepEqual(reads, ["one", "two", "one", "two", "one"]);
+  assert.deepEqual(git, reads);
+});
+
 test("no toolbar Save button, and the save command flushes once without waiting", async () => {
   const { ed, cx, open, type, tick, settle, writes } = editor();
   const d = open("one");

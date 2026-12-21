@@ -71,7 +71,7 @@ const FRESH = 10000;
 // More text than this is shown cut short, and read-only.
 const MOST = 400000;
 // How often the file shown is read again, to notice a change made elsewhere (an agent, git),
-// and how often the timer asks whether that is due: coming back to Herdr reads at the next tick.
+// and how often the timer checks while the editor is visible.
 const LOOK_EVERY = 5000, LOOK_TICK = 1000;
 // How long after the last key the unsaved text is put in localStorage.
 const STASH_AFTER = 800;
@@ -226,18 +226,27 @@ export default class FileEditor extends View {
     cx.spawn(async () => { this.diffThere = await readTextFile(`${appHome()}/mods/${DIFF}/mod.json`).then(text => text != null, () => false); });
     // A file on another machine is read again when its tab is shown, not on a timer.
     previews.prune();
-    cx.timer.every(LOOK_TICK, cx => this.poll(cx));
+    cx.timer.after(LOOK_TICK, cx => this.poll(cx));
   }
 
-  // The timed look at the file shown. Not while Herdr is not the active app; the first tick
-  // with Herdr active again looks at once, since the file may have been changed in another
-  // app. Only the timer waits: a save, a request and a tab shown look by themselves.
-  // `app` is Herdr's `window()`, null in a check.
+  // A split stays visible while its neighbour has the keyboard, unless that pane is zoomed.
+  canPoll(all) {
+    const win = app();
+    if (win?.active === false || win?.visible === false) return false;
+    if (!this.tab) return true;
+    return focused()?.tab === this.tab &&
+      !(all ?? panes()).some(p => p.tab === this.tab && p.zoomed && p.mod !== MOD);
+  }
+
+  // Hidden panes keep their timers in Herdr. Stop this one until arrived() sees the pane
+  // again. Saves, recovery snapshots and explicit requests run independently.
   poll(cx) {
-    if (app()?.active === false) { this.away = true; return; }
+    if (this.closed) return;
+    if (!this.canPoll()) { this.pollPaused = true; this.lookedAt = null; return; }
+    cx.timer.after(LOOK_TICK, cx => this.poll(cx));
     const now = Date.now();
-    if (!this.away && now - (this.lookedAt ?? 0) < LOOK_EVERY) return;
-    this.away = false; this.lookedAt = now;
+    if (this.lookedAt != null && now - this.lookedAt < LOOK_EVERY) return;
+    this.lookedAt = now;
     for (const side of this.sides) {
       const d = this.doc(side);
       if (d && !d.on) { this.look(d, cx); this.head(d, cx); }
@@ -2426,7 +2435,12 @@ export default class FileEditor extends View {
   // pane no keyboard by that, so it is taken here. A moment later, and not from a find field,
   // which a click may just have given it.
   arrived(cx) {
-    const me = panes().find(p => p.mod === MOD && p.tab === this.tab);
+    const all = panes();
+    if (this.pollPaused && !this.closed && this.canPoll(all)) {
+      this.pollPaused = false;
+      cx.timer.after(0, cx => this.poll(cx));
+    }
+    const me = all.find(p => p.mod === MOD && p.tab === this.tab);
     const focused = Boolean(me?.focused);
     // Not just after a file asked for with `keep` (load()): Files keeps the keyboard then.
     const kept = () => Date.now() - (this.keptAt ?? 0) < KEEP_FOR;
