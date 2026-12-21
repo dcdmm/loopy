@@ -771,7 +771,14 @@ export default class Files extends View {
       this.pending = new Set(); this.git = EMPTY_GIT; this.nestedGit = new Map(); this.error = null; this.limited = false;
       this.inIgnored = false; this.top = null; this.drag = null; this.over = null;
       // What undo takes back, and what was selected, are of the folder that was shown.
-      this.last = this.cut = this.writing = null;
+      // A system clipboard write survives a project switch. Forget the old
+      // destination and move intent, but serialize new pastes behind the write.
+      if (this.writing) {
+        if (this.cut) this.writing.copyOnly = true;
+        if (this.writing.next) this.writing.superseded = true;
+        this.writing.next = this.writing.paste = null;
+      }
+      this.last = this.cut = null;
       this.turn++;
       this.selection = new Set(); this.anchor = null;
       this.loading = false; this.again = false;
@@ -1055,17 +1062,17 @@ export default class Files extends View {
         if (cut) {
           intent.items = paths.map(path => ({ path, name: ops.base(path), dir: Boolean(this.entry(path)?.dir) }));
           intent.stamps = await ops.cutStamps(root, paths);
-          if (this.closed || this.context !== context || this.cut !== intent) return;
+          if (this.closed || job.next || (this.cut !== intent && !job.copyOnly)) return;
         }
-        const result = await ops.perform({ op: "clip", root, on, paths, cut });
-        if (this.closed || this.context !== context || this.cut !== intent) return;
+        const move = cut && !job.copyOnly;
+        const result = await ops.perform({ op: "clip", root, on, paths, cut: move });
         if (result.error) throw Error(result.error);
-        if (cut) {
-          if (!result.cutToken) throw Error("The clipboard could not be verified.");
-          intent.token = result.cutToken;
-        } else notify({ title: paths.length > 1 ? `Copied ${paths.length} items` : `Copied “${ops.base(paths[0])}”`,
-          body: `Paste in ${ops.filesApp()}, or in a folder here` });
+        if (move && !result.cutToken) throw Error("The clipboard could not be verified.");
         ok = true;
+        if (this.closed || this.context !== context || this.cut !== intent) return;
+        if (cut) intent.token = result.cutToken;
+        else notify({ title: paths.length > 1 ? `Copied ${paths.length} items` : `Copied “${ops.base(paths[0])}”`,
+          body: `Paste in ${ops.filesApp()}, or in a folder here` });
       } catch (e) {
         if (this.context === context && this.cut === intent) {
           this.cut = null;
@@ -1073,11 +1080,15 @@ export default class Files extends View {
         }
       } finally {
         if (this.writing === job) this.writing = null;
-        if (!this.closed && this.context === context) {
+        if (!this.closed) {
           if (job.next) {
             this.act(job.next, cx);
             if (this.writing) this.writing.paste = job.paste;
-          } else if (ok && job.paste) this.act(job.paste, cx);
+          } else if (job.paste && !job.superseded) {
+            if (ok) this.act(job.paste, cx);
+            else if (this.context !== context)
+              notify({ title: "Couldn't paste", body: "Copy did not finish. Copy the files again.", level: "error" });
+          }
           cx.notify();
         }
       }
