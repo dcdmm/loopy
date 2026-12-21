@@ -1260,6 +1260,7 @@ export default class FileEditor extends View {
 
   releaseDoc(d) {
     this.cancelSave(d);
+    if (this.selection?.tab === d) this.selection = null;
     if (this.mediaDrag?.doc === d) this.mediaDrag = null;
     const source = d.of ?? d;
     if (!d.of || !source.preview) this.clearMarkdown(source);
@@ -1287,6 +1288,7 @@ export default class FileEditor extends View {
 
   tabAction(action, d, cx) {
     if (!d) return;
+    if (action === "copy-selection" || action === "add-to-agent") return this.useSelection(action, d, cx);
     // What it asks, it asks on the tab's side: the keyboard goes there.
     this.enter(d.side);
     if (action === "split-right" || action === "split-down") return this.send(d, action === "split-down" ? "down" : "right", cx);
@@ -1687,6 +1689,39 @@ export default class FileEditor extends View {
     });
   }
 
+  // Opening a popup can take the keyboard and clear the native selection.
+  // Keep the snapshot in this editor. Only the action and tab IDs cross shared state.
+  openSelectionMenu(tab, cx) {
+    const d = tab.of ?? tab;
+    if (d.on || !d.state || !this.shown(tab)) return;
+    const rendered = !!tab.of || tab.preview;
+    if (rendered && tab.pickedFrom !== d.text) return;
+    const range = rendered ? tab.place : d.state.selected_range();
+    if (!rendered && range.start === range.end) return;
+    const value = rendered ? d.text : d.state.value();
+    const text = rendered ? tab.picked : value.slice(range.start, range.end);
+    if (!text?.trim()) return;
+    cx.stop_propagation();
+    const file = d.name.split(/[\\/]/).pop().replace(/[\x00-\x1f\x7f]/g, " ");
+    const source = range ? file + ":" + edit.position(value, range.start).line : file;
+    this.selection = { tab, text, source, wsl: settings().wsl };
+    const items = [["copy-selection", "Copy", true], ["add-to-agent", "Add to Agent…", true]];
+    openOverlay({ mod: MOD, kind: "popup", width: 172, height: items.length * 28 + 14,
+      props: { tabMenu: { editor: this.editor, tab: tab.n, items } } });
+  }
+
+  useSelection(action, tab, cx) {
+    const selection = this.selection;
+    this.selection = null;
+    const d = tab.of ?? tab;
+    if (selection?.tab !== tab || d.on || !this.shown(tab) || settings().wsl !== selection.wsl) return;
+    const { text, source } = selection;
+    if (action === "copy-selection") return cx.write_to_clipboard(text);
+    if (text.length > 12000) return notify({ title: "Select at most 12,000 characters.", level: "info" });
+    openOverlay({ mod: "loopy-sessions", kind: "dialog", width: 520, modal: true,
+      props: { agentMessage: { text, source } } });
+  }
+
   // The tab's menu: what closes, the pin, and the other side. With one side a tab can make a
   // second one (not the only tab: send()); with two it goes across.
   openTabMenu(d) {
@@ -1971,10 +2006,11 @@ export default class FileEditor extends View {
       return links?.source(offset) ?? offset;
     };
     let view = TextView.markdown(`fe-md-${tab.n}-${start}`, text).raw_html(false).selectable(true);
-    if (tab === d) view = view.on_selection_change(s => {
-      if (!this.docs.includes(d) || !d.preview) return;
-      d.place = s?.range ? { start: original(s.range.start), end: original(s.range.end) } : null;
-      d.picked = s?.text ?? "";
+    view = view.on_selection_change(s => {
+      if (!this.docs.includes(tab) || !(tab.of || tab.preview)) return;
+      tab.place = s?.range ? { start: original(s.range.start), end: original(s.range.end) } : null;
+      tab.picked = s?.text ?? "";
+      tab.pickedFrom = s ? d.text : null;
     });
     if (d.side.find.open && this.shown(d)) for (const mark of d.side.find.highlights?.get(start) ?? []) {
       const color = mark.active ? tint(t.ansi3, "66") : t.selection;
@@ -2654,11 +2690,13 @@ export default class FileEditor extends View {
       .child(!d ? empty("Click a file in the Files panel to open it here")
         : d.of ? div().id(`fe-view-${d.n}`).flex_1().min_h(0).overflow_y_scrollbar().px(28).py(20)
             .on_mouse_down("left", () => this.handle.focus())
+            .on_mouse_down("right", (_e, cx) => this.openSelectionMenu(d, cx))
             .child(div().w_full().max_w(820).child(this.page(t, d.of, d)))
         : previews.binary(d.kind) || (d.preview && d.state && d.kind !== "markdown") ? this.previewContent(t, d, empty, cx)
         : !d.state ? empty(d.error ?? "Loading…")
         : d.preview ? div().id(`fe-view-${d.n}`).flex_1().min_h(0).overflow_y_scrollbar().px(28).py(20)
             .on_mouse_down("left", () => this.handle.focus())
+            .on_mouse_down("right", (_e, cx) => this.openSelectionMenu(d, cx))
             .child(div().w_full().max_w(820).child(this.page(t, d)))
         : h_flex().flex_1().min_h(0).items_stretch()
             .child(v_flex().id(`fe-text-${d.n}`).flex_1().min_w(0).min_h(0).on_key_down((e, cx) => this.typed(d, e, cx))
@@ -2666,6 +2704,7 @@ export default class FileEditor extends View {
                 this.linkPress = linkModifier(e) && e.click_count === 1 ? { doc: d, x: e.position.x, y: e.position.y } : null;
               })
               .on_mouse_up("left", (e, cx) => this.sourceLink(d, e, cx))
+              .on_mouse_down("right", (_e, cx) => this.openSelectionMenu(d, cx))
               .child(Editor.new(d.state).font_family(settings().font_family).text_size(textSize()).flex_1().min_h(0)))
             .when(d.head !== null, el => el.child(this.ruler(t, d))))
       .when(Boolean(d), el => el.child(this.statusBar(t, d.of ?? d, d.n)))

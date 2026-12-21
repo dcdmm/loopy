@@ -1,7 +1,7 @@
 // Adapted from Herdr's sheet-side/menus.js and menu/main.js (Apache-2.0, see NOTICE).
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, closeOverlay, keys, openOverlay, panes, run, setShared, shared, spaces, terminals, window } from "herdr";
+import { agents, closeOverlay, keys, notify, openOverlay, panes, run, setShared, settings, shared, spaces, terminalRows, terminals, window } from "herdr";
 import { checkout, markFill, PALETTE } from "./spaces.js";
 import { icon } from "./card.js";
 import { startTerminal } from "./launch.js";
@@ -32,6 +32,46 @@ function swatches(t, menu, options, selected, fill) {
 function nextColor(index, key, count) {
   if (index < 0) return key === "left" ? count - 1 : 0;
   return (index + (key === "right" ? 1 : -1) + count) % count;
+}
+
+// Local addresses can be reused across cores. Keep only the identity and
+// selection bounds until the user explicitly chooses Add to Agent.
+function selectionKey(term) {
+  if (!term?.selection) return null;
+  const { start, end } = term.selection;
+  return JSON.stringify([settings().wsl, term.pid, term.created_ms, start.row, start.col, end.row, end.col]);
+}
+
+function selectedText(address, { start, end }) {
+  if (start.row > end.row || (start.row === end.row && start.col > end.col)) [start, end] = [end, start];
+  const tooLong = { error: "Select at most 12,000 characters." };
+  if (end.row - start.row > 12000) return tooLong;
+  let text = "", row = start.row;
+  while (row <= end.row) {
+    const count = Math.min(128, end.row - row + 1);
+    const page = terminalRows(address, row, count);
+    if (!page || page.rows.length !== count || page.total <= end.row) return null;
+    for (const { cells, wrapped } of page.rows) {
+      const from = row === start.row ? start.col : 0;
+      const to = row === end.row ? end.col : Infinity;
+      // Endpoints are inclusive screen cells. Wide graphemes occupy two
+      // columns but only one array entry. Drop unprinted padding at EOL.
+      let col = 0, blanks = 0;
+      for (const cell of cells) {
+        if (col > to) break;
+        col += cell.wide ? 2 : 1;
+        if (col <= from) continue;
+        if (!cell.text) { blanks++; continue; }
+        if (blanks) { text += " ".repeat(blanks); blanks = 0; }
+        text += cell.text;
+      }
+      if (col <= from || (row === end.row && col <= to)) return null;
+      if (!wrapped && row < end.row) text += "\n";
+      if (text.length > 12000) return tooLong;
+      row++;
+    }
+  }
+  return text.trim() ? { text } : { error: "Select some text first." };
 }
 
 class ColorMenu {
@@ -80,10 +120,12 @@ class ColorMenu {
 
   renderMenu(t, id, selected, fill) {
     const items = this.items();
+    // The terminal popup has a fixed 306px budget, even for a kept helper.
+    const rowHeight = items.length > 8 ? 28 : 31;
     return v_flex().id(id).track_focus(this.focus).w_full().p(5).bg(t.popover).text_size(12.8)
       .on_key_down((e, cx) => this.key(e.key, items, cx))
       .children(items.flatMap((item, i) => {
-        const row = h_flex().id("item-" + i).h(31).px(8).gap(9).rounded(7).items_center().flex_none()
+        const row = h_flex().id("item-" + i).h(rowHeight).px(8).gap(9).rounded(7).items_center().flex_none()
           .text_color(t.foreground).when(i === this.at, el => el.bg(t.selected))
           .hover(s => s.bg(t.hover)).cursor_pointer()
           .on_click((_e, cx) => { this.at = i; item.click(); cx.notify(); })
@@ -105,6 +147,8 @@ export class TerminalColorMenu extends ColorMenu {
     this.address = target.terminal;
     // A helper, a layout block or a window need not have a pane of its own.
     this.pane = panes().find(p => p.pane === target.pane && p.terminal === this.address)?.pane;
+    if (tab === "pane" && /^t[0-9a-z]+$/i.test(this.address))
+      this.selection = selectionKey(terminals().find(t => t.address === this.address));
     this.colors = tab === "session" && (expanded || !this.pane);
     if (this.colors && this.pane) this.at = 1;
   }
@@ -114,6 +158,20 @@ export class TerminalColorMenu extends ColorMenu {
     if (this.pane && !panes().some(p => p.pane === this.pane && p.terminal === this.address)) return;
     if (this.tab === "tab" && !panes().some(p => p.tab === this.target.id && p.terminal === this.address)) return;
     action();
+  }
+
+  addToAgent() {
+    const term = terminals().find(t => t.address === this.address);
+    let result;
+    if (this.selection && this.selection === selectionKey(term)) {
+      try { result = selectedText(this.address, term.selection); }
+      catch { /* The terminal view may have detached. */ }
+    }
+    if (!result?.text) return notify({ level: "warning", title: result?.error || "Selection changed. Select the text again." });
+    const name = panes().find(p => p.pane === this.pane && p.terminal === this.address)?.name;
+    const source = (name || "Terminal") + " · " + this.address;
+    openOverlay({ mod: "loopy-sessions", kind: "dialog", width: 520, modal: true,
+      props: { agentMessage: { text: result.text, source } } });
   }
 
   items() {
@@ -128,6 +186,8 @@ export class TerminalColorMenu extends ColorMenu {
     }
     const pane = this.pane, terminal = this.address;
     const rows = [];
+    if (this.selection) rows.push({ label: "Add to Agent…", glyph: "plus",
+      click: () => this.finish(() => this.addToAgent()) });
     if (pane) rows.push(this.command("Rename", "square-pen", "pane.rename", { pane }));
     rows.push(this.colorItem());
     if (this.tab !== "pane") return rows;

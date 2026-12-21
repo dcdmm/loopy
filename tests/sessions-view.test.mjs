@@ -53,7 +53,8 @@ function fixture(read, storage = new Map(), prepareJump) {
     scroll_to_item() {}, release() {} };
   const mod = view(main, {
     window: () => host, openOverlay: spec => overlays.push(spec), Date: class extends Date { static now() { return now; } },
-    props: () => ({}), savedNames: () => ({}), prepareJump,
+    props: () => host.props ?? {}, savedNames: () => ({}), prepareJump,
+    AgentMessage: class { constructor({ overlay }) { this.overlay = overlay; } close() {} },
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     ...functionsFrom(reader, {}, ["agents", "reference", "liveRows", "identities"]), checking: () => false,
     location: () => where, localTerminals: () => terminals.slice(),
@@ -711,6 +712,25 @@ test("a double-click over the new split resumes the clicked row without activati
   assert.equal(f.mod.done.size, 0);
   f.pressDetails(1); f.click("session-mark");
   assert.equal(f.mod.done.size, 1);
+  f.mod.close();
+});
+
+test("the native hover card stays behind a message dialog and returns on the next pointer move", async () => {
+  const f = fixture();
+  f.paint(); await f.settle(); f.paint();
+  f.hover(15); f.paint();
+  assert.equal(f.mod.hoverKey, "one");
+  const overlay = new f.mod.constructor();
+  f.host.props = { overlay: "composer", agentMessage: { text: "sample" } };
+  overlay.init({});
+  f.host.props = {};
+  f.paint();
+  assert.equal(f.mod.hoverKey, null);
+  f.hover(60); f.paint(); f.expire(); await f.settle();
+  assert.equal(f.mod.hoverKey, null);
+  overlay.close();
+  f.hover(60); f.paint();
+  assert.equal(f.mod.hoverKey, "two");
   f.mod.close();
 });
 

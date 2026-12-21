@@ -16,6 +16,10 @@ const logo = (agent, t) => {
 const pad = value => String(value).padStart(2, "0");
 const GROUP_HEIGHT = 30, ROW_HEIGHT = 44, HISTORY_HEIGHT = 62, RECENT_LIMIT = 12;
 const sessionId = row => row.agent + "/" + row.id;
+// The hover card is a native popup that can paint above a modal. Overlay
+// instances share only their live IDs with this window's sidebar.
+const messages = Symbol.for("loopy-sessions.message-dialogs");
+const messaging = () => globalThis[messages]?.size > 0;
 const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const day = date => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000;
 
@@ -91,8 +95,9 @@ function indicator(t, status) {
 export default class Sessions extends View {
   init(_props, cx) {
     const dialog = props();
-    if (dialog?.overlay && dialog.agentMessage?.target) {
+    if (dialog?.overlay && dialog.agentMessage) {
       this.message = new AgentMessage(dialog);
+      (globalThis[messages] ??= new Set()).add(dialog.overlay);
       return;
     }
     if (dialog?.observeNames) {
@@ -117,7 +122,11 @@ export default class Sessions extends View {
 
   close() {
     this.closed = true;
-    if (this.message) { this.message.close(); return; }
+    if (this.message) {
+      globalThis[messages]?.delete(this.message.overlay);
+      this.message.close();
+      return;
+    }
     if (this.names) { this.names.closed = true; return; }
     this.invalidate();
     this.input.release();
@@ -597,6 +606,7 @@ export default class Sessions extends View {
   }
 
   hoverRow(event, cx, scrolling = false) {
+    if (messaging()) return this.cancelHover(cx);
     if (this.mode !== "recent" || this.query || event.pressed_button) return;
     if (this.wheelTimer) this.wheelEvent = event;
     const row = this.pointerRow(event);
@@ -1011,6 +1021,7 @@ export default class Sessions extends View {
     if (this.where.remote) return div().p(14).text_size(12).text_color(t.muted).child("Select a local project to browse sessions.");
     this.observe(cx);
     this.scheduleRefresh(cx);
+    if (this.hoverKey && messaging()) this.cancelHover();
     const glance = !this.menu && !this.expanded && this.hoverKey && this.rows.find(r => r.key === this.hoverKey);
     return v_flex().id("loopy-sessions").size_full().min_h(0).min_w(0).text_size(12.5).text_color(t.foreground)
       .child(this.header(t))

@@ -10,7 +10,7 @@ const target = { address: "t7", key: "one", name: "review", agent: "codex", pid:
 function dialog(options = {}) {
   const { cx, settle } = events();
   const cli = [], reads = [], notices = [], closed = [], handlers = {}, clicks = new Map();
-  const settings = { wsl: "Ubuntu" };
+  const settings = { wsl: options.windows ? null : "Ubuntu" };
   const state = { text: "", focused: 0, released: 0 };
   const input = {
     value: () => state.text, focus: () => state.focused++, release: () => state.released++,
@@ -19,7 +19,7 @@ function dialog(options = {}) {
   };
   const term = { address: "t7", pid: 123, created: 123456, agent: "codex", status: "idle",
     cwd: "/repo", foreground: { name: "codex", pid: 456 } };
-  const terminals = [term];
+  const terminals = options.terminals ?? [term];
   const running = { t7: { agent: "codex", id: "session" } };
   const core = { ...term, foreground: { ...term.foreground }, state: "live", created_ms: term.created,
     status: { app: "codex", state: "idle" } };
@@ -105,10 +105,78 @@ test("a changed session, process, host, status or foreground shell rejects deliv
 });
 
 test("closing or switching while verifying cannot deliver to a different target", async () => {
-  for (const change of [f => f.view.close(), f => f.settings.wsl = "Other", f => f.term.pid++, f => f.type("edited")]) {
+  for (const change of [f => f.view.close(), f => f.settings.wsl = "Other", f => f.term.pid++, f => f.type("edited"),
+    f => f.term.cwd = "/other", f => f.term.title = "different", f => f.term.foreground.argv = ["codex", "resume", "other"]]) {
     const f = dialog();
     f.type("unsent"); f.submit(); change(f); await f.settle();
     assert.ok(!f.cli.some(args => args[0] === "send"));
+  }
+});
+
+const message = { text: "const 你好 = 1;\n  // 💡", source: "index.js:26" };
+
+test("a selection opens an editable draft, requires a target, and sends only the edited text", async () => {
+  for (const windows of [true, false]) {
+    const f = dialog({ message, windows });
+    assert.equal(f.state.text, message.text);
+    f.submit(); await f.settle();
+    assert.equal(f.view.target, undefined);
+    assert.equal(f.clicks.has("message-send"), false);
+    assert.ok(f.clicks.has("message-to-t7"));
+    assert.deepEqual(f.cli, []);
+    f.click("message-to-t7");
+    f.type(message.text + "\n请审查");
+    assert.ok(f.clicks.has("message-send"));
+    f.click("message-change"); f.paint();
+    assert.ok(!f.clicks.has("message-send"));
+    f.submit(); await f.settle();
+    assert.deepEqual(f.cli, []);
+    assert.equal(f.state.text, message.text + "\n请审查");
+    f.click("message-to-t7"); f.paint();
+    assert.deepEqual(f.cli, []);
+    f.click("message-send"); await f.settle();
+    assert.deepEqual(f.reads, []);
+    assert.deepEqual(f.cli, [["get", "--json", "t7"], ["send", "--json", "--if", "idle", "--", "t7", f.state.text]]);
+    assert.deepEqual(f.closed, ["sheet"]);
+  }
+});
+
+test("unavailable, remote and shell targets are omitted, and a reused address is never followed", async () => {
+  const t = { address: "t7", pid: 123, created: 123456, agent: "pi", foreground: { name: "pi", pid: 456 } };
+  const f = dialog({ message, terminals: [{ ...t, address: "server/t7" }, { ...t, pid: null },
+    { ...t, agent: null }, { ...t, foreground: { name: "pwsh.exe" } }] });
+  assert.equal(f.view.options.length, 0);
+  assert.equal(f.clicks.has("message-send"), false);
+  f.submit(); f.click("message-cancel"); await f.settle();
+  assert.deepEqual(f.cli, []);
+  for (const change of [f => f.term.created++, f => f.term.foreground.pid++, f => f.term.agent = "pi",
+    f => f.term.title = "different", f => f.terminals.pop(), f => f.settings.wsl = null]) {
+    const stale = dialog({ message });
+    change(stale);
+    stale.click("message-to-t7"); stale.submit(); await stale.settle();
+    assert.ok(stale.view.error);
+    assert.equal(stale.state.text, message.text);
+    assert.deepEqual(stale.cli, []);
+  }
+});
+
+test("identically named targets stay distinct and include the four supported local agents", async () => {
+  const terminals = ["codex", "claude", "agy", "pi"].map((agent, i) => ({
+    name: "work", address: "t" + (7 + i), agent, created: 123456, pid: 123, foreground: { pid: 456 },
+  }));
+  for (const [i, [app, name, argv]] of [
+    ["codex", "codex.exe"], ["Claude Code", "node.exe", ["node", "C:\\src\\claude-code\\cli.js"]],
+    ["Antigravity", "agy"], ["pi", "node", ["node", "/opt/pi-coding-agent/dist/cli.js"]],
+  ].entries()) {
+    const f = dialog({ message, terminals, windows: true });
+    assert.equal(f.view.options.length, 4);
+    const address = terminals[i].address;
+    f.core.address = address;
+    f.core.status.app = app;
+    f.core.foreground = { pid: 456, name, argv };
+    f.click("message-to-t7"); f.paint(); f.click("message-change"); f.paint();
+    f.click("message-to-" + address); f.submit(); await f.settle();
+    assert.deepEqual(f.cli.at(-1), ["send", "--json", "--if", "idle", "--", address, message.text]);
   }
 });
 

@@ -20,10 +20,26 @@ function draftError(text) {
     return "Remove control characters before sending.";
 }
 
+// Never retarget a draft if a CLI resumes another conversation in place.
+// Leave transient status and user-editable pane names out of the snapshot.
+function signature(t) {
+  return JSON.stringify([t.cwd, t.title, t.argv, t.foreground?.name, t.foreground?.argv]);
+}
+
 function matches(target, t) {
   return t && t.address === target.address && t.agent === target.agent &&
     t.pid === target.pid && t.created === target.created &&
-    t.foreground?.pid === target.foreground;
+    t.foreground?.pid === target.foreground && target.signature === signature(t);
+}
+
+function choices() {
+  return localTerminals().filter(t => Object.hasOwn(agents, t.agent) && t.pid && t.created &&
+    /^t[0-9a-z]+$/i.test(t.address) && !["bash", "sh", "zsh", "fish", "pwsh", "powershell", "cmd"]
+      .includes(program(t.foreground?.name))).map(t => ({
+    address: t.address, agent: t.agent, pid: t.pid, created: t.created, foreground: t.foreground?.pid,
+    signature: signature(t), status: t.status,
+    name: t.name || t.title || t.cwd?.split(/[\\/]/).filter(Boolean).pop() || "",
+  }));
 }
 
 function program(value) {
@@ -50,8 +66,9 @@ function ownsInput(term, agent) {
 function readiness(target, term) {
   if (term?.state !== "live" || term.address !== target.address || term.pid !== target.pid ||
       term.created_ms !== target.created || (target.foreground && term.foreground?.pid !== target.foreground) ||
-      !ownsInput(term, target.agent) || (term.status?.app && program(term.status.app) !== target.agent))
+      (term.status?.app && program(term.status.app) !== target.agent))
     return changed;
+  if (!ownsInput(term, target.agent)) return "Cannot verify the foreground agent. Use its terminal instead.";
   switch (term.status?.state) {
     case "idle": return null;
     case "working": return "Wait for the current reply to finish.";
@@ -65,10 +82,13 @@ async function verify(where, target) {
   const current = localTerminals();
   if (!/^t[0-9a-z]+$/i.test(target.address) || !Object.hasOwn(agents, target.agent) ||
       !target.pid || !target.created || !current.some(t => matches(target, t))) return changed;
-  // The same CLI process can switch to another conversation in place.
-  const result = await read(where, { op: "running", terminals: identities(current) });
-  const owner = liveRows([target], current, result.running || {}, where.windows).get(target.key);
-  if (owner?.address !== target.address) return changed;
+  // A Sessions row refers to a specific conversation. A terminal chosen
+  // explicitly in Add to Agent can be new and have no history yet.
+  if (target.id) {
+    const result = await read(where, { op: "running", terminals: identities(current) });
+    const owner = liveRows([target], current, result.running || {}, where.windows).get(target.key);
+    if (owner?.address !== target.address) return changed;
+  }
   const info = await hc(["get", "--json", target.address]);
   return info.code ? changed : readiness(target, JSON.parse(info.stdout));
 }
@@ -76,10 +96,12 @@ async function verify(where, target) {
 function recipient(t, target) {
   const provider = agents[target.agent];
   const icon = "icons/" + provider.icon + ".svg";
-  return h_flex().items_center().gap(8).min_w(0).h(30)
+  const status = { blocked: "Needs you", working: "Working", done: "New reply" }[target.status];
+  return h_flex().items_center().gap(8).min_w(0).flex_1().h(30)
     .child((target.agent === "pi" ? svg(icon).text_color(t.foreground) : image(icon)).size(16).flex_none())
     .child(div().font_semibold().flex_none().child(provider.label))
     .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(target.name))
+    .when(!!status, el => el.child(div().text_size(11.5).text_color(t[target.status] ?? t.muted).child(status)))
     .child(div().text_size(11.5).text_color(t.dim).child(target.address));
 }
 
@@ -87,8 +109,16 @@ export class AgentMessage {
   constructor({ overlay, agentMessage }) {
     this.overlay = overlay;
     this.where = environment();
-    this.target = agentMessage.target;
-    this.input = TextareaState.new({ rows: 6, placeholder: "Write a message…" });
+    this.pickable = !agentMessage.target;
+    if (this.pickable) {
+      this.source = (agentMessage.source || "").replace(/[\x00-\x1f\x7f]/g, " ");
+      this.options = choices();
+    } else {
+      const target = agentMessage.target;
+      const current = localTerminals().find(t => t.address === target.address);
+      this.target = { ...target, signature: current && signature(current) };
+    }
+    this.input = TextareaState.new({ rows: 6, placeholder: "Write a message…", value: agentMessage.text || "" });
     this.input.on("change", (_, cx) => { this.error = null; cx.notify(); });
     this.input.on("submit", (event, cx) => { if (event.secondary) this.send(cx); });
     this.input.focus();
@@ -97,6 +127,30 @@ export class AgentMessage {
   close() {
     this.closed = true;
     this.input.release();
+  }
+
+  choose(target, cx) {
+    if (this.busy || this.closed || !this.pickable) return;
+    this.target = target;
+    if (!target) this.options = choices();
+    this.error = null;
+    this.input.focus();
+    cx.notify();
+  }
+
+  recipients(t) {
+    if (this.target) return h_flex().items_center().gap(10)
+      .child(recipient(t, this.target))
+      .when(this.pickable && !this.busy, el => el.child(div().id("message-change").cursor_pointer()
+        .text_size(12).text_color(t.accent).on_click((_e, cx) => this.choose(null, cx)).child("Change")));
+    const rows = this.options;
+    if (!rows.length) return div().text_color(t.muted).child("No local agents running in this environment.");
+    return v_flex().gap(4)
+      .child(div().text_size(12).text_color(t.muted).child("Choose an agent"))
+      .child(v_flex().id("message-recipients").h(Math.min(rows.length, 5) * 32).overflow_y_scrollbar()
+        .children(rows.map(target => h_flex().id("message-to-" + target.address).flex_none().h(32).px(6).pr(12)
+          .items_center().rounded(5).cursor_pointer().hover(s => s.bg(t.hover))
+          .on_click((_e, cx) => this.choose(target, cx)).child(recipient(t, target)))));
   }
 
   send(cx) {
@@ -155,8 +209,10 @@ export class AgentMessage {
     const error = invalid || this.error;
     const enabled = !this.busy && !!this.target && !!text.trim() && !invalid;
     return v_flex().id("agent-message").w_full().p(16).gap(10).text_size(13).text_color(t.foreground)
-      .child(div().text_size(14).font_semibold().child("Send Message"))
-      .child(recipient(t, this.target))
+      .child(h_flex().items_center().gap(12).justify_between()
+        .child(div().text_size(14).font_semibold().flex_none().child(this.pickable ? "Add to Agent" : "Send Message"))
+        .when(!!this.source, el => el.child(div().min_w(0).truncate().text_size(12).text_color(t.muted).child(this.source))))
+      .child(this.recipients(t))
       .child(Textarea.new(this.input).disabled(!!this.busy).w_full().h(142).px(10).py(8).rounded(6)
         .bg(t.background).border_1().border_color(t.input))
       .when(!!error, el => el.child(div().text_size(12).text_color(t.blocked).child(error)))

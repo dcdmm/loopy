@@ -7,7 +7,7 @@ const file = (name, mod = "loopy-projects") => new URL("../mods/" + mod + "/" + 
 const theme = { ansi6: "#56adbc", ansi14: "#66d9ef", ansi4: "#6a7ec8", ansi12: "#819aff",
   ansi1: "#c4265e", ansi9: "#f92672", foreground: "#ffffff", blocked: "#ff8800", muted: "#bbbbbb" };
 
-function host() {
+function host(services = {}) {
   const store = new Map(), opened = [], closed = [], ids = new Map(), labels = new Map(), pictures = [];
   const commands = [];
   const current = [{ pane: "one", terminal: "t1", tab: "a", name: "bash", focused: true },
@@ -38,6 +38,7 @@ function host() {
     keys: () => [], window: () => ({}), formatShortcut: () => "",
     h_flex: element, v_flex: element, div: element, icon: element, svg: element,
     image(path) { pictures.push(path); return element(); },
+    ...services,
   };
   const colors = functionsFrom(file("terminal-colors"), api, ["terminalColors", "openTerminalColors"]);
   const { PALETTE } = functionsFrom(file("spaces"), {}, ["PALETTE"]);
@@ -181,6 +182,109 @@ test("the terminal body keeps pane actions and right-click routing for the click
     ["terminal.park", { terminal: "t2" }],
     ["pane.close", { pane: "two" }],
   ]);
+});
+
+function selectedTerminal(rows, start, end) {
+  const term = { address: "t2", state: "live", pid: 45, created_ms: 100, selection: { start, end } };
+  const warnings = [], reads = [];
+  const h = host({
+    terminals: () => [{ ...term, address: "t1" }, term],
+    notify: n => warnings.push(n.title),
+    terminalRows: (id, first, count) => {
+      reads.push([id, first, count]);
+      return rows && { total: rows.length, rows: rows.slice(first, first + count) };
+    },
+  });
+  const open = () => h.popup({ tab: "pane", target: { terminal: term.address, pane: "two" } });
+  return { ...h, term, warnings, reads, open };
+}
+
+const row = (text, wrapped = false) => ({ wrapped, cells: [...text].map(c =>
+  ({ text: c === "_" ? "" : c, wide: /[中文🙂]/u.test(c) })) });
+const at = (row, col) => ({ row, col });
+
+test("Add to Agent reads only the clicked selection and opens an editable draft", () => {
+  const f = selectedTerminal([row("outside"), row("A中b__c_", true), row("🙂d__"), row("_文eF"), row("outside")],
+    at(3, 3), at(1, 2));
+  f.current[1].name = "Tests";
+  const menu = f.open();
+  menu.render(theme);
+  assert.deepEqual(Array.from(menu.items().slice(0, 3), i => i.label), ["Add to Agent…", "Rename", "Color"]);
+  assert.deepEqual(f.reads, []);
+  f.ids.get("item-0").on_click({}, f.cx);
+  assert.deepEqual(f.reads, [["t2", 1, 3]]);
+  assert.deepEqual(f.closed, [1]);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.opened)), [{
+    mod: "loopy-sessions", kind: "dialog", width: 520, modal: true,
+    props: { agentMessage: { text: "中b  c🙂d\n 文e", source: "Tests · t2" } },
+  }]);
+  assert.equal(f.store.size, 0);
+  assert.deepEqual(f.commands, []);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("selected terminal rows span bounded chunks, preserve wide endpoints and support Enter", () => {
+  const f = selectedTerminal([row("A中b"), ...Array(127).fill(row("x", true)), row("🙂b")], at(0, 3), at(128, 0));
+  const menu = f.open();
+  menu.render(theme);
+  f.ids.get("terminal-color-menu").on_key_down({ key: "enter" }, f.cx);
+  assert.deepEqual(f.reads, [["t2", 0, 128], ["t2", 128, 1]]);
+  assert.equal(f.opened[0].props.agentMessage.text, "b\n" + "x".repeat(127) + "🙂");
+  assert.deepEqual(f.commands, []);
+});
+
+test("the draft action is local, selection-only and cannot follow a changed terminal or selection", () => {
+  const f = selectedTerminal([row("abcd")], at(0, 2), at(0, 1));
+  const offers = menu => menu.items().some(i => i.label === "Add to Agent…");
+  assert.ok(!offers(f.menu("t2")));
+  assert.ok(!offers(f.popup({ tab: "tab", target: { terminal: "t2", id: "a" } })));
+  for (const change of [
+    () => f.term.pid++, () => f.term.created_ms++, () => f.settings.wsl = null,
+    () => f.term.selection.end.col++, () => f.current[1].terminal = "t4", () => f.term.selection = null,
+  ]) {
+    const menu = f.open();
+    change();
+    menu.items()[0].click();
+  }
+  assert.ok(!offers(f.open()));
+  f.term.address = "remote/t2";
+  f.term.selection = { start: at(0, 0), end: at(0, 3) };
+  assert.ok(!offers(f.open()));
+  assert.deepEqual(f.reads, []);
+  assert.deepEqual(f.opened, []);
+  assert.deepEqual(f.commands, []);
+});
+
+test("empty, detached, incomplete and oversized selections never become partial drafts", () => {
+  for (const [rows, end, warning] of [
+    [[row(" __")], at(0, 2), /some text/],
+    [null, at(0, 0), /changed/],
+    [[row("x")], at(1, 0), /changed/],
+    [[row("x")], at(0, 8), /changed/],
+    [[row("x".repeat(12001))], at(0, 12000), /12,000/],
+    [[], at(12001, 0), /12,000/],
+  ]) {
+    const f = selectedTerminal(rows, at(0, 0), end);
+    f.open().items()[0].click();
+    assert.equal(f.opened.length, 0);
+    assert.match(f.warnings[0], warning);
+  }
+});
+
+test("the longest permitted selection fits the draft and the helper menu keeps its height", () => {
+  const f = selectedTerminal(Array(150).fill(row("s".repeat(80), true)), at(0, 0), at(149, 79));
+  f.term.parent = "t1";
+  const menu = f.open();
+  menu.render(theme);
+  const full = menu.items();
+  const height = f.ids.get("item-0").h;
+  full.find(i => i.label === "Color").click();
+  menu.render(theme);
+  assert.equal(f.ids.get("item-0").h, height);
+  const { overlay } = JSON.parse(readFileSync(new URL("../mods/loopy-projects/mod.json", import.meta.url)));
+  assert.ok(full.length * height + 10 + 9 + 33 <= overlay.height);
+  full[0].click();
+  assert.equal(f.opened[0].props.agentMessage.text, "s".repeat(12000));
 });
 
 test("only a single-terminal tab adds Color after Rename, retaining tab-level commands", () => {
