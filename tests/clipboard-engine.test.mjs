@@ -16,17 +16,23 @@ const source = new URL("../mods/file-explorer/clipboard.cs", import.meta.url);
 const fixture = String.raw`
     static string Gate = Environment.GetEnvironmentVariable("LOOPY_MOCK_GATE") ?? Environment.GetCommandLineArgs()[1];
     static string Mode = Path.GetFileName(Gate);
+    static int reads;
+    static IntPtr Owner() { return new IntPtr(Mode == "lazy-owner" && reads > 0 ? 2 : 1); }
     static uint Revision() {
+        if (Mode == "unstable") return (uint)(517 + reads);
+        if (Mode.StartsWith("lazy") && reads > 0) return 518u;
         return Mode == "changed" && File.Exists(Path.Combine(Gate, "go")) ? 518u : 517u;
     }
     static DataObject Snapshot() {
+        reads++;
         var data = new DataObject();
         var bitmap = new Bitmap(7, 5);
-        bitmap.SetPixel(3, 2, Color.Red);
+        bitmap.SetPixel(3, 2, Mode == "lazy-replaced" && reads > 1 ? Color.Blue : Color.Red);
         data.SetImage(bitmap);
-        if (Mode == "files" || Mode == "cut")
-            data.SetFileDropList(new System.Collections.Specialized.StringCollection { @"C:\图 'a'.png" });
-        if (Mode == "cut" || Mode == "incomplete")
+        if (Mode == "files" || Mode == "cut" || Mode.StartsWith("lazy-files") || Mode == "lazy-cut")
+            data.SetFileDropList(new System.Collections.Specialized.StringCollection {
+                Mode == "lazy-files-replaced" && reads > 1 ? @"C:\different" : @"C:\图 'a'.png" });
+        if (Mode == "cut" || Mode == "incomplete" || Mode == "lazy-cut")
             data.SetData("Loopy.Files.Cut", false, new MemoryStream());
         return data;
     }
@@ -82,7 +88,8 @@ test("compiled clipboard reader prioritizes files and only publishes approved, u
       }
       const reply = await result;
       assert.equal(reply.code, code, reply.message || reply.stderr);
-      assert.equal(existsSync(ready), !["files", "cut", "incomplete"].includes(mode));
+      assert.equal(existsSync(ready), !["files", "cut", "incomplete", "lazy-files", "lazy-files-replaced",
+        "lazy-cut", "lazy-replaced", "lazy-owner", "unstable"].includes(mode), mode);
       if (code) assert.deepEqual(readdirSync(into), before);
       else return JSON.parse(reply.stdout);
     }
@@ -92,6 +99,12 @@ test("compiled clipboard reader prioritizes files and only publishes approved, u
     await run("incomplete", 1);
     await run("deny", 20);
     await run("changed", 19);
+    assert.deepEqual(await run("lazy-files"), paths);
+    await run("lazy-files-replaced", 19);
+    await run("lazy-cut", 19);
+    await run("lazy-replaced", 19);
+    await run("lazy-owner", 19);
+    await run("unstable", 19);
     assert.deepEqual(await run("first"), { imageName: "image.png" });
     const png = readFileSync(join(dest, "image.png"));
     assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
@@ -102,6 +115,8 @@ test("compiled clipboard reader prioritizes files and only publishes approved, u
     assert.deepEqual(readFileSync(join(dest, "image.png")), png);
     assert.equal(readFileSync(join(dest, "image-1.png"), "utf8"), "keep");
     assert.deepEqual(readdirSync(dest).sort(), ["image-1.png", "image-2.png", "image-3.png", "image.png"]);
+    assert.deepEqual(await run("lazy-image"), { imageName: "image-4.png" });
+    assert.deepEqual(readFileSync(join(dest, "image-4.png")), png);
 
     // The authorization still receives the ordinary drive or WSL path, even
     // beyond MAX_PATH. Both hosts share the same collision and cleanup rules.

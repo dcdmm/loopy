@@ -22,6 +22,9 @@ public static class LoopyPaste
     [DllImport("user32.dll", EntryPoint = "GetClipboardSequenceNumber")]
     static extern uint Revision();
 
+    [DllImport("user32.dll", EntryPoint = "GetClipboardOwner")]
+    static extern IntPtr Owner();
+
     static DataObject Snapshot()
     {
         IDataObject source = Clipboard.GetDataObject();
@@ -43,6 +46,54 @@ public static class LoopyPaste
         return Reply(cut
             ? json.Serialize(new { paths, cutToken = revision.ToString(CultureInfo.InvariantCulture) })
             : json.Serialize(paths));
+    }
+
+    // Windows can advance the sequence when the source renders a format
+    // for the first time. Only accept a second, stable, identical payload.
+    // Cut tokens never migrate to another revision.
+    static bool SameFiles(string[] paths)
+    {
+        DataObject next = Snapshot();
+        if (next == null || next.GetDataPresent("Loopy.Files.Cut", false)) return false;
+        var files = next.GetFileDropList();
+        if (files.Count != paths.Length) return false;
+        for (int i = 0; i < paths.Length; ++i)
+            if (files[i] != paths[i]) return false;
+        return true;
+    }
+
+    static bool SameImage(Image original)
+    {
+        DataObject next = Snapshot();
+        if (next == null || next.GetDataPresent("Loopy.Files.Cut", false)
+            || next.GetFileDropList().Count > 0 || !next.ContainsImage()) return false;
+        using (Image other = next.GetImage())
+        {
+            if (other == null || original.Size != other.Size) return false;
+            var first = original as Bitmap;
+            var second = other as Bitmap;
+            if (first == null || second == null) return false;
+            var rect = new Rectangle(0, 0, first.Width, first.Height);
+            var a = new int[first.Width];
+            var b = new int[first.Width];
+            var left = first.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                var right = second.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                try
+                {
+                    for (int y = 0; y < rect.Height; ++y)
+                    {
+                        Marshal.Copy(left.Scan0 + y * left.Stride, a, 0, a.Length);
+                        Marshal.Copy(right.Scan0 + y * right.Stride, b, 0, b.Length);
+                        for (int x = 0; x < a.Length; ++x) if (a[x] != b[x]) return false;
+                    }
+                    return true;
+                }
+                finally { second.UnlockBits(right); }
+            }
+            finally { first.UnlockBits(left); }
+        }
     }
 
     static bool Absolute(string path)
@@ -171,6 +222,7 @@ public static class LoopyPaste
         try
         {
             uint revision = Revision();
+            IntPtr owner = Owner();
             DataObject data = Snapshot();
             if (data == null) return Reply("[]");
             // Query only the presence of the private marker, never its payload.
@@ -180,7 +232,10 @@ public static class LoopyPaste
             {
                 var paths = new string[files.Count];
                 files.CopyTo(paths, 0);
-                if (revision != Revision()) return 19;
+                uint rendered = Revision();
+                if (revision != rendered && (cut || revision == 0 || rendered == 0 || owner != Owner()
+                    || !SameFiles(paths) || rendered != Revision()))
+                    return 19;
                 return Files(paths, cut, revision);
             }
             if (!data.ContainsImage()) return Reply("[]");
@@ -188,7 +243,12 @@ public static class LoopyPaste
             using (Image image = data.GetImage())
             {
                 if (image == null) return 18;
-                if (revision != Revision()) return 19;
+                uint rendered = Revision();
+                if (revision != rendered)
+                {
+                    if (rendered == 0 || owner != Owner() || !SameImage(image) || rendered != Revision()) return 19;
+                    revision = rendered;
+                }
                 failure = 20;
                 if (!Authorized(args[0], args[1])) return 20;
                 if (revision != Revision()) return 19;
