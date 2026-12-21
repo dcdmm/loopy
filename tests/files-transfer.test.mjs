@@ -20,10 +20,12 @@ function panel({ on = null, wsl = distro, read, copy, pickFiles } = {}) {
   }, ["perform", "base", "parent", "under", "slashes", "within", "canShare", "canTrash", "canShiftDelete", "wsl",
       "clipboardFiles", "filesApp", "trashName", "importSources", "join"]);
   const selection = functionsFrom(src("selection"), ops, ["ordered", "outermost", "steps"]);
-  const p = view(src("main"), { window, ops, ...selection, pickFiles, notify: n => toasts.push(n) });
+  const p = view(src("main"), { window, ops, ...selection, pickFiles, notify: n => toasts.push(n),
+    spaces: () => [{ active: true, folder: root, machine: on }], focused: () => null, panes: () => [] });
   const { rows } = functionsFrom(src("menu"), { window, ops, external: { choices: () => [] } }, ["rows"]);
   Object.assign(p, {
-    root, on, context: {}, tree: ["a", "a/x", "b"], selection: new Set(), cursor: "a", turn: 0,
+    root, on, context: { key: JSON.stringify({ cwd: root, on }) },
+    tree: ["a", "a/x", "b"], selection: new Set(), cursor: "a", turn: 0,
     entry: path => ({ dir: path === "a" }), folders: new Set(), handle: { is_focused: () => true }, refresh() {},
   });
   ops.request = request => p.act(request, cx);

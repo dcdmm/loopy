@@ -87,3 +87,24 @@ test("a newer copy in the new project takes precedence over a pending write", as
   assert.deepEqual(f.writes, [["/A", false], ["/B", false]]);
   assert.deepEqual(f.copies, [["/B/file", "/B"]]);
 });
+
+test("live project changes before the next render block clipboard reads and image authorization", async () => {
+  for (const during of [false, true]) {
+    const f = fixture();
+    let allowed, called = 0;
+    f.ops.clipboardFiles = async (r, current) => {
+      called++;
+      f.select("/B", false);
+      allowed = current();
+      return { paths: ["/A/stale"] };
+    };
+    if (!during) f.select("/B", false);
+    f.key("v");
+    await f.settle();
+    assert.equal(f.p.root, "/A"); // No render yet.
+    assert.equal(called, Number(during));
+    if (during) assert.equal(allowed, false);
+    assert.deepEqual(f.copies, []);
+    assert.equal(f.p.changing, false);
+  }
+});

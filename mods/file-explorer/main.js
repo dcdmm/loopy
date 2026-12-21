@@ -1109,7 +1109,7 @@ export default class Files extends View {
     if (error) return notify({ title: "Couldn't move files", body: error, level: "error" });
     if (!moves.length) { this.cut = null; return; }
     const stamps = await ops.cutStamps(root, cut.paths, moves.map(m => m.to));
-    if (this.closed || this.context !== context || this.cut !== cut) return;
+    if (this.closed || !this.current(context) || this.cut !== cut) return;
     if (stamps.some((stamp, i) => stamp !== cut.stamps[i])) {
       this.cut = null;
       return notify({ title: "Couldn't move files", body: "The cut selection changed. Cut it again.", level: "error" });
@@ -1140,8 +1140,10 @@ export default class Files extends View {
   }
 
   async importFiles(r, context, cx) {
-    const current = () => !this.closed && this.context === context && r.root === this.root &&
+    // The active pane can change before render() updates this.root.
+    const current = () => !this.closed && this.current(context) && r.root === this.root &&
       (r.on ?? null) === (this.on ?? null);
+    if (!current()) return;
     let sources = r.sources ?? [];
     if (r.op === "paste") {
       const cut = this.cut;
@@ -1183,11 +1185,12 @@ export default class Files extends View {
     const before = this.last, turn = ++this.turn;
     this.last = null;
     for (const source of sources) {
-      if (this.closed || this.context !== context) break;
+      if (!current()) break;
       const done = await ops.perform({ op: "add", root: r.root, on: r.on, to: r.to, source });
       // A file from File Explorer has `\` between its parts: `base` looks for `/`.
       if (done.error) missed.push({ name: ops.base(ops.slashes(source)), error: done.error }); else made.push(done.name);
     }
+    if (!current()) return;
     if (made.length) {
       // The folder that took them opens, so they are seen.
       if (r.to && r.root === this.root && (r.on ?? null) === (this.on ?? null)) this.folders.add(r.to);
@@ -1195,7 +1198,6 @@ export default class Files extends View {
     }
     else if (turn === this.turn) this.last = before;
     if (missed.length) notify({ title: missed.length === 1 ? `Couldn't copy “${missed[0].name}”` : `Couldn't copy ${missed.length} items`, body: missed[0].error, level: "error" });
-    if (this.closed || this.context !== context) return;
     this.refresh(cx, true);
     cx.notify();
   }

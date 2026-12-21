@@ -48,11 +48,13 @@ function fixture(t) {
   };
   ops.clipboardFiles = async () => clipboard;
   const panel = view(src("main"), {
+    spaces: () => [{ active: true, folder: root }], focused: () => null, panes: () => [],
     ...host, ...selection, ops, notify: t => toasts.push(t), keys: () => [],
     setShared: (k, value) => moved.push(value.moves),
   });
   Object.assign(panel, {
-    root, on: null, handle: { is_focused: () => true, focus() {} }, refresh() {}, turn: 0, context: { exclude: { matches: () => false } },
+    root, on: null, handle: { is_focused: () => true, focus() {} }, refresh() {}, turn: 0,
+    context: { key: JSON.stringify({ cwd: root, on: null }), exclude: { matches: () => false } },
     tree: ["src", "src/child", "dest", note], cursor: note, folders: new Set(), selection: new Set(),
     entries: new Map([["", [{ name: "src", dir: true }, { name: "dest", dir: true }, { name: note }]]]),
   });
