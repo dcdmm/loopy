@@ -134,6 +134,11 @@ def publish(app, changes):
                 shutil.copy2(app / name, saved)
                 if fingerprint(saved) != old:
                     raise SystemExit(f"备份时发现本机文件已变化，请重试。{name}")
+            # DrvFS with Linux metadata creates the staged EXE as a data file.
+            # Change only the verified staging copy, preserving private modes.
+            if name == CLIPBOARD_EXE and os.name != "nt" and not dest.stat().st_mode & stat.S_IXUSR:
+                mode = (saved if old is not None else dest).stat().st_mode & 0o777
+                dest.chmod(mode | stat.S_IXUSR)
         for name, (_, old, new) in changes.items():
             target = app / name
             if installed(app, name) != old:
@@ -439,6 +444,12 @@ def install(app, upgrade=False):
     source = prepare_clipboard(app, changes, previous, built, inventory)
     if source:
         manifest["clipboard"] = source
+        # Repair a verified earlier build without recompiling or mutating
+        # the installed inode. A later publish failure restores its old mode.
+        exe = app / CLIPBOARD_EXE
+        if os.name != "nt" and CLIPBOARD_EXE not in changes and not exe.lstat().st_mode & stat.S_IXUSR:
+            expected = inventory[CLIPBOARD_EXE]
+            changes[CLIPBOARD_EXE] = (exe, expected, expected)
     updated = (json.dumps(manifest, sort_keys=True) + "\n").encode("utf-8")
     if updated != old_record:
         add_data(changes, MANIFEST, updated, old_record)

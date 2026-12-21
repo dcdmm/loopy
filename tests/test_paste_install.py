@@ -2,7 +2,9 @@
 import hashlib
 import json
 import os
+import stat
 import subprocess
+import unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -55,10 +57,51 @@ class ClipboardInstallTests(HerdrProfile):
     def test_local_binary_edit_disables_helper_without_touching_file(self):
         self.publish([b"MZ\r\n"], upgrade=False)
         self.exe.write_bytes(b"MZ\n")
+        if os.name != "nt":
+            self.exe.chmod(0o600)
+        mode = self.exe.stat().st_mode
         m = self.publish(AssertionError("would overwrite"))
         self.assertNotIn("clipboard", m)
         self.assertNotIn(installer.CLIPBOARD_EXE, m["files"])
         self.assertEqual(self.exe.read_bytes(), b"MZ\n")
+        self.assertEqual(self.exe.stat().st_mode, mode)
+
+    @unittest.skipIf(os.name == "nt", "WSL file modes")
+    def test_wsl_builds_and_repairs_only_the_verified_helper_in_staging(self):
+        first = self.publish([b"MZ first"], upgrade=False)
+        self.assertTrue(self.exe.stat().st_mode & stat.S_IXUSR)
+        self.assertFalse((self.app / installer.CLIPBOARD_SOURCE).stat().st_mode & stat.S_IXUSR)
+        self.exe.chmod(0o600)
+        other = self.app / "original"
+        os.link(self.exe, other)
+        self.assertEqual(self.publish(AssertionError("unnecessary rebuild")), first)
+        self.assertEqual(stat.S_IMODE(self.exe.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(other.stat().st_mode), 0o600)
+        inode = self.exe.stat().st_ino
+        self.assertEqual(self.publish(AssertionError("unnecessary rebuild")), first)
+        self.assertEqual(self.exe.stat().st_ino, inode)
+        self.src.write_bytes(b"next")
+        self.publish([b"MZ next"])
+        self.assertEqual(stat.S_IMODE(self.exe.stat().st_mode), 0o700)
+
+    @unittest.skipIf(os.name == "nt", "WSL file modes")
+    def test_wsl_permission_repair_rolls_back_on_interrupted_publish(self):
+        self.publish([b"MZ first"], upgrade=False)
+        self.exe.chmod(0o640)
+        original = Path.replace
+
+        def interrupted(src, dest):
+            result = original(src, dest)
+            if dest == self.exe and "new" in src.parts:
+                self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o740)
+                raise OSError("interrupted")
+            return result
+
+        with patch.object(Path, "replace", interrupted), self.assertRaisesRegex(OSError, "interrupted"):
+            self.publish(AssertionError("unnecessary rebuild"))
+        self.assertEqual(stat.S_IMODE(self.exe.stat().st_mode), 0o640)
+        self.assertEqual(self.exe.read_bytes(), b"MZ first")
+        self.assertFalse(any(p.is_dir() for p in self.app.glob(".loopy-*")))
 
     def test_concurrent_file_creation_wins_and_install_rolls_back(self):
         owner, name = (Path, "rename") if os.name == "nt" else (os, "link")
