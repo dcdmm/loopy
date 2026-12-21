@@ -140,18 +140,13 @@ export class AgentMessage {
     this.overlay = overlay;
     this.where = environment();
     this.links = agentMessage.links;
-    const fixed = agentMessage.initiator || agentMessage.target;
-    if (fixed) {
-      const current = localTerminals().find(t => t.address === fixed.address);
-      const snapshot = { ...fixed, signature: current && signature(current) };
-      if (agentMessage.initiator) this.initiator = snapshot;
-      else this.target = snapshot;
+    const { initiator } = agentMessage;
+    if (initiator) {
+      const current = localTerminals().find(t => t.address === initiator.address);
+      this.initiator = { ...initiator, signature: current && signature(current) };
     }
-    this.pickable = !this.target;
-    if (this.pickable) {
-      this.source = (agentMessage.source || "").replace(/[\x00-\x1f\x7f]/g, " ");
-      this.options = this.peers();
-    }
+    this.source = (agentMessage.source || "").replace(/[\x00-\x1f\x7f]/g, " ");
+    this.options = this.peers();
     const placeholder = this.initiator ? "What should they work on together?" : "Write a message…";
     this.input = TextareaState.new({ rows: 6, placeholder, value: agentMessage.text || "" });
     this.input.on("change", (_, cx) => { this.error = this.confirm = null; cx.notify(); });
@@ -172,7 +167,7 @@ export class AgentMessage {
   }
 
   choose(target, cx) {
-    if (this.busy || this.closed || !this.pickable) return;
+    if (this.busy || this.closed) return;
     this.target = target;
     if (!target) this.options = this.peers();
     this.error = this.confirm = null;
@@ -183,7 +178,7 @@ export class AgentMessage {
   recipients(t) {
     if (this.target) return h_flex().items_center().gap(10)
       .child(recipient(t, this.target))
-      .when(this.pickable && !this.busy, el => el.child(div().id("message-change").cursor_pointer()
+      .when(!this.busy, el => el.child(div().id("message-change").cursor_pointer()
         .text_size(12).text_color(t.accent).on_click((_e, cx) => this.choose(null, cx)).child("Change")));
     const rows = this.options;
     if (!rows.length) return div().text_color(t.muted).child(this.initiator
@@ -292,7 +287,7 @@ export class AgentMessage {
     const enabled = !this.busy && !!this.target && !!text.trim() && !invalid;
     return v_flex().id("agent-message").w_full().p(16).gap(10).text_size(13).text_color(t.foreground)
       .child(h_flex().items_center().gap(12).justify_between()
-        .child(div().text_size(14).font_semibold().flex_none().child(from ? "Delegate Task" : this.pickable ? "Add to Agent" : "Send Message"))
+        .child(div().text_size(14).font_semibold().flex_none().child(from ? "Delegate Task" : "Add to Agent"))
         .when(!!this.source, el => el.child(div().min_w(0).truncate().text_size(12).text_color(t.muted).child(this.source))))
       .when(!!from, el => el.child(h_flex().gap(10).items_center()
         .child(div().w(38).text_size(12).text_color(t.muted).child("From")).child(recipient(t, from))))

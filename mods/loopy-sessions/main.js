@@ -997,13 +997,13 @@ export default class Sessions extends View {
       .on_click((_e, cx) => { cx.stop_propagation(); this.menu = this.click = null; action(cx); });
     const done = this.done.has(sessionId(row));
     const pinned = this.pinned.has(sessionId(row));
-    const compose = (cx, delegate) => {
+    const delegate = cx => {
       if (!this.current(this.generation)) return;
-      const target = { ...(row.terminal ? { agent: row.agent } : reference(row)),
+      const initiator = { ...(row.terminal ? { agent: row.agent } : reference(row)),
         address: live.address, pid: live.pid, created: live.created,
         foreground: live.foreground?.pid, name: this.rowName(row, live) };
-      const agentMessage = delegate ? { initiator: target, links: {} } : { target };
-      if (delegate) for (const item of this.items) {
+      const agentMessage = { initiator, links: {} };
+      for (const item of this.items) {
         const terminal = this.live.get(item.key);
         if (terminal && terminal.address !== live.address) agentMessage.links[terminal.address] = reference(item);
       }
@@ -1014,9 +1014,7 @@ export default class Sessions extends View {
       .border_1().border_color(t.border).rounded(6).shadow_md().p(4).text_size(12)
       .on_mouse_down_out((_e, cx) => { this.menu = null; cx.notify(); })
       .when(!row.terminal, el => el.child(entry("session-preview", "file-text", "Preview", cx => this.show(row, cx))))
-      .when(!!live, el => el
-        .child(entry("session-message", "terminal", "Send Message…", cx => compose(cx, false)))
-        .child(entry("session-delegate", "branch", "Delegate…", cx => compose(cx, true))))
+      .when(!!live, el => el.child(entry("session-delegate", "branch", "Delegate…", delegate)))
       .when(!row.terminal, el => el
         .child(entry("session-pin", pinned ? "pin-off" : "pin", pinned ? "Unpin" : "Pin",
           cx => this.mark(row, cx, "pin")))
@@ -1067,7 +1065,7 @@ export default class Sessions extends View {
               this.cancelHover();
               const y = this.heights.slice(0, index + 1).reduce((n, h) => n + h, 0) - this.scroll.offset().y;
               const live = rows[index].terminal || this.live.get(key);
-              const bottom = this.scroll.viewport_size().height - (rows[index].terminal ? 66 : live ? 145 : 92);
+              const bottom = this.scroll.viewport_size().height - (rows[index].terminal ? 40 : live ? 119 : 92);
               this.menu = { row: rows[index], live, top: Math.max(0, Math.min(y - 5, bottom)) };
               cx.notify();
             })))

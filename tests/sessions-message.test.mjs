@@ -59,9 +59,15 @@ function dialog(options = {}) {
     TextareaState: { new: opts => { state.text = opts.value ?? ""; return input; } },
     Textarea: { new: element }, div: element, image: element, svg: element, h_flex: element, v_flex: element,
   }, ["AgentMessage"]);
-  const view = new AgentMessage({ overlay: "sheet", agentMessage: options.message ?? { target } });
+  const view = new AgentMessage({ overlay: "sheet", agentMessage: options.message ?? {
+    links: { t7: { key: target.key, agent: target.agent, id: target.id, cwd: target.cwd } },
+  } });
   const paint = () => { clicks.clear(); view.render({}); };
   paint();
+  if (!options.message) {
+    clicks.get("message-to-t7")({}, cx);
+    paint();
+  }
   return { view, term, terminals, running, core, state, settings, cli, reads, closed, notices, clicks, settle, paint,
     type(text) { input.set_value(text); paint(); },
     submit(secondary = true) { handlers.submit({ secondary }, cx); },

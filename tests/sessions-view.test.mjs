@@ -582,7 +582,7 @@ test("the small Recent page is reused across projects, bypassed by refresh and r
 const liveTerminal = { address: "t1", pid: 77, agent: "codex", status: "working", foreground: { pid: 99 } };
 const running = { t1: { agent: first.agent, id: first.id } };
 
-test("Running is immediate without a history reader and sends only an explicit terminal target to the draft", async () => {
+test("Running without history offers only Delegate and binds it to the clicked terminal", async () => {
   for (const where of [{ key: "wsl", wsl: "Ubuntu", cwd: "/work/app" },
     { key: "windows", windows: true, cwd: "C:\\work\\app" }]) {
     const f = fixture(() => { throw Error("Reader unavailable"); });
@@ -598,16 +598,14 @@ test("Running is immediate without a history reader and sends only an explicit t
     f.hover(40); f.expire(); f.paint();
     assert.ok(f.labels.includes(where.cwd));
     f.press(40); f.right(key);
-    assert.ok(["session-preview", "session-pin", "session-toggle"].every(id => !f.nodes.has(id)));
-    f.click("session-message");
+    assert.ok(["session-preview", "session-pin", "session-toggle", "session-message"].every(id => !f.nodes.has(id)));
+    f.click("session-delegate");
     const [spec] = f.overlays;
     assert.ok(spec.modal && spec.mod === "loopy-sessions");
-    assert.deepEqual({ ...spec.props.agentMessage.target }, {
+    assert.deepEqual({ ...spec.props.agentMessage.initiator }, {
       agent: "codex", address: "t1", pid: 77, created: 300, foreground: 99, name: "Reviewer",
     });
-    f.right(key); f.click("session-delegate");
-    assert.deepEqual(f.overlays[1].props.agentMessage.initiator, spec.props.agentMessage.target);
-    assert.equal(f.overlays[1].props.agentMessage.target, undefined);
+    assert.equal(spec.props.agentMessage.target, undefined);
     assert.deepEqual(f.jumps, []);
     f.host.panes = [{ terminal: "t1", pane: "p5" }];
     f.pick(key);
@@ -667,18 +665,25 @@ test("Running follows the agent filter and stays out of search, history and snip
   f.mod.close();
 });
 
-test("only a matched history row opens a message draft and opening it never sends or focuses", async () => {
+test("only linked sessions offer Delegate while Preview, Pin and Move to Done stay available", async () => {
   const f = fixture(req => req.op === "running" ? { running } : undefined);
   f.terminals.push({ ...liveTerminal, created: 300, name: "Reviewer" });
   f.paint(); await f.settle(); f.paint();
-  f.right(second.key);
-  assert.ok(!f.nodes.has("session-message"));
-  f.right(first.key); f.click("session-message");
+  for (const tab of ["sessions-recent", "sessions-history"]) {
+    f.click(tab); await f.settle(); f.paint();
+    f.right(second.key);
+    assert.ok(!f.nodes.has("session-message"));
+    assert.ok(!f.nodes.has("session-delegate"));
+    f.right(first.key);
+    assert.ok(!f.nodes.has("session-message"));
+    assert.ok(["session-preview", "session-delegate", "session-pin", "session-toggle"].every(id => f.nodes.has(id)));
+  }
+  f.click("session-delegate");
   const [spec] = f.overlays;
   assert.equal(spec.kind, "dialog");
   assert.ok(spec.modal);
   assert.equal(spec.mod, "loopy-sessions");
-  const target = spec.props.agentMessage.target;
+  const target = spec.props.agentMessage.initiator;
   assert.equal(target.name, "Reviewer");
   assert.equal(target.id, first.id);
   assert.equal(target.address, "t1");
