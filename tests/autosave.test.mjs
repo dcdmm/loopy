@@ -163,6 +163,62 @@ test("closing a tab flushes even a native edit whose change event is still queue
   assert.deepEqual(writes, [["one", "last key", "start"]]);
 });
 
+test("a late native edit keeps a closing tab and its draft alive until the new text is saved", async () => {
+  const first = Promise.withResolvers(), second = Promise.withResolvers(), writes = [];
+  const { ed, cx, open, type, settle, stored } = editor({
+    async writeTextFile(path, text, base) {
+      writes.push([path, text, base]);
+      await (writes.length === 1 ? first : second).promise;
+    },
+  });
+  const d = open("one");
+  type(d, "first");
+  ed.tabAction("close", d, cx);
+  d.state.text = "first + last key";
+  assert.equal(writes.length, 1);
+  first.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ed.doc(), d);
+  assert.equal(stored()[0].draft, d.state.text);
+  assert.deepEqual(writes, [["one", "first", "start"], ["one", "first + last key", "first"]]);
+  ed.changed(d, cx); // The native change callback finally arrives.
+  second.resolve();
+  await settle();
+  assert.equal(writes.length, 2);
+  assert.equal(d.state.released, true);
+  assert.deepEqual(stored(), []);
+});
+
+test("close all rechecks each finished write and keeps a late remote edit on conflict", async () => {
+  const gate = Promise.withResolvers(), sent = [];
+  const { ed, cx, open, type, tick, settle, stored, disk } = editor({
+    async writeTextFile() { await gate.promise; },
+    remote: { async write(...args) {
+      sent.push(args);
+      if (sent.length > 1) throw Error("stale");
+      await gate.promise;
+    } },
+  });
+  const local = open("local"), remote = open("remote", { on: "server" });
+  type(local, "local edit");
+  type(remote, "remote edit");
+  tick(1000); // Both autosaves are already running when close is requested.
+  ed.tabAction("close-all", remote, cx);
+  remote.state.text = "undo + edit";
+  disk.set(remote.path, "external change");
+  gate.resolve();
+  await settle();
+  assert.equal(local.state.released, true);
+  assert.equal(ed.doc(), remote);
+  assert.equal(remote.notice, "changed");
+  assert.equal(remote.disk, "external change");
+  assert.equal(stored()[0].draft, "undo + edit");
+  assert.deepEqual(sent[1], ["remote", "server", "undo + edit", "remote edit"]);
+  tick(1500);
+  await settle();
+  assert.equal(sent.length, 2);
+});
+
 test("a failed save leaves the tab open and offers a manual retry", async () => {
   const saves = [];
   const { ed, cx, open, type, settle, notices, stored } = editor({

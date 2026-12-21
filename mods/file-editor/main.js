@@ -1015,9 +1015,8 @@ export default class FileEditor extends View {
     cx.spawn(async cx => {
       await this.writeDoc(d);
       if (this.closed || !this.docs.includes(d)) return;
-      this.store();
-      if (!d.dirty && this.closing?.files.includes(d)) this.advanceClose();
-      else this.measure(d, cx);
+      if (this.closing?.files.includes(d)) this.advanceClose(cx);
+      else { this.store(); this.measure(d, cx); }
       cx.notify();
     });
   }
@@ -1053,15 +1052,23 @@ export default class FileEditor extends View {
 
   // Clean tabs close together. Ask about each remaining file before closing it. The files
   // are of one side.
-  closeFiles(files, preferred) {
+  closeFiles(files, preferred, cx) {
     if (!files.length) return;
     const side = files[0].side, active = this.doc(side);
     this.closing = { side, files, back: files.includes(active) ? preferred : active };
-    this.advanceClose();
+    this.advanceClose(cx);
   }
 
-  advanceClose(discard = null) {
+  advanceClose(cx, discard = null) {
     const closing = this.closing;
+    // A write may finish before the native change callback for the last key.
+    // Recheck every candidate immediately before releasing it, including when
+    // several saves complete together. Only fresh edits get an automatic retry.
+    for (const d of closing.files) {
+      if (d === discard || d.saving || !d.state || d.readonly) continue;
+      this.changed(d, cx);
+      if (d.autosave) this.flush(d, cx);
+    }
     const gone = new Set(closing.files.filter(d => !d.saving && (!d.dirty || d === discard)));
     const was = this.fronts();
     this.drop(gone, closing.back);
@@ -1276,7 +1283,7 @@ export default class FileEditor extends View {
       this.place(d);
       if (d.pinned && this.closing?.files.includes(d)) {
         this.closing.files = this.closing.files.filter(o => o !== d);
-        this.advanceClose();
+        this.advanceClose(cx);
         return;
       }
       this.store();
@@ -1288,11 +1295,7 @@ export default class FileEditor extends View {
       return;
     }
     this.finishCsv(this.doc(d.side), cx);
-    for (const file of files) {
-      if (file.state && !file.readonly) this.changed(file, cx);
-      if (file.autosave) this.flush(file, cx);
-    }
-    this.closeFiles(files, action === "close-others" || action === "close-right" ? d : null);
+    this.closeFiles(files, action === "close-others" || action === "close-right" ? d : null, cx);
   }
 
   // Back from the preview to the text, at `range` when there is one: selected and in sight. The
@@ -2401,15 +2404,15 @@ export default class FileEditor extends View {
     if (closing) {
       const cancel = act(`fe-n-cancel-${d.n}`, "Cancel", () => this.cancelClose());
       if (d.saving) return row(`Saving “${d.name}”…`, cancel);
-      if (!d.dirty) return row(`Close “${d.name}”?`, cancel, act(`fe-n-close-${d.n}`, "Close", () => this.advanceClose(), true));
-      const discard = act(`fe-n-discard-${d.n}`, "Discard", () => this.advanceClose(d));
+      if (!d.dirty) return row(`Close “${d.name}”?`, cancel, act(`fe-n-close-${d.n}`, "Close", cx => this.advanceClose(cx), true));
+      const discard = act(`fe-n-discard-${d.n}`, "Discard", cx => this.advanceClose(cx, d));
       if (!d.state || d.readonly || d.notice === "changed") return row(`“${d.name}” has unsaved changes.`, cancel, discard);
       return row(`“${d.name}” has unsaved changes.`, cancel, discard, act(`fe-n-write-${d.n}`, d.base === null ? "Recreate file" : "Save changes", cx => this.save(d, cx), true));
     }
     if (d.notice === "changed") return row("This file changed on disk while it was being edited here.",
       act(`fe-n-theirs-${d.n}`, "Load the file", cx => {
         this.take(d, d.disk, cx);
-        if (!d.dirty && this.closing?.files.includes(d)) this.advanceClose();
+        if (!d.dirty && this.closing?.files.includes(d)) this.advanceClose(cx);
       }),
       act(`fe-n-mine-${d.n}`, "Overwrite file", cx => {
         this.save(d, cx, true); this.focus();
