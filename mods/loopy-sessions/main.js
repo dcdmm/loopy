@@ -3,7 +3,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popup, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { checking, openOverlay, props, theme, window } from "herdr";
-import { AgentMessage } from "./message.js";
+import { AgentMessage, choices } from "./message.js";
 import { NameObserver, savedNames } from "./names.js";
 import { agents, identities, launch, liveRows, localTerminals, location, prepareJump, read, reference } from "./reader.js";
 
@@ -63,7 +63,7 @@ function visibleMessages(rows, heights, scroll, cache) {
   for (let i = 0; i < rows.length && y < end; i++) {
     y += heights[i];
     const row = rows[i];
-    if (y <= first || row.group || row.match || !needsSnippet(cache, row.key)) continue;
+    if (y <= first || row.group || row.terminal || row.match || !needsSnippet(cache, row.key)) continue;
     const ref = { ...reference(row), updated: row.updated };
     size += JSON.stringify(ref).length;
     if (batch.length && (batch.length === 24 || size > 20000)) break;
@@ -231,6 +231,24 @@ export default class Sessions extends View {
         !this.items.some(row => sessionId(row) === sessionId(match)));
   }
 
+  // A new agent may not have any history yet. Keep its explicit terminal
+  // until a verified conversation can supply the normal history actions.
+  runningRows(terminals) {
+    if (!terminals.length) return [];
+    const sources = new Map(terminals.map(t => [t.address, t]));
+    const linked = new Map();
+    for (const row of this.items) {
+      const terminal = this.live.get(row.key);
+      if (terminal?.agent === row.agent && !linked.has(terminal.address)) linked.set(terminal.address, row);
+    }
+    return choices(terminals).filter(t => !this.agent || t.agent === this.agent).map(t => {
+      if (linked.has(t.address)) return linked.get(t.address);
+      const terminal = sources.get(t.address);
+      return { key: ["terminal", t.agent, t.address, t.created, t.pid, t.foreground].join("-"), terminal,
+        agent: t.agent, title: terminal.name || terminal.title || agents[t.agent].label, cwd: terminal.cwd || "" };
+    });
+  }
+
   rebuild() {
     this.needRecent = false;
     const watch = this.watch;
@@ -238,12 +256,16 @@ export default class Sessions extends View {
     if (this.mode === "history") this.rows = grouped(this.items);
     else if (this.query) this.rows = this.items;
     else {
+      const running = this.runningRows(watch?.terminals || []);
+      const linked = new Set(running.filter(row => !row.terminal).map(sessionId));
       const archived = [], recent = [], pinned = new Map();
       for (const item of this.items) {
         const id = sessionId(item);
         if (this.pinned.has(id)) {
-          if (!pinned.has(id)) pinned.set(id, item);
-        } else (this.done.has(id) ? archived : recent).push(item);
+          if (!linked.has(id) && !pinned.has(id)) pinned.set(id, item);
+        } else if (this.done.has(id)) {
+          if (!linked.has(id)) archived.push(item);
+        } else recent.push(item);
       }
       const at = row => Math.max(row.updated, this.restored.get(sessionId(row)) || 0);
       if (this.restored.size) recent.sort((a, b) => at(b) - at(a));
@@ -252,13 +274,16 @@ export default class Sessions extends View {
       this.needRecent = !last || [...this.restored].some(([id, time]) =>
         time >= at(last) && (!this.agent || id.startsWith(this.agent + "/")) &&
         !recent.some(row => sessionId(row) === id));
-      this.rows = recent.filter((item, i) => i < RECENT_LIMIT || this.live.has(item.key));
-      if (pinned.size) {
+      // Count live conversations toward the same first page budget. Do
+      // not fetch a whole extra page just to replace a row moved above.
+      this.rows = recent.filter((item, i) => (i < RECENT_LIMIT || this.live.has(item.key)) && !linked.has(sessionId(item)));
+      if (running.length || pinned.size) {
         const top = [...this.pinned.keys()].reverse().map(id => pinned.get(id)).filter(Boolean);
-        this.rows = [{ key: "pinned", group: "Pinned" }, ...top,
+        this.rows = [...(running.length ? [{ key: "running", group: "Running" }, ...running] : []),
+          ...(top.length ? [{ key: "pinned", group: "Pinned" }, ...top] : []),
           ...(this.rows.length ? [{ key: "recent", group: "Recent" }] : []), ...this.rows];
       }
-      const count = this.more ? [...this.done].filter(id => !this.agent || id.startsWith(this.agent + "/")).length
+      const count = this.more ? [...this.done].filter(id => !linked.has(id) && (!this.agent || id.startsWith(this.agent + "/"))).length
         : archived.length;
       this.missingDone = count > archived.length;
       if (count) {
@@ -334,6 +359,7 @@ export default class Sessions extends View {
       if (this.more && (this.needRecent || this.needLive())) this.load(cx);
       return;
     }
+    if (this.watch && this.mode === "recent" && !this.query) this.rebuild();
     this.loading = true;
     const ticket = this.generation;
     const start = cx => {
@@ -613,7 +639,7 @@ export default class Sessions extends View {
     if (!row || row.key === this.preview?.row.key) return this.cancelHover(cx);
     const offset = this.scroll.offset().y;
     const changed = row.key !== this.hoverKey || offset !== this.hoverOffset;
-    if (!changed && !scrolling && this.hoverTimer) return;
+    if (!changed && !scrolling && (this.hoverTimer || row.terminal)) return;
     this.hoverTimer?.cancel();
     this.hoverTimer = this.waitingRow = null;
     // Drawing a row never waits on a subprocess. Read nearby summaries in
@@ -623,9 +649,9 @@ export default class Sessions extends View {
       this.hoverKey = row.key;
       this.hoverOffset = offset;
       cx.notify();
-      if (needsSnippet(this.snippets, row.key)) this.queueMessages(cx, 0);
+      if (!row.terminal && needsSnippet(this.snippets, row.key)) this.queueMessages(cx, 0);
     }
-    if (scrolling || this.wheelTimer) return;
+    if (row.terminal || scrolling || this.wheelTimer) return;
     const ticket = this.generation;
     this.hoverTimer = cx.timer.after(160, cx => this.warmRow(row, ticket, cx));
   }
@@ -680,7 +706,7 @@ export default class Sessions extends View {
     this.pressed = null;
     if (this.starting) return;
     const row = this.pointerRow(event);
-    if (!row) return;
+    if (!row || row.terminal) return;
     if (!this.live.has(row.key)) {
       if (this.mode === "recent" && !this.query && row.key !== this.preview?.row.key)
         cx.spawn(async () => { try { await this.page(row); } catch { /* Retry on click. */ } });
@@ -713,8 +739,16 @@ export default class Sessions extends View {
       cx.notify();
       return;
     }
-    const row = this.items.find(item => item.key === key);
-    if (!row || this.starting) return;
+    const row = this.rows.find(item => item.key === key);
+    if (!row || row.group || this.starting) return;
+    if (row.terminal) {
+      if (!this.current(this.generation)) return;
+      this.preview = this.click = this.error = null;
+      try { launch(this.where, row, { address: row.terminal.address }, [row.terminal], this.root); }
+      catch (err) { this.error = err.message; }
+      cx.notify();
+      return;
+    }
     const now = Date.now();
     const target = this.live.get(key);
     if (target) {
@@ -840,6 +874,10 @@ export default class Sessions extends View {
           }, id === this.agent)))));
   }
 
+  rowName(row, live) {
+    return row.terminal ? row.title : live?.name || this.aliases[sessionId(row)] || row.title;
+  }
+
   row(t, row) {
     if (row.key === "done") return h_flex().h(GROUP_HEIGHT).items_center().gap(6).px(9).rounded(4)
       .cursor_pointer().text_size(12).text_color(t.muted).hover(s => s.bg(t.hover))
@@ -849,9 +887,11 @@ export default class Sessions extends View {
       .child(div().text_size(12).text_color(t.muted).font_semibold().child(row.group))
       .child(div().flex_1().h(1).bg(t.border));
     const active = (this.menu?.row.key || this.hoverKey || this.starting || this.preview?.row.key) === row.key;
-    const live = this.live.get(row.key);
+    const live = row.terminal || this.live.get(row.key);
     const folder = row.cwd.split(/[\\/]/).filter(Boolean).pop() || row.cwd;
     const history = this.mode === "history";
+    const running = !!live && !history && !this.query;
+    const flags = !row.terminal && (history || !!this.query || running);
     const last = this.snippets.get(row.key);
     const summary = row.match || (last ? (last.role === "user" ? "You · " : "") + last.text : "");
     return h_flex().h(history ? HISTORY_HEIGHT : ROW_HEIGHT).w_full().items_center().px(10).gap(9).rounded(5).cursor_pointer()
@@ -863,12 +903,12 @@ export default class Sessions extends View {
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(h_flex().gap(5).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground)
-            .child(live?.name || this.aliases[sessionId(row)] || row.title))
-          .when((this.mode === "history" || !!this.query) && this.done.has(sessionId(row)),
+            .child(this.rowName(row, live)))
+          .when(flags && this.done.has(sessionId(row)),
             el => el.child(icon("check", 12).text_color(t.dim)))
-          .when((history || !!this.query) && this.pinned.has(sessionId(row)),
+          .when(flags && this.pinned.has(sessionId(row)),
             el => el.child(icon("pin", 12).text_color(t.muted)))
-          .child(div().flex_none().text_size(11).text_color(t.dim).child(row.when || elapsed(row.updated)))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(running ? live.address : row.when || elapsed(row.updated)))
           .when(!!live, el => el.child(indicator(t, live.status))))
         .when(history, el => el.child(div().h(16).truncate().text_size(12).text_color(t.muted).child(summary)))
         .child(div().truncate().text_size(11.5).text_color(history ? t.dim : t.muted)
@@ -885,26 +925,28 @@ export default class Sessions extends View {
     return v_flex().id("session-menu").absolute().top(top).right(10).w(168).bg(t.popover)
       .border_1().border_color(t.border).rounded(6).shadow_md().p(4).text_size(12)
       .on_mouse_down_out((_e, cx) => { this.menu = null; cx.notify(); })
-      .child(entry("session-preview", "file-text", "Preview", cx => this.show(row, cx)))
+      .when(!row.terminal, el => el.child(entry("session-preview", "file-text", "Preview", cx => this.show(row, cx))))
       .when(!!live, el => el.child(entry("session-message", "terminal", "Send Message…", cx => {
         if (!this.current(this.generation)) return;
-        const target = { ...reference(row), address: live.address, pid: live.pid, created: live.created,
-          foreground: live.foreground?.pid, name: live.name || this.aliases[sessionId(row)] || row.title };
+        const target = { ...(row.terminal ? { agent: row.agent } : reference(row)),
+          address: live.address, pid: live.pid, created: live.created,
+          foreground: live.foreground?.pid, name: this.rowName(row, live) };
         openOverlay({ mod: "loopy-sessions", kind: "dialog", modal: true, width: 520,
           props: { agentMessage: { target } } });
         cx.notify();
       })))
-      .child(entry("session-pin", pinned ? "pin-off" : "pin", pinned ? "Unpin" : "Pin",
-        cx => this.mark(row, cx, "pin")))
-      .child(entry("session-toggle", done ? "clock" : "check", done ? "Restore to Recent" : "Move to Done",
-        cx => this.mark(row, cx)));
+      .when(!row.terminal, el => el
+        .child(entry("session-pin", pinned ? "pin-off" : "pin", pinned ? "Unpin" : "Pin",
+          cx => this.mark(row, cx, "pin")))
+        .child(entry("session-toggle", done ? "clock" : "check", done ? "Restore to Recent" : "Move to Done",
+          cx => this.mark(row, cx))));
   }
 
   // Keep the list geometry fixed while browsing. If a full preview is
   // already open, borrow its space until the pointer leaves the list.
   glance(t, row, docked) {
     const last = this.snippets.get(row.key);
-    const name = this.live.get(row.key)?.name || this.aliases[sessionId(row)] || row.title;
+    const name = this.rowName(row, this.live.get(row.key));
     const text = last && last.text !== name ? (last.role === "user" ? "You · " : "") + last.text : "";
     return v_flex().id("session-glance").gap(6).p(12).border_color(t.border)
       .when(docked, el => el.flex_1().min_h(0).border_t(1).overflow_hidden())
@@ -914,7 +956,7 @@ export default class Sessions extends View {
         .child(div().min_w(0).flex_1().truncate().text_color(t.foreground).font_semibold().text_size(13).child(name)))
       .when(!!text, el => el.child(div().max_h(docked ? 180 : 72).overflow_hidden()
         .whitespace_normal().text_size(12.5).line_height("18px").text_color(t.muted).child(text)))
-      .child(div().truncate().text_size(11.5).text_color(t.dim).child(row.cwd));
+      .child(div().truncate().text_size(11.5).text_color(t.dim).child(row.cwd || row.terminal?.address || ""));
   }
 
   list(t, glance) {
@@ -942,8 +984,8 @@ export default class Sessions extends View {
               if (index < 0 || rows[index].group || this.starting) return;
               this.cancelHover();
               const y = this.heights.slice(0, index + 1).reduce((n, h) => n + h, 0) - this.scroll.offset().y;
-              const live = this.live.get(key);
-              const bottom = this.scroll.viewport_size().height - (live ? 119 : 92);
+              const live = rows[index].terminal || this.live.get(key);
+              const bottom = this.scroll.viewport_size().height - (rows[index].terminal ? 40 : live ? 119 : 92);
               this.menu = { row: rows[index], live, top: Math.max(0, Math.min(y - 5, bottom)) };
               cx.notify();
             })))

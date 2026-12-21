@@ -4,6 +4,7 @@ import { events, functionsFrom, view } from "./mod-view.mjs";
 
 const main = new URL("../mods/loopy-sessions/main.js", import.meta.url);
 const reader = new URL("../mods/loopy-sessions/reader.js", import.meta.url);
+const message = new URL("../mods/loopy-sessions/message.js", import.meta.url);
 const first = { key: "one", id: "first", title: "新的对话", agent: "codex", cwd: "/project", updated: Date.now() };
 const second = { ...first, key: "two", agent: "pi", id: "second" };
 const result = { rows: [first, second], root: first.cwd };
@@ -51,14 +52,19 @@ function fixture(read, storage = new Map(), prepareJump) {
   }
   const scroll = { height: 150, offset: () => ({ y: 0 }), viewport_size: () => ({ height: scroll.height }),
     scroll_to_item() {}, release() {} };
+  const state = { location: () => where, localTerminals: () => terminals.slice() };
+  const readerHost = { panes: () => host.panes || [], run: (action, args) => jumps.push([action, { ...args }]) };
+  const helpers = functionsFrom(reader, readerHost, ["agents", "reference", "liveRows", "identities", "launch"]);
+  // Exercise the actual terminal focus guard with the same simulated snapshots as the UI.
+  Object.assign(readerHost, state);
   const mod = view(main, {
     window: () => host, openOverlay: spec => overlays.push(spec), Date: class extends Date { static now() { return now; } },
     props: () => host.props ?? {}, savedNames: () => ({}), prepareJump,
     AgentMessage: class { constructor({ overlay }) { this.overlay = overlay; } close() {} },
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
-    ...functionsFrom(reader, {}, ["agents", "reference", "liveRows", "identities"]), checking: () => false,
-    location: () => where, localTerminals: () => terminals.slice(),
-    launch: (_, item, result) => result.address ? jumps.push(result.address) : launches.push(item.key),
+    ...helpers, ...state, ...functionsFrom(message, { agents: helpers.agents }, ["choices"]), checking: () => false,
+    launch: (where, item, result, before) => item.terminal ? helpers.launch(where, item, result, before)
+      : result.address ? jumps.push(result.address) : launches.push(item.key),
     read: (_, req) => { requests.push(req); return read?.(req) ?? (req.op === "list" ? result : req.op === "resume" ?
       { ready: true } : { total: 1, messages: [{ role: "user", text: req.id }] }); },
     InputState: { new: () => input }, Input: { new: element }, theme: () => ({}),
@@ -337,7 +343,89 @@ test("the small Recent page is reused across projects, bypassed by refresh and r
 const liveTerminal = { address: "t1", pid: 77, agent: "codex", status: "working", foreground: { pid: 99 } };
 const running = { t1: { agent: first.agent, id: first.id } };
 
-test("only a matched live row opens a message draft and opening it never sends or focuses", async () => {
+test("Running is immediate without a history reader and sends only an explicit terminal target to the draft", async () => {
+  for (const where of [{ key: "wsl", wsl: "Ubuntu", cwd: "/work/app" },
+    { key: "windows", windows: true, cwd: "C:\\work\\app" }]) {
+    const f = fixture(() => { throw Error("Reader unavailable"); });
+    f.move(where);
+    const agent = { ...liveTerminal, created: 300, name: "Reviewer", cwd: where.cwd };
+    f.terminals.push(agent, { ...agent, address: "remote/t2" },
+      { ...agent, address: "t3", foreground: { name: "pwsh.exe" } });
+    f.paint();
+    assert.deepEqual(Array.from(f.mod.rows, r => r.group || r.terminal.address), ["Running", "t1"]);
+    const key = f.mod.rows[1].key;
+    assert.ok(["Reviewer", "t1", "app"].every(s => f.labels.includes(s)));
+    await f.settle(); f.paint();
+    f.hover(40); f.expire(); f.paint();
+    assert.ok(f.labels.includes(where.cwd));
+    f.press(40); f.right(key);
+    assert.ok(["session-preview", "session-pin", "session-toggle"].every(id => !f.nodes.has(id)));
+    f.click("session-message");
+    const [spec] = f.overlays;
+    assert.ok(spec.modal && spec.mod === "loopy-sessions");
+    assert.deepEqual({ ...spec.props.agentMessage.target }, {
+      agent: "codex", address: "t1", pid: 77, created: 300, foreground: 99, name: "Reviewer",
+    });
+    assert.deepEqual(f.jumps, []);
+    f.host.panes = [{ terminal: "t1", pane: "p5" }];
+    f.pick(key);
+    f.host.panes = [];
+    f.pick(key);
+    f.terminals[0] = { ...agent, foreground: { pid: 200 } };
+    f.pick(key);
+    assert.match(f.mod.error, /terminal changed/);
+    assert.deepEqual(f.jumps, [["pane.focus", { pane: "p5" }], ["terminal.peek", { terminal: "t1" }]]);
+    assert.deepEqual(f.launches, []);
+    assert.deepEqual(f.requests.map(r => r.op), ["list", "running"]);
+    f.mod.close();
+  }
+});
+
+test("Running deduplicates matched conversations and keeps preview, pin and archive state", async () => {
+  const f = fixture(req => req.op === "running" ? { running } : undefined);
+  const keys = () => Array.from(f.mod.rows, r => r.key);
+  f.terminals.push({ ...liveTerminal, created: 300 });
+  f.paint(); await f.settle(); f.paint();
+  assert.deepEqual(keys(), ["running", "one", "recent", "two"]);
+  f.right("one"); f.click("session-preview"); await f.settle(); f.paint();
+  assert.equal(f.mod.preview.row.id, first.id);
+  f.right("one"); f.click("session-pin");
+  assert.deepEqual(keys(), ["running", "one", "recent", "two"]);
+  const agent = f.terminals.pop(); f.paint();
+  assert.deepEqual(keys(), ["pinned", "one", "recent", "two"]);
+  f.terminals.push(agent); f.paint(); await f.settle(); f.paint();
+  f.right("one"); f.click("session-toggle");
+  assert.deepEqual(keys(), ["running", "one", "recent", "two"]);
+  f.terminals.pop(); f.paint();
+  assert.deepEqual(keys(), ["two", "done"]);
+  f.pick("done");
+  assert.deepEqual(keys(), ["two", "done", "one"]);
+  assert.deepEqual(f.launches, []);
+  f.mod.close();
+});
+
+test("Running follows the agent filter and stays out of search, history and snippet requests", async () => {
+  const f = fixture(req => req.op === "list" ?
+    { rows: result.rows.filter(r => !req.agent || req.agent === r.agent) } : undefined);
+  f.terminals.push({ ...liveTerminal, created: 300 }, { ...liveTerminal, address: "t2", agent: "pi", created: 301 });
+  const addresses = () => Array.from(f.mod.rows.filter(r => r.terminal), r => r.terminal.address);
+  f.paint(); await f.settle(); f.paint();
+  assert.deepEqual(addresses(), ["t1", "t2"]);
+  f.click("sessions-filter"); f.click("filter-pi");
+  assert.deepEqual(addresses(), ["t2"]);
+  await f.settle(); f.paint();
+  f.hover(120); f.expire(); await f.settle();
+  assert.deepEqual(Array.from(f.requests.find(r => r.op === "latest").rows, r => r.id), ["second"]);
+  f.input.set_value("hello"); f.expire(); await f.settle(); f.paint();
+  assert.deepEqual(addresses(), []);
+  f.input.set_value(""); f.paint();
+  assert.deepEqual(addresses(), ["t2"]);
+  f.click("sessions-history"); await f.settle(); f.paint();
+  assert.deepEqual(addresses(), []);
+  f.mod.close();
+});
+
+test("only a matched history row opens a message draft and opening it never sends or focuses", async () => {
   const f = fixture(req => req.op === "running" ? { running } : undefined);
   f.terminals.push({ ...liveTerminal, created: 300, name: "Reviewer" });
   f.paint(); await f.settle(); f.paint();

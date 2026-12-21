@@ -57,7 +57,7 @@ Windows 和 WSL 项目共用 `%USERPROFILE%\.config\herdr-app\loopy\settings.jso
 - 左侧时钟 **Sessions** 支持 Codex、Claude Code、Antigravity（agy）和 Pi。**Recent** 跨项目显示最近 12 条对话，沿用手动设置的终端名。右键 **Pin** 置顶或 **Unpin** 取消置顶，置顶不占 12 条名额。**Move to Done** 取消置顶并收纳，展开 **Done** 可恢复，不会结束终端或删除记录。
 - 已识别的运行中会话会显示状态，单击即可定位。其他会话单击预览，双击或点 **Resume** 续聊。**History** 按日期分组，显示最近一条消息，支持 **Project** / **All**、Agent 筛选和标题、正文搜索。
 - **Recent** 和 **History** 打开时自动检查新会话和回复。滑动、右键操作时延后刷新，指针移出列表后再重排。搜索中、切走面板或最小化窗口时暂停自动检查。
-- 右键已识别的运行中会话，点 **Send Message…** 编辑消息。`Enter` 换行，点 **Send** 或按 `Ctrl+Enter` 发送。仅向当前环境已报告空闲的本机 Agent 发送，有未读回复或授权提示时请先打开目标终端。
+- **Recent → Running** 直接列出本机在线 Agent 和终端编号，尚无历史也可单击定位。右键选 **Send Message…** 编辑消息。`Enter` 换行，点 **Send** 或按 `Ctrl+Enter` 发送。仅向当前环境已报告空闲的本机 Agent 发送，有未读回复或授权提示时请先打开目标终端。
 - 在本地终端、文件编辑器或 Markdown 预览中选中文字，右键 **Add to Agent…**，选择目标再编辑发送。只发送草稿正文，最多 12,000 字符。终端程序接管鼠标时用 `Shift+右键`。
 - 会话需 Python 3.9+。在 **Recent** 划过会话或滚动列表，预览会跟随指针。移开后恢复原来的视图，点击才会跳转。Windows 和各 WSL 发行版分别显示，**All** 仅包含当前环境。长会话的搜索和预览有读取上限，点击右上角刷新可重读。
 - **[对话时间轴](docs/timeline.png)** 支持 Codex、Claude Code、agy 和 Pi。右侧居中显示最多 50 条连续提问。悬停短线预览，点击短线原地跳转。在短线或预览卡片上滚动，可上下浏览整条时间轴。Codex 有本地记录时还会显示最多两行回答。

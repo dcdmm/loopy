@@ -32,8 +32,8 @@ function matches(target, t) {
     t.foreground?.pid === target.foreground && target.signature === signature(t);
 }
 
-function choices() {
-  return localTerminals().filter(t => Object.hasOwn(agents, t.agent) && t.pid && t.created &&
+export function choices(terminals = localTerminals()) {
+  return terminals.filter(t => Object.hasOwn(agents, t.agent) && t.pid && t.created &&
     /^t[0-9a-z]+$/i.test(t.address) && !["bash", "sh", "zsh", "fish", "pwsh", "powershell", "cmd"]
       .includes(program(t.foreground?.name))).map(t => ({
     address: t.address, agent: t.agent, pid: t.pid, created: t.created, foreground: t.foreground?.pid,
