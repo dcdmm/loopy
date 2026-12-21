@@ -33,6 +33,7 @@ import { FolderWorker } from "./worker.js";
 import { currentExcludes } from "./exclude.js";
 import { ExcludeDialog } from "./exclude-dialog.js";
 import { RuleWatcher } from "./exclude-store.js";
+import { scheduleTrash } from "./trash-schedule.js";
 
 const MOD = "file-explorer";
 // The mod that shows a file, one pane a tab, and what it reads in shared state (its header).
@@ -466,6 +467,7 @@ export default class Files extends View {
     if (checking()) return;
     this.ruleWatcher = new RuleWatcher();
     this.ruleWatcher.start(cx);
+    scheduleTrash(this, cx);
     followFileIcons(this, cx);
     cx.timer.every(500, cx => this.refreshIfDue(cx));
     // Native scrollbar jumps can bypass wheel and mouse events.

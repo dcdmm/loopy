@@ -35,6 +35,10 @@ Loopy 默认使用 [Loopy Monokai](themes/loopy-monokai.json) 深色主题和 **
 
 WSL 的 Files 默认把 Linux 文件移到当前用户的回收站，`/mnt/c` 等固定盘上的文件交给 Windows 回收站。5 分钟内按 `Alt+Shift+Z` 可撤销最近一次可恢复的操作。跨文件系统或无法验证路径时会停止。右键 **Delete Permanently…** 需确认且无法撤销。
 
+左下角齿轮 → **WSL Trash** 可查看、恢复或清空 Loopy 回收的 Linux 文件。默认每天最多检查一次，保留 30 天，超过 5 GB 时优先清理最早删除的内容。最近 5 分钟内的项目受保护。关闭 **Automatic cleanup** 可一直保留。设置点 **Save** 生效。
+
+只在 Herdr 的 WSL 模式下运行，清空前需确认。旧版未标记的项目、其他应用的文件和 Windows 回收站均不参与清理。
+
 WSL 下，Loopy 顶部 **+** 和右键菜单支持加速启动 Bash 和常用 Agent。首次用这两个入口之一打开普通 Bash，Loopy 会分别验证 Conda 和 NVM。验证通过后，当前终端的分屏按钮和默认快捷键 `Ctrl+Shift+O`（向右）、`Ctrl+Shift+E`（向下）也会加速。保留自定义键位，`Ctrl+Shift+T` 和新建项目仍由 Herdr 处理。
 
 验证记录保存在 `$XDG_CACHE_HOME/loopy/wsl-bash`（默认 `~/.cache/loopy/wsl-bash`），不改公共启动文件。升级后自动重新验证，自定义配置沿用原流程，项目的 `.nvmrc` 由 NVM 处理。

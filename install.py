@@ -24,6 +24,7 @@ PI_RELEASES = {
 MANIFEST = ".loopy-files.json"
 LOOPY_SETTINGS = "loopy/settings.json"
 DEFAULT_EXCLUDES = {f"**/{name}": True for name in ("__pycache__", ".idea", ".ipynb_checkpoints", "out", "target")}
+DEFAULT_TRASH = {"autoClean": True, "retentionDays": 30, "maxSizeGB": 5, "intervalDays": 1}
 FONT_FILES = {
     "LoopyLarkPlusSC-OFL.txt": "d204b8f64bd4160f3e69bab087a6f9828841e903d7f7a897645cb897029e0f9f",
     "LoopyLarkPlusSC-Regular.ttf": "7f84ae0be33e6b7945bceca0407f3677beb92f7fe45867a7dae250e1bf415bde",
@@ -216,7 +217,7 @@ def seed_settings(app, changes):
     rules = preference("shared.json", "files.exclude")
     if not isinstance(rules, dict) or not all(isinstance(v, bool) for v in rules.values()):
         rules = DEFAULT_EXCLUDES
-    config = {"files.exclude": rules}
+    config = {"files.exclude": rules, "files.trash": DEFAULT_TRASH}
     if preference("settings.json", "layouts", "loopy", "files_exclude") is False:
         config["files.excludeEnabled"] = False
     data = json.dumps(config, ensure_ascii=False, indent=2) + "\n"

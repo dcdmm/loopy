@@ -3,6 +3,8 @@ import { h_flex, v_flex, Input, InputState, ScrollHandle, Editor, EditorState } 
 import { closeOverlay, props, run, settings, theme, window } from "herdr";
 import { DEFAULT_EXCLUDES, readExcludes, validatePattern } from "./exclude.js";
 import { formatSettings, parseSettings, readSettings, saveSettings, settingsPath } from "./exclude-store.js";
+import { manageTrash } from "./ops.js";
+import { TrashPanel } from "./trash-panel.js";
 
 // The built-in settings sections are owned by Herdr. Let Herdr handle
 // those pages, including machine management, updates and permissions.
@@ -30,6 +32,7 @@ function importRules(text) {
 
 export class ExcludeDialog {
   init(cx) {
+    this.section = "files";
     this.handle = cx.focus_handle();
     this.scroll = ScrollHandle.new();
     this.input = InputState.new({ placeholder: "Add pattern, e.g. **/*.log" });
@@ -39,6 +42,8 @@ export class ExcludeDialog {
   }
 
   load(cx) {
+    this.leaveTrash();
+    this.section = "files";
     this.busy = true;
     this.error = null;
     this.reloadable = false;
@@ -71,7 +76,8 @@ export class ExcludeDialog {
   }
 
   loadList(text) {
-    const { map, enabled } = parseSettings(text);
+    const { map, enabled, policy } = parseSettings(text);
+    this.policy = policy;
     this.rules = new Map(Object.entries(map));
     this.enabled = enabled;
     this.buffer = text;
@@ -90,6 +96,7 @@ export class ExcludeDialog {
 
   close() {
     this.closed = true;
+    this.leaveTrash();
     this.input?.release();
     this.editor?.release();
     this.scroll?.release();
@@ -133,36 +140,96 @@ export class ExcludeDialog {
   hasEdits() {
     if (this.buffer === undefined) return false;
     if (this.json) return this.editor.value() !== this.initial;
-    return this.input.value().trim() !== (this.editing ?? "") ||
-      formatSettings(this.buffer, Object.fromEntries(this.rules), this.enabled) !== this.initial;
+    return !!this.trashPanel?.invalid() || this.input.value().trim() !== (this.editing ?? "") ||
+      formatSettings(this.buffer, Object.fromEntries(this.rules), this.enabled, this.trashPanel?.validate() ?? this.policy) !== this.initial;
   }
 
-  draft(cx) {
+  draft(cx, includePolicy = false) {
     if (this.json) {
       const text = this.editor.value();
       parseSettings(text);
       return text;
     }
+    const policy = this.trashPanel?.validate() ?? this.policy;
     if ((this.input.value().trim() || this.editing) && !this.apply(cx)) return null;
-    return formatSettings(this.buffer, Object.fromEntries(this.rules), this.enabled);
+    return formatSettings(this.buffer, Object.fromEntries(this.rules), this.enabled, policy, includePolicy);
   }
 
-  changeView(json, cx) {
-    if (this.busy || !!this.json === json) return;
+  changeView(json, cx, section = this.section) {
+    if (this.busy || this.mutating || this.buffer === undefined || (!!this.json === json && section === this.section)) return;
     try {
-      const text = this.draft(cx);
+      const text = this.draft(cx, json && section === "trash");
       if (text === null) return;
       this.error = null;
+      this.leaveTrash();
+      this.section = section;
       if (json) this.showJson(text);
-      else { this.loadList(text); this.input.focus(); }
+      else {
+        this.loadList(text);
+        if (section === "trash") {
+          this.trashPanel = new TrashPanel(this);
+          this.trashDistro = settings()?.wsl;
+          this.trashAvailable = window()?.platform === "windows" && Boolean(this.trashDistro);
+          this.handle.focus();
+          if (this.trashAvailable) this.refreshTrash(cx);
+        } else this.input.focus();
+      }
     } catch (err) { this.error = err.message; }
     cx.notify();
   }
 
+  leaveTrash() {
+    this.trashPanel?.close();
+    this.trashPanel = this.trashListing = this.trashMessage = null;
+    this.trashLoading = false;
+  }
+
+  setPolicy(key, value, cx) {
+    this.policy[key] = value;
+    this.error = null;
+    cx.notify();
+  }
+
+  restoreItem(item, cx) {
+    if (this.trashListing?.items.includes(item)) this.refreshTrash(cx, undefined, "restore", item);
+  }
+
+  emptyTrash(cx) {
+    const snapshot = this.trashListing?.snapshot;
+    if (snapshot) this.refreshTrash(cx, 1, "empty", { snapshot });
+  }
+
+  refreshTrash(cx, page = this.trashListing?.page ?? 1, action, data) {
+    if (this.trashLoading || !this.trashPanel || !this.trashAvailable) return;
+    const panel = this.trashPanel, distro = this.trashDistro;
+    this.trashLoading = true;
+    this.mutating = Boolean(action);
+    this.trashMessage = null;
+    cx.spawn(async cx => {
+      let message, listing;
+      try {
+        if (action) {
+          try {
+            await manageTrash(action, data, distro);
+            message = action === "empty" ? "Trash emptied" : "Restored to " + data.path;
+          } catch (err) { message = String(err.message ?? err); }
+        }
+        if (this.trashPanel !== panel) return;
+        listing = await manageTrash("list", { page }, distro);
+      } catch (err) { message = message || String(err.message ?? err); }
+      if (this.trashPanel !== panel) return;
+      this.trashListing = listing ?? null;
+      this.trashMessage = message;
+      this.mutating = this.trashLoading = false;
+      cx.notify();
+    });
+    cx.notify();
+  }
+
   save(cx) {
-    if (this.busy) return;
+    if (this.busy || this.mutating) return;
     let text;
-    try { text = this.draft(cx); }
+    try { text = this.draft(cx, this.section === "trash"); }
     catch (err) { this.error = err.message; return cx.notify(); }
     if (text === null) return;
     this.busy = true;
@@ -212,16 +279,17 @@ export class ExcludeDialog {
 
   navigation(t) {
     const open = (section, cx) => {
-      if (this.busy) return;
+      if (this.busy || this.mutating) return;
+      if (section === "files" || section === "trash") return this.changeView(false, cx, section);
       if (this.hasEdits()) {
-        this.error = "Save or cancel Files changes before leaving.";
+        this.error = "Save or cancel changes before leaving.";
         return cx.notify();
       }
       closeOverlay(props().overlay);
       run("app.settings", { section });
     };
     const item = (name, label, icon) => {
-      const selected = name === "files";
+      const selected = name === this.section;
       return h_flex().id("settings-" + name).px(10).h(34).flex_none().items_center().gap(10).rounded(7)
         .when(selected, el => el.bg(t.raised))
         .when(!selected, el => el.cursor_pointer().hover(st => st.bg(t.hover)).on_click((_e, cx) => open(name, cx)))
@@ -232,6 +300,7 @@ export class ExcludeDialog {
       .p(10).gap(2).border_r(1).border_color(t.border)
       .child(div().px(10).pt(6).pb(12).text_size(16).font_semibold().child("Settings"))
       .child(item("files", "Files", "mods/workspace-chrome/files.svg"))
+      .child(item("trash", "WSL Trash", "mods/file-explorer/trash.svg"))
       .children(sections.filter(([id]) => id !== "keyboard" || window()?.platform === "macos")
         .map(([id, title, icon]) => item(id, title, "frame/settings/" + icon + ".svg")));
   }
@@ -264,7 +333,7 @@ export class ExcludeDialog {
   }
 
   render() {
-    const t = theme(), cancel = () => closeOverlay(props().overlay);
+    const t = theme(), cancel = () => { if (!this.mutating) closeOverlay(props().overlay); };
     const path = displayPath();
     const button = (label, action, primary = false) => h_flex().id("exclude-" + label).h(32).px(14)
       .items_center().justify_center().rounded(6).cursor_pointer().font_medium().text_size(12.5)
@@ -274,15 +343,15 @@ export class ExcludeDialog {
       .when(json === !!this.json, el => el.bg(t.raised))
       .text_size(12).text_color(json === !!this.json ? t.foreground : t.dim)
       .on_click((_e, cx) => this.changeView(json, cx)).child(name);
-    const loaded = this.buffer !== undefined;
+    const loaded = this.buffer !== undefined, trash = this.section === "trash";
     const panel = v_flex().flex_1().h_full().min_w(0).min_h(0).p(22).gap(14)
       .child(h_flex().flex_none().items_center().h(30).gap(10)
-        .child(div().flex_1().text_size(16).font_semibold().child("Files: Exclude"))
+        .child(div().flex_1().text_size(16).font_semibold().child(trash ? "WSL Trash" : "Files: Exclude"))
         .when(loaded, el => el.child(h_flex().p(2).rounded(6).bg(t.background)
-          .child(tab("List", false)).child(tab("JSON", true)))))
+          .child(tab(trash ? "Settings" : "List", false)).child(tab("JSON", true)))))
       .when(loaded && !this.busy, el => el.child(this.json
         ? Editor.new(this.editor).flex_1().min_h(0).bg(t.background)
-        : this.list(t, button)))
+        : trash ? this.trashPanel.render(t) : this.list(t, button)))
       .when(!loaded || this.busy, el => el.child(div().flex_1().text_color(t.muted)
         .child(this.busy ? (loaded ? "Saving…" : "Loading…") : "")))
       .when(Boolean(this.error), el => el.child(div().text_size(12).text_color(t.blocked).child(this.error)))

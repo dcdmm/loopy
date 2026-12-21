@@ -33,7 +33,9 @@ class FilesSettingsTests(HerdrProfile):
         dialog = (installer.ROOT / "mods/file-explorer/exclude.js").read_text(encoding="utf-8")
         literals = re.search(r"DEFAULT_EXCLUDES = Object\.freeze\((\{.*?\})\)", dialog, re.S).group(1)
         defaults = json.loads(re.sub(r",\s*}", "}", literals))
-        self.assertEqual(json.loads(self.config.read_bytes()), {"files.exclude": defaults})
+        store = (installer.ROOT / "mods/file-explorer/exclude-store.js").read_text(encoding="utf-8")
+        policy = json.loads(re.search(r"TRASH_DEFAULTS = Object\.freeze\((\{.*?\})\)", store, re.S).group(1))
+        self.assertEqual(json.loads(self.config.read_bytes()), {"files.exclude": defaults, "files.trash": policy})
         manifest = json.loads((self.app / installer.MANIFEST).read_bytes())
         self.assertNotIn("loopy/settings.json", manifest["files"])
 
@@ -49,7 +51,7 @@ class FilesSettingsTests(HerdrProfile):
             shared.write_bytes(data)
             installer.install(self.app, upgrade=True)
             self.assertEqual(json.loads(self.config.read_bytes()),
-                             {"files.exclude": rules, "files.excludeEnabled": False})
+                             {"files.exclude": rules, "files.excludeEnabled": False, "files.trash": installer.DEFAULT_TRASH})
             self.assertEqual(shared.read_bytes(), data)
             self.assertEqual(settings.read_bytes(), original)
 

@@ -251,19 +251,34 @@ async function drivePath(path) {
 
 // Linux home trash. Keep the helper lazy and its receipt opaque to the panel.
 let trashProgram;
-async function linuxTrash(op, path, receipt) {
+async function linuxTrash(op, argument, receipt) {
   if (op === "restore" && (typeof receipt !== "string" || !/^[a-f0-9.]+$/.test(receipt)))
     return { error: "Invalid WSL trash receipt." };
   trashProgram ??= await readTextFile(appHome() + "/mods/file-explorer/trash.py");
   if (!trashProgram) return { error: "The WSL trash helper is missing." };
-  const args = ["-I", "-B", "-S", "-c", trashProgram, op, path];
+  const args = ["-I", "-B", "-S", "-c", trashProgram, op, argument];
   if (op === "restore") args.push(receipt);
-  const done = await exec("python3", args, { timeout: 30000 });
+  const done = await exec("python3", args, { timeout: op === "trash" || op === "restore" ? 30000 : 120000 });
   if (done.code !== 0) return { error: done.stderr.trim() || "WSL trash requires Python 3." };
   const result = JSON.parse(done.stdout);
   if (result?.error) return { error: result.error };
   if (!result || typeof result !== "object" || (op === "trash" && !result.trashed))
     return { error: "The WSL trash operation could not be verified." };
+  return result;
+}
+
+// The management page only targets the active distribution's home trash.
+// A Windows bin, even for files on /mnt/c, is always managed by Windows.
+export async function manageTrash(action, data, distro) {
+  if (!wsl() || distro !== settings().wsl) throw Error("Open the WSL distribution again.");
+  let result;
+  if (action === "restore") {
+    if (!absolute(data.path) || mounted(data.path)) throw Error("Invalid WSL trash entry.");
+    result = await linuxTrash("restore", data.path, data.ticket);
+  } else if (["list", "empty", "cleanup"].includes(action)) {
+    result = await linuxTrash(action, JSON.stringify(data));
+  } else throw Error("Invalid WSL trash command.");
+  if (result.error) throw Error(result.error);
   return result;
 }
 

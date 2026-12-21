@@ -5,6 +5,26 @@ const folder = () => appHome() + "/loopy";
 export const settingsPath = () => folder() + "/settings.json";
 export const readSettings = () => readTextFile(settingsPath());
 
+export const TRASH_DEFAULTS = Object.freeze({
+  "autoClean": true,
+  "retentionDays": 30,
+  "maxSizeGB": 5,
+  "intervalDays": 1
+});
+
+function trashPolicy(value = {}) {
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      Object.keys(value).some(key => !Object.hasOwn(TRASH_DEFAULTS, key)))
+    throw Error("Invalid files.trash settings.");
+  const policy = { ...TRASH_DEFAULTS, ...value };
+  if (typeof policy.autoClean !== "boolean") throw Error("files.trash.autoClean must be true or false.");
+  for (const [key, limit] of [["retentionDays", 3650], ["maxSizeGB", 1024], ["intervalDays", 365]]) {
+    if (!Number.isInteger(policy[key]) || policy[key] < 1 || policy[key] > limit)
+      throw Error(`files.trash.${key} requires a whole number from 1 to ${limit}.`);
+  }
+  return policy;
+}
+
 export function parseSettings(text) {
   let data;
   try { data = JSON.parse(text.replace(/^\uFEFF/, "")); }
@@ -21,17 +41,19 @@ export function parseSettings(text) {
   const enabled = data["files.excludeEnabled"];
   if (enabled !== undefined && typeof enabled !== "boolean")
     throw Error("files.excludeEnabled must be true or false.");
-  return { map, enabled: enabled !== false, data };
+  return { map, enabled: enabled !== false, policy: trashPolicy(data["files.trash"]), data };
 }
 
-// A list edit owns only these two keys. Never replace a broken file with defaults.
-export function formatSettings(raw, map, enabled = true) {
+// Preserve unknown settings and the original text of untouched drafts.
+export function formatSettings(raw, map, enabled = true, policy, includePolicy = false) {
   const current = raw === null ? null : parseSettings(raw);
-  // Keep the user's formatting when simply viewing the settings or changing tabs.
-  if (current?.enabled === enabled && JSON.stringify(current.map) === JSON.stringify(map)) return raw;
+  const changed = policy && (JSON.stringify(trashPolicy(policy)) !== JSON.stringify(current?.policy)
+    || (includePolicy && !current?.data["files.trash"]));
+  if (!changed && current?.enabled === enabled && JSON.stringify(current.map) === JSON.stringify(map)) return raw;
   const data = current?.data ?? {};
   data["files.exclude"] = map;
   if (!enabled || Object.hasOwn(data, "files.excludeEnabled")) data["files.excludeEnabled"] = enabled;
+  if (changed) data["files.trash"] = policy;
   return JSON.stringify(data, null, 2) + "\n";
 }
 
