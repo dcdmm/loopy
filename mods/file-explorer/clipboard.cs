@@ -12,6 +12,7 @@ using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Microsoft.Win32.SafeHandles;
 
 public static class LoopyPaste
 {
@@ -75,6 +76,31 @@ public static class LoopyPaste
 
     const int NameLimit = 10000;
 
+    // Framework File.Open/Move can hit MAX_PATH on the staging name before
+    // image.png itself is too long. Use the same Unicode APIs from the EXE
+    // and PowerShell without changing either host's global path settings.
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern SafeFileHandle CreateFileW(string path, uint access, uint share,
+        IntPtr security, uint creation, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    static extern bool MoveFileW(string source, string target);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern uint GetFileAttributesW(string path);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern bool DeleteFileW(string path);
+
+    // The panel validates the ordinary drive or WSL path before authorizing.
+    // Apply the extended prefix afterwards, never accept it from the caller.
+    static string ExtendedFolder(string folder)
+    {
+        string path = folder.Replace('/', '\\').TrimEnd('\\') + "\\";
+        return path.StartsWith(@"\\", StringComparison.Ordinal)
+            ? @"\\?\UNC\" + path.Substring(2) : @"\\?\" + path;
+    }
+
     // A failed move can take a full round trip to WSL per name. After a few
     // collisions, skip known suffixes in one scan. Keep memory bounded and
     // count only exact names (including directories) on case-sensitive shares.
@@ -95,44 +121,46 @@ public static class LoopyPaste
                     used[suffix] = true;
             }
         }
-        catch (IOException) { } // Listing is optional. Always publish with File.Move.
+        catch (IOException) { } // Listing is optional. Always publish with MoveFileW.
         catch (UnauthorizedAccessException) { }
         return used;
     }
 
     static int Save(Image image, string folder)
     {
-        string temp = Path.Combine(folder, ".loopy-paste-" + Guid.NewGuid().ToString("N") + ".tmp");
-        var stream = File.Open(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        const uint Write = 0x40000000, CreateNew = 1, Normal = 0x80;
+        const int FileExists = 80, AlreadyExists = 183;
+        string dir = ExtendedFolder(folder);
+        string temp = dir + ".loopy-paste-" + Guid.NewGuid().ToString("N") + ".tmp";
+        var handle = CreateFileW(temp, Write, 0, IntPtr.Zero, CreateNew, Normal, IntPtr.Zero);
+        if (handle.IsInvalid) { handle.Dispose(); return 18; }
         try
         {
-            using (stream) image.Save(stream, ImageFormat.Png);
+            using (handle)
+            using (var stream = new FileStream(handle, FileAccess.Write))
+                image.Save(stream, ImageFormat.Png);
             bool[] used = null;
             for (int i = 0; i < NameLimit; ++i)
             {
                 if (i == 3) used = Occupied(folder);
                 if (used != null && used[i]) continue;
                 string name = i == 0 ? "image.png" : "image-" + i.ToString(CultureInfo.InvariantCulture) + ".png";
-                string target = Path.Combine(folder, name);
-                // Same-directory File.Move never replaces an existing entry.
-                // Retry only a collision, including a directory with this name.
-                try { File.Move(temp, target); }
-                catch (IOException)
+                string target = dir + name;
+                // Atomic, same-directory, no replacement. Existing directories
+                // can also make a rename fail with access denied.
+                if (!MoveFileW(temp, target))
                 {
-                    if (File.Exists(target) || Directory.Exists(target)) continue;
-                    throw;
-                }
-                catch (UnauthorizedAccessException)
-                {
-                    if (Directory.Exists(target)) continue;
-                    throw;
+                    int error = Marshal.GetLastWin32Error();
+                    if (error == FileExists || error == AlreadyExists || GetFileAttributesW(target) != UInt32.MaxValue)
+                        continue;
+                    return 18;
                 }
                 temp = null;
                 return Reply("{\"imageName\":\"" + name + "\"}");
             }
             return 17;
         }
-        finally { if (temp != null) File.Delete(temp); }
+        finally { if (temp != null) DeleteFileW(temp); }
     }
 
     [STAThread]

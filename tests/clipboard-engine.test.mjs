@@ -14,7 +14,7 @@ const source = new URL("../mods/file-explorer/clipboard.cs", import.meta.url);
 // Replace the entire native clipboard boundary before compiling. Each invocation
 // uses a separate gate whose name selects an in-memory WinForms data object.
 const fixture = String.raw`
-    static string Gate = Environment.GetCommandLineArgs()[1];
+    static string Gate = Environment.GetEnvironmentVariable("LOOPY_MOCK_GATE") ?? Environment.GetCommandLineArgs()[1];
     static string Mode = Path.GetFileName(Gate);
     static uint Revision() {
         return Mode == "changed" && File.Exists(Path.Combine(Gate, "go")) ? 518u : 517u;
@@ -36,7 +36,10 @@ test("compiled clipboard reader prioritizes files and only publishes approved, u
   { skip: !enabled }, async t => {
     const simulated = readFileSync(source, "utf8").replace(/\/\/ Begin clipboard access[\s\S]*?\/\/ End clipboard access/, fixture);
     assert.ok(simulated.includes(fixture));
-    assert.doesNotMatch(simulated, /\bClipboard\b|DllImport|user32|GetClipboardSequenceNumber|Process\.Start/);
+    // Only the four filesystem imports used by the long-path publisher may
+    // remain. Never compile a native clipboard call into this test program.
+    const safe = simulated.replace(/\[DllImport\("kernel32\.dll", CharSet = CharSet\.Unicode, ExactSpelling = true(?:, SetLastError = true)?\)\]\s*static extern (?:SafeFileHandle CreateFileW|bool MoveFileW|uint GetFileAttributesW|bool DeleteFileW)\(/g, "");
+    assert.doesNotMatch(safe, /\bClipboard\b|DllImport|user32|GetClipboardSequenceNumber|Process\.Start/);
 
     const root = mkdtempSync(join(tmpdir(), "loopy-clipboard-"));
     t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
@@ -53,24 +56,34 @@ test("compiled clipboard reader prioritizes files and only publishes approved, u
 
     const folder = "图 'paste' $", dest = join(root, folder);
     mkdirSync(dest);
-    async function run(mode, code = 0) {
-      const gate = join(root, mode), ready = join(gate, "ready"), before = readdirSync(dest);
+    async function run(mode, code = 0, relative = folder, powershell = false) {
+      const into = join(root, relative), target = win32.join(windows, relative);
+      const gate = join(root, mode), ready = join(gate, "ready"), before = readdirSync(into);
       mkdirSync(gate);
-      const result = promisify(execFile)(join(root, "mock.exe"),
-        [win32.join(windows, mode), win32.join(windows, folder)], options)
+      const channel = win32.join(windows, mode);
+      const command = powershell ? "powershell.exe" : join(root, "mock.exe");
+      const args = powershell ? ["-NoProfile", "-NonInteractive", "-STA", "-Command",
+        "$ErrorActionPreference='Stop'; " +
+        "Add-Type -TypeDefinition ([IO.File]::ReadAllText($env:LOOPY_MOCK_SOURCE)) " +
+        "-ReferencedAssemblies System.dll,System.Drawing.dll,System.Windows.Forms.dll,System.Web.Extensions.dll; " +
+        "exit ([LoopyPaste]::Main([string[]]@($env:LOOPY_MOCK_GATE, $env:LOOPY_MOCK_DIR)))"]
+        : [channel, target];
+      const vars = { LOOPY_MOCK_GATE: channel, LOOPY_MOCK_DIR: target, LOOPY_MOCK_SOURCE: win32.join(windows, "mock.cs") };
+      const env = { ...process.env, ...vars, WSLENV: Object.keys(vars).join(":") };
+      const result = promisify(execFile)(command, args, { ...options, env })
         .then(output => ({ ...output, code: 0 }), error => error);
       while (!existsSync(ready)) {
         if (await Promise.race([sleep(10), result])) break;
       }
       if (existsSync(ready)) {
-        assert.equal(readFileSync(ready, "utf8"), win32.join(windows, folder));
-        assert.deepEqual(readdirSync(dest), before);
+        assert.equal(readFileSync(ready, "utf8"), target);
+        assert.deepEqual(readdirSync(into), before);
         writeFileSync(join(gate, mode === "deny" ? "stop" : "go"), "");
       }
       const reply = await result;
       assert.equal(reply.code, code, reply.message || reply.stderr);
       assert.equal(existsSync(ready), !["files", "cut", "incomplete"].includes(mode));
-      if (code) assert.deepEqual(readdirSync(dest), before);
+      if (code) assert.deepEqual(readdirSync(into), before);
       else return JSON.parse(reply.stdout);
     }
     const paths = ["C:\\图 'a'.png"];
@@ -89,4 +102,18 @@ test("compiled clipboard reader prioritizes files and only publishes approved, u
     assert.deepEqual(readFileSync(join(dest, "image.png")), png);
     assert.equal(readFileSync(join(dest, "image-1.png"), "utf8"), "keep");
     assert.deepEqual(readdirSync(dest).sort(), ["image-1.png", "image-2.png", "image-3.png", "image.png"]);
+
+    // The authorization still receives the ordinary drive or WSL path, even
+    // beyond MAX_PATH. Both hosts share the same collision and cleanup rules.
+    const deep = join(folder, ...Array(4).fill("目录-" + "a".repeat(70)));
+    const deepDest = join(root, deep);
+    assert.ok(win32.join(windows, deep).length > 275);
+    mkdirSync(deepDest, { recursive: true });
+    writeFileSync(join(deepDest, "image.png"), "original");
+    mkdirSync(join(deepDest, "image-1.png"));
+    assert.deepEqual(await run("deep", 0, deep), { imageName: "image-2.png" });
+    assert.deepEqual(await run("deep-ps", 0, deep, true), { imageName: "image-3.png" });
+    assert.deepEqual(readdirSync(deepDest).sort(), ["image-1.png", "image-2.png", "image-3.png", "image.png"]);
+    assert.equal(readFileSync(join(deepDest, "image.png"), "utf8"), "original");
+    for (const n of [2, 3]) assert.deepEqual(readFileSync(join(deepDest, "image-" + n + ".png")), png);
   });
