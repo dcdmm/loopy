@@ -108,10 +108,79 @@ async function inspectRemoval(r, git) {
   return { removal: { folder: item.path, branch, head: item.head, ignored } };
 }
 
+// Treat a file replacing a directory (or the reverse) as a collision too.
+export function collidesWith(incoming, ignoreCase) {
+  const normalize = ignoreCase ? path => path.toLowerCase() : path => path;
+  const files = new Set(incoming.map(normalize)), dirs = new Set();
+  for (const path of files) {
+    for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) dirs.add(path.slice(0, i));
+  }
+  return name => {
+    const path = normalize(name);
+    if (dirs.has(path) || files.has(path)) return true;
+    for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) {
+      if (files.has(path.slice(0, i))) return true;
+    }
+    return false;
+  };
+}
+
+// A merge strategy, cherry-pick or rebase can overwrite ignored files even
+// when normal untracked-file protection is enabled. Compare incoming names
+// with the ignored files on disk. Do not stash secrets or touch the index.
+async function incomingConflict(git, op, sha) {
+  const unreadable = "Could not verify ignored files. Check the working tree before retrying.";
+  const paths = async args => {
+    const result = await git(args);
+    const warnings = result.stderr.replaceAll("\0", "").trim().replace(/^(?:wsl:[^\n]*(?:\n|$))+/i, "");
+    if (result.code !== 0 || warnings || result.stdout.includes("\uFFFD") ||
+        (result.stdout && !result.stdout.endsWith("\0"))) throw Error(unreadable);
+    return result.stdout ? result.stdout.slice(0, -1).split("\0") : [];
+  };
+  const names = ["--name-only", "-z", "--no-renames"];
+  // Compare with the index, including staged deletions. For a single patch
+  // only its changes matter. Reverting a deletion introduces the old file.
+  const incoming = op === "cherry-pick" || op === "revert"
+    ? await paths(["diff-tree", "-r", "--root", "--no-commit-id", ...names, op === "revert" ? "--diff-filter=D" : "--diff-filter=A", sha, "--"])
+    : await paths(["diff", "--cached", ...names, "--diff-filter=D", sha, "--"]);
+  if (op === "rebase") {
+    // Local commits can add and then delete a file during replay.
+    for (const path of await paths(["log", "--format=", ...names, "--diff-filter=A", sha + "..HEAD", "--"])) incoming.push(path);
+  }
+  if (!incoming.length) return null;
+  const ls = ["--literal-pathspecs", "ls-files", "-z", "--others", "--ignored", "--exclude-standard"];
+  const [ignored, setting] = await Promise.all([
+    paths([...ls, "--directory", "--no-empty-directory"]),
+    git(["config", "--type=bool", "--default=false", "core.ignoreCase"]),
+  ]);
+  if (setting.code !== 0) throw Error(unreadable);
+  const collision = collidesWith(incoming, setting.stdout.trim() === "true");
+  for (const name of ignored) {
+    if (!name.endsWith("/")) {
+      if (collision(name)) return name;
+      continue;
+    }
+    // Expand only a potentially overlapping ignored directory. Different
+    // siblings in the same directory must not prevent an ordinary update.
+    const dir = name.slice(0, -1);
+    if (!collision(dir)) continue;
+    const conflict = (await paths([...ls, "--", dir])).find(collision);
+    if (conflict) return conflict;
+  }
+  return null;
+}
+
 export async function extraAction(r, { git, write, net, done }) {
   const error = formError(r);
   if (error) return { error };
   const apply = async (args, note) => done(await write(args), "Git could not complete the action", note);
+  const integrate = async (op, sha) => {
+    const conflict = await incomingConflict(git, op, sha);
+    if (conflict) return { error: `Git would overwrite the ignored file “${conflict}”. Move it out of the way first.` };
+    if (op === "ff") return apply(["merge", "--ff-only", "--no-overwrite-ignore", sha]);
+    if (op === "merge") return apply(["merge", "--no-edit", "--no-overwrite-ignore", sha]);
+    return apply([op, ...(op === "revert" ? ["--no-edit"] : []), sha]);
+  };
   switch (r.op) {
     case "init": return apply(["init", "."], "Repository initialized");
     case "clone": return done(await net(["clone", "--", r.url, r.folder]), "Clone failed", "Cloned into " + r.folder);
@@ -142,8 +211,8 @@ export async function extraAction(r, { git, write, net, done }) {
     case "revert":
     case "detach":
       if (!oid(r.sha)) return { error: "Choose a commit again" };
-      if (r.op === "detach") return apply(["switch", "--detach", r.sha]);
-      return apply([r.op, ...(["merge", "revert"].includes(r.op) ? ["--no-edit"] : []), r.sha]);
+      if (r.op === "detach") return apply(["switch", "--no-overwrite-ignore", "--detach", r.sha]);
+      return integrate(r.op, r.sha);
     case "continue":
     case "abort":
     case "skip": {
@@ -158,17 +227,41 @@ export async function extraAction(r, { git, write, net, done }) {
     }
     case "amend":
       return apply(["commit", "--amend", ...(r.message?.trim() ? ["-m", r.message] : ["--no-edit"])], "Commit amended");
-    case "pull-rebase": return done(await net(["pull", "--rebase"]), "Pull with rebase failed");
+    case "pull":
+    case "pull-rebase":
     case "sync": {
-      if (!value(r.remote) || !validName(r.branch) || !validName(r.remoteBranch)) return { error: "Publish this branch first" };
-      const pull = await net(["pull", "--ff-only", "--", r.remote, "refs/heads/" + r.remoteBranch]);
-      if (pull.code !== 0) return done(pull, "Pull failed. Nothing was pushed.");
-      const [head, tip, upstream] = await Promise.all([git(["symbolic-ref", "-q", "HEAD"]),
-        git(["rev-parse", "--verify", "HEAD"]), git(["rev-parse", "--verify", "FETCH_HEAD"])]);
+      // Pull has no --no-overwrite-ignore. Fetch first, inspect the exact
+      // incoming commit, then integrate that same ID before any push.
+      const sync = r.op === "sync";
+      if (sync && (!value(r.remote) || !validName(r.branch) || !validName(r.remoteBranch))) return { error: "Publish this branch first" };
+      const [before, branch] = await Promise.all([git(["rev-parse", "--verify", "HEAD"]), git(["symbolic-ref", "-q", "HEAD"])]);
+      if (before.code || branch.code) return { error: "Choose a branch with a commit before pulling." };
+      const ref = branch.stdout.trim();
+      if (sync && (ref !== "refs/heads/" + r.branch || before.stdout.trim() !== r.sha))
+        return { error: "The checkout changed. Refresh before syncing." };
+      let remote = r.remote, source = "refs/heads/" + r.remoteBranch;
+      if (!sync) {
+        // Fetch the configured branch explicitly. A generic fetch can succeed
+        // while leaving a stale upstream ref after a remote branch was deleted.
+        const tracked = await git(["for-each-ref", "--format=%(upstream:remotename)%00%(upstream:remoteref)", ref]);
+        [remote, source] = tracked.stdout.trim().split("\0");
+        if (tracked.code || !remote || !source) return { error: "Choose an upstream branch before pulling." };
+      }
+      const fetched = await net(["fetch", "--", remote, source]);
+      if (fetched.code) return done(fetched, "Fetch failed");
+      const target = await git(["rev-parse", "-q", "--verify", "FETCH_HEAD^{commit}"]);
+      const sha = target.stdout.trim();
+      if (target.code || !oid(sha)) return { error: "Could not verify the fetched commit." };
+      const [current, head] = await Promise.all([git(["symbolic-ref", "-q", "HEAD"]), git(["rev-parse", "--verify", "HEAD"])]);
+      if (current.stdout !== branch.stdout || head.stdout !== before.stdout)
+        return { error: "The checkout changed during fetch. Refresh and retry." };
+      const result = await integrate(r.op === "pull-rebase" ? "rebase" : "ff", sha);
+      if (result.error || !sync) return result;
+      const [after, tip] = await Promise.all([git(["symbolic-ref", "-q", "HEAD"]), git(["rev-parse", "--verify", "HEAD"])]);
       const from = tip.stdout.trim();
-      if (head.stdout.trim() !== "refs/heads/" + r.branch || !oid(from)
-        || (from !== r.sha && from !== upstream.stdout.trim())) return { error: "HEAD changed while syncing. Nothing was pushed." };
-      return done(await net(["push", "--", r.remote, from + ":refs/heads/" + r.remoteBranch]), "Push failed", "Changes synchronized");
+      if (after.stdout !== branch.stdout || !oid(from) || (from !== r.sha && from !== sha))
+        return { error: "HEAD changed while syncing. Nothing was pushed." };
+      return done(await net(["push", "--", remote, from + ":" + source]), "Push failed", "Changes synchronized");
     }
     default: return { error: "Unknown Git action" };
   }

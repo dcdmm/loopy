@@ -34,7 +34,7 @@
 
 import { exec, shared, setShared, home } from "herdr";
 import { READ, statusArgs, refArgs, stashArgs, parseStatus, oid } from "./git.js";
-import { extraAction, operationActions, validName, safePath } from "./workflow.js";
+import { collidesWith, extraAction, operationActions, validName, safePath } from "./workflow.js";
 import { guard, probe, PROBE, parseProbe } from "./git-guard.js";
 import { sh } from "./sh.js";
 export { probe };
@@ -205,7 +205,11 @@ async function refused(r, git) {
 // What git said went wrong, without the hints it adds for someone at a terminal.
 function complaint(r, fallback) {
   const lines = `${r.stderr}\n${r.stdout}`.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("hint:"));
-  if (lines.some((l) => l.includes("would be overwritten"))) return "Uncommitted changes would be overwritten: commit or stash them first";
+  const overwrite = lines.findIndex(l => l.includes("would be overwritten"));
+  if (overwrite !== -1) {
+    const path = lines[overwrite + 1];
+    return path ? `Git would overwrite “${path}”. Move or back up the file first.` : lines[overwrite];
+  }
   const said = lines.find((l) => /^(fatal|error):/.test(l)) ?? lines.find((l) => l.includes("rejected")) ?? lines[0];
   return said ? said.replace(/^(fatal|error): /, "") : fallback;
 }
@@ -214,18 +218,11 @@ function complaint(r, fallback) {
 // replacement at the same path (or with a file/directory collision). An included
 // replacement can also collide with the tracked copy when recovering the stash.
 function discardCollision(deleted, entries, ignoreCase) {
-  const normalize = (path) => ignoreCase ? path.toLowerCase() : path;
-  const tracked = new Set(deleted.map(normalize)), parents = new Set();
-  for (const path of tracked) {
-    for (let slash = path.lastIndexOf("/"); slash > 0; slash = path.lastIndexOf("/", slash - 1)) parents.add(path.slice(0, slash));
-  }
+  const collision = collidesWith(deleted, ignoreCase);
   for (const entry of entries.split("\0")) {
     if (!entry.startsWith("? ") && !entry.startsWith("! ")) continue;
-    const name = entry.slice(2).replace(/\/$/, ""), path = normalize(name);
-    if (tracked.has(path) || parents.has(path)) return name;
-    for (let slash = path.lastIndexOf("/"); slash > 0; slash = path.lastIndexOf("/", slash - 1)) {
-      if (tracked.has(path.slice(0, slash))) return name;
-    }
+    const name = entry.slice(2).replace(/\/$/, "");
+    if (collision(name)) return name;
   }
   return null;
 }
@@ -249,12 +246,11 @@ export async function perform(r) {
     if (why) return why;
     switch (r.op) {
       case "fetch": return done(await net(["fetch", "--all", "--prune"]), "The fetch failed");
-      case "pull": return done(await net(["pull", "--ff-only"]), "The pull failed");
       case "push": return done(await net(["push", ...(r.track ? ["--set-upstream"] : []), "--", r.remote, `refs/heads/${r.branch}:refs/heads/${r.remoteBranch ?? r.branch}`]), "The push failed", "Pushed");
       case "forward": return done(await net(["fetch", "--", r.remote, `refs/heads/${r.remoteBranch}:refs/heads/${r.branch}`]), "It could not be fast-forwarded");
-      case "switch": return done(await write(["switch", "--", r.branch]), "The branch could not be switched to");
-      case "track": return done(await write(["switch", "--track", "--", r.name]), "The branch could not be switched to");
-      case "branch": return done(await write(r.go ? ["switch", "-c", r.name, r.at] : ["branch", "--", r.name, r.at]), "The branch could not be made");
+      case "switch": return done(await write(["switch", "--no-overwrite-ignore", "--", r.branch]), "The branch could not be switched to");
+      case "track": return done(await write(["switch", "--no-overwrite-ignore", "--track", "--", r.name]), "The branch could not be switched to");
+      case "branch": return done(await write(r.go ? ["switch", "--no-overwrite-ignore", "-c", r.name, r.at] : ["branch", "--", r.name, r.at]), "The branch could not be made");
       case "branch-delete": {
         const ref = `refs/heads/${r.name}`, force = r.force === true;
         const tip = r.expect?.refs?.find(([name]) => name === ref)?.[1];

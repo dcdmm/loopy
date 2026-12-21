@@ -474,6 +474,77 @@ test("branch, tag, worktree and remote operations use explicit targets and never
   assert.equal(cmd("remote"), "");
 });
 
+test("branch and integration actions leave a colliding ignored file, HEAD and index alone", async t => {
+  const { root, cmd, init, put, status, act } = fixture(t);
+  put(".gitignore", ".env\nremote.git/\n");
+  const base = await init();
+  cmd("switch", "-q", "-c", "other");
+  put(".env", "incoming");
+  cmd("add", "-f", ".env");
+  cmd("commit", "-qm", "Track the file");
+  const sha = status().oid;
+  cmd("rm", "-q", ".env");
+  cmd("commit", "-qm", "Delete the file");
+  const deleted = status().oid;
+  cmd("switch", "-q", "main");
+  cmd("branch", "topic", sha);
+  cmd("init", "--bare", "-b", "main", "remote.git");
+  cmd("remote", "add", "origin", root + "/remote.git");
+  cmd("push", "-q", "origin", "topic:main", "topic:feature");
+  cmd("branch", "--set-upstream-to=origin/main", "main");
+  put(".env", "keep this");
+  const check = async (op, options, head = base) => {
+    const result = await act(op, options);
+    assert.match(result.error ?? "", /\.env/, op + ": " + result.error);
+    assert.equal(readFileSync(root + "/.env", "utf8"), "keep this");
+    assert.equal(status().oid, head);
+    assert.equal(status().branch, "main");
+    assert.equal(cmd("status", "--porcelain"), "");
+    assert.equal(cmd("stash", "list"), "");
+  };
+  await check("switch", { branch: "topic" });
+  await check("track", { name: "origin/feature" });
+  await check("branch", { name: "new", go: true, at: sha });
+  await check("detach", { sha });
+  await check("cherry-pick", { sha });
+  await check("revert", { sha: deleted });
+  await check("pull");
+  await check("sync", { branch: "main", remote: "origin", remoteBranch: "main", sha: base });
+  cmd("commit", "--allow-empty", "-qm", "Diverge");
+  const local = status().oid;
+  await check("merge", { sha }, local);
+  await check("rebase", { sha }, local);
+  await check("pull-rebase", {}, local);
+});
+
+test("pull allows ignored siblings but stops on overlapping nested paths", async t => {
+  const { root, cmd, init, put, status, act, ok } = fixture(t);
+  put(".gitignore", "cache/\nremote.git/\n");
+  await init();
+  cmd("switch", "-q", "-c", "topic");
+  mkdirSync(root + "/cache");
+  put("cache/public", "ok");
+  cmd("add", "-f", "cache/public");
+  cmd("commit", "-qm", "Sibling");
+  const sibling = status().oid;
+  put("cache/private", "unsafe");
+  cmd("add", "-f", "cache/private");
+  cmd("commit", "-qm", "Collision");
+  const sha = status().oid;
+  cmd("switch", "-q", "main");
+  mkdirSync(root + "/cache", { recursive: true });
+  put("cache/private", "local");
+  assert.match((await act("merge", { sha })).error, /cache\/private/);
+  cmd("init", "--bare", "-b", "main", "remote.git");
+  cmd("remote", "add", "origin", root + "/remote.git");
+  cmd("push", "-q", "origin", sibling + ":refs/heads/main");
+  cmd("branch", "--set-upstream-to=origin/main", "main");
+  await ok("pull");
+  assert.equal(status().oid, sibling);
+  await ok("pull-rebase");
+  assert.equal(readFileSync(root + "/cache/private", "utf8"), "local");
+});
+
 test("worktree removal lists ignored paths, can be cancelled, and requires explicit approval", async t => {
   const { root, cmd, init, put, act } = fixture(t);
   put(".gitignore", ".env\nbuild/\n");
