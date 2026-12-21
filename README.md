@@ -14,9 +14,17 @@ Loopy 默认使用 [Loopy Monokai](themes/loopy-monokai.json) 深色主题和 **
 
 在 **Settings → Look → Terminal scroll** 调整终端和 Codex 折叠历史的滚动距离。可选 **1/3×**（默认）、**2/3×**、**0.9×** 或 **Herdr**（跟随全局设置）。
 
-**更新旧版** 时，退出 Herdr，使用新版仓库运行 `py -3 install.py --upgrade` 或 `python3 install.py --upgrade`。仅更新有变化的模块、布局、主题和字体，保留个人设置与快捷键。只补装字体和开关仍可用 `--font`。
+**更新旧版** 时，退出 Herdr，在新版仓库运行 `py -3 install.py --upgrade` 或 `python3 install.py --upgrade`。仅更新有变化的文件，保留个人设置与快捷键。只补装字体和开关可用 `--font`。
 
-安装器用 `.loopy-files.json` 记录已安装文件的版本。遇到本机改动或无法识别的旧文件会列出路径并停止。安装或升级出错时自动回滚，回滚受阻时会提示备份目录。
+安装器用 `.loopy-files.json` 记录 Herdr 安装文件的版本。遇到本机改动或无法识别的旧文件会列出路径并停止。安装或升级出错时自动回滚，回滚受阻时会提示备份目录。
+
+### Pi 时间轴
+
+首次安装和 `--upgrade` 会为已启动过 Pi 的环境补装或更新 `~/.pi/agent/extensions/loopy-timeline.js`，保留自定义版本。脚本检查 Windows 和一个 WSL 发行版（PowerShell 下为 Herdr 选定的发行版，WSL 下为当前发行版）。
+
+后装 Pi 或需要单独更新时，先启动一次 Pi，再在对应环境的仓库根目录运行 `py -3 install.py --pi`（PowerShell）或 `python3 install.py --pi`（WSL）。已打开的 Pi 执行 `/reload` 即可。
+
+扩展需要 Node.js，仅在 Herdr 内启用，支持全屏和普通模式，只读取当前会话保留的提问，不联网。
 
 ## Windows 和 WSL
 
@@ -40,7 +48,6 @@ Windows 和 WSL 项目共用 `%USERPROFILE%\.config\herdr-app\loopy\settings.jso
 - 左侧图标栏默认打开会话。再点当前图标收起侧栏，切回项目时恢复上次的视图。会话图标上的 **!** 表示有 Agent 正在等待。
 - **[对话时间轴](docs/timeline.png)** 支持 Codex、Claude Code、agy 和 Pi。右侧居中显示最多 50 条连续提问。悬停短线预览，点击短线原地跳转。在短线或预览卡片上滚动，可上下浏览整条时间轴。Codex 有本地记录时还会显示最多两行回答。
 - **Codex** 本地全屏会话保留原生输入框。能一次载入的短会话优先原生滚动，较长会话按轮折叠并在内存中缓存近期回复。点击 `▸ Worked for …` 展开，点 **↓ Back to bottom** 返回。需要 Python 3.9+ 和能唯一匹配的本地会话。分屏或旧版 `--no-alt-screen` 可点时间轴查看历史。
-- **Pi** 支持本机全屏和普通模式。安装时会在已使用 Pi 的环境中添加 `~/.pi/agent/extensions/loopy-timeline.js`，已打开的 Pi 执行一次 `/reload`。后装 Pi 可在对应环境运行 `py -3 install.py --pi` 或 `python3 install.py --pi`。需要 Node.js，只读取当前会话保留的提问，不联网。
 - [**Projects**](docs/projects.png) 展开项目、工作树和子 Agent，点终端或 Agent 定位。点 **!** 跳到等待处理的 Agent。示例图使用模拟会话。
 - 双击项目名称改名，回车保存，`Esc` 取消，清空后回车恢复自动命名。右键选 **Change Icon…** 更换图标。**Emoji** 下的 **Labels** 收录标签和进度标记，也可以直接粘贴表情。点 **Reset** 恢复默认。
 - 右键终端，在 **Rename** 下方点 **Color** 选色，点 `×` 恢复默认。

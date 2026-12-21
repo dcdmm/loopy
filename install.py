@@ -15,6 +15,12 @@ ROOT = Path(__file__).resolve().parent
 MODS = ("better-icons", "file-editor", "project-search", "git-diff", "file-explorer",
         "loopy-usage", "loopy-projects", "loopy-timeline")
 PI_EXTENSION = ROOT / "pi/loopy-timeline.js"
+PI_TARGET = "extensions/loopy-timeline.js"
+# Pi files predate the Herdr manifest and can be installed independently.
+# Append each shipped extension's LF-normalized fingerprint, keeping older ones.
+PI_RELEASES = {
+    "acf6cccf44455044df6f1bcd3b276a0784c53a6b59a48f2504a8a6adb26c3e60",
+}
 MANIFEST = ".loopy-files.json"
 LOOPY_SETTINGS = "loopy/settings.json"
 DEFAULT_EXCLUDES = {f"**/{name}": True for name in ("__pycache__", ".idea", ".ipynb_checkpoints", "out", "target")}
@@ -104,6 +110,7 @@ def publish(app, changes):
     temp = Path(tempfile.mkdtemp(dir=app, prefix=".loopy-"))
     staged, copies = temp / "new", temp / "before"
     published, created = [], []
+    linked = set()
     cleanup = False
     try:
         for name, (source, old, new) in changes.items():
@@ -135,9 +142,13 @@ def publish(app, changes):
             # Record intent first. An interrupt can arrive immediately after
             # replace succeeds, before the next Python statement runs.
             published.append((name, old, new))
-            if name == LOOPY_SETTINGS:
-                # Publish this private file only if absent, even if another
-                # writer created it between the check above and this call.
+            if name == PI_TARGET and old is None and os.name == "nt":
+                # Windows rename refuses an existing destination, including
+                # on WSL shares where hard links may be unavailable.
+                (staged / name).rename(target)
+            elif name == LOOPY_SETTINGS or (name == PI_TARGET and old is None):
+                # Never overwrite a file created since the last check.
+                linked.add(name)
                 os.link(staged / name, target)
             else:
                 (staged / name).replace(target)
@@ -147,7 +158,7 @@ def publish(app, changes):
         keep = False
         for name, old, new in reversed(published):
             try:
-                if name == LOOPY_SETTINGS:
+                if name in linked:
                     if not check_path(app / name) or not (staged / name).samefile(app / name):
                         continue  # Never remove a settings file created by another writer.
                 elif (staged / name).exists():
@@ -252,19 +263,19 @@ def install_font(app):
 def install_pi(profile):
     # Pi discovers personal extensions in the environment where the CLI runs.
     agent = profile / ".pi/agent"
-    if not agent.is_dir():
+    if not check_path(profile / ".pi", directory=True) or not check_path(agent, directory=True):
         return False
-    dest = agent / "extensions" / PI_EXTENSION.name
-    source = PI_EXTENSION.read_bytes()
-    dest.parent.mkdir(exist_ok=True)
-    if dest.is_symlink() or dest.exists():
-        if dest.is_symlink() or not dest.is_file() or dest.read_bytes() != source:
-            print(f"已保留现有的 {dest}，跳过 Pi 时间轴扩展。")
-            return False
-    else:
-        with dest.open("xb") as stream:
-            stream.write(source)
-    print(f"Pi 时间轴扩展已就绪 {dest}，已打开的 Pi 可用 /reload 加载。")
+    dest = agent / PI_TARGET
+    old = installed(agent, PI_TARGET)
+    new = fingerprint(PI_EXTENSION)
+    if old == new:
+        print(f"Pi 时间轴扩展已是当前版本。{dest}")
+        return True
+    if old is not None and old not in PI_RELEASES:
+        raise SystemExit(f"同名文件已修改或版本未知，已保留原文件。{dest}")
+    publish(agent, {PI_TARGET: (PI_EXTENSION, old, new)})
+    action = "更新" if old is not None else "安装"
+    print(f"已{action} Pi 时间轴扩展 {dest}，已打开的 Pi 可用 /reload 加载。")
     return True
 
 
@@ -274,7 +285,7 @@ def pi_profiles(app):
         yield Path.home()
     elif (app / "settings.json").is_file():
         settings = json.loads((app / "settings.json").read_text(encoding="utf-8-sig"))
-        distro = settings.get("wsl")
+        distro = settings.get("wsl") if isinstance(settings, dict) else None
         if isinstance(distro, str) and distro:
             path = subprocess.check_output(
                 ["wsl.exe", "--distribution", distro, "--exec", "sh", "-c", 'wslpath -w "$HOME"'],
@@ -282,6 +293,18 @@ def pi_profiles(app):
             ).strip()
             if path:
                 yield Path(path)
+
+
+def sync_pi_profiles(app):
+    # Pi is optional. A conflict on one side must not block the other.
+    try:
+        for profile in pi_profiles(app):
+            try:
+                install_pi(profile)
+            except (OSError, SystemExit) as error:
+                print(f"已跳过 {profile} 的 Pi 时间轴扩展。{error}")
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        print(f"无法检查 WSL 的 Pi 扩展，可在对应环境运行 python3 install.py --pi。{error}")
 
 
 def bundle():
@@ -362,28 +385,26 @@ def install(app, upgrade=False):
         print(f"已安装到 {app}，打开 Herdr 后切换到 loopy 布局即可。")
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description="安装 Loopy 到 Windows 版 Herdr Desktop")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--pi", action="store_true", help="仅安装当前环境的 Pi 时间轴扩展")
+    mode.add_argument("--pi", action="store_true", help="仅安装或更新当前环境的 Pi 时间轴扩展")
     mode.add_argument("--font", action="store_true", help="仅给已有的 Loopy 布局安装 Lark Plus 字体和开关")
-    mode.add_argument("--upgrade", action="store_true", help="增量更新已有 Loopy，保留快捷键与个人设置")
-    args = parser.parse_args()
+    mode.add_argument("--upgrade", action="store_true", help="增量更新 Loopy 和 Pi 时间轴扩展，保留快捷键与个人设置")
+    args = parser.parse_args(argv)
     try:
         if args.font:
             install_font(herdr_home())
-        elif args.upgrade:
-            install(herdr_home(), upgrade=True)
         elif args.pi:
             if not install_pi(Path.home()):
                 raise SystemExit("请先启动一次 Pi，并检查 ~/.pi/agent/extensions 目录。")
         else:
             app = herdr_home()
-            install(app)
-            try:
-                for profile in pi_profiles(app):
-                    install_pi(profile)
-            except (OSError, subprocess.SubprocessError, ValueError) as error:
-                print(f"Pi 扩展未全部安装，可在对应环境运行 install.py --pi。{error}")
+            install(app, upgrade=args.upgrade)
+            sync_pi_profiles(app)
     except (OSError, subprocess.SubprocessError, ValueError) as error:
         raise SystemExit(f"安装失败，请检查 Windows 或 WSL 环境及配置文件。\n{error}")
+
+
+if __name__ == "__main__":
+    main()
