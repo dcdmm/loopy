@@ -137,6 +137,13 @@ def scan(req, home):
     if type(limit) is not int or not 0 < limit <= PAGE:
         limit = PAGE
     before = req.get("before")
+    # A pin is a hint into our own inventory, never a caller-supplied path.
+    # After the first page only open the remaining pins, keeping its cursor
+    # intact so later pages (e.g. Done) can still visit the intervening rows.
+    wanted = req.get("pinned")
+    pins = {k for k in wanted if isinstance(k, str)} if (
+        isinstance(wanted, list) and not (before or root or query)) else set()
+    ordinary = 0
     rows = []
     more = None
     # A large inventory is rebuilt once per request. Budget the actual
@@ -147,10 +154,16 @@ def scan(req, home):
     for modified, key, agent, path, sql in entries:
         if before and (modified, key) >= (int(before[0]), before[1]):
             continue
-        if last and (len(rows) >= limit or time.monotonic() >= end):
+        if last and (more or ordinary >= limit or time.monotonic() >= end):
             more = last
-            break
-        last = [str(modified), key]
+            if not pins:
+                break
+            if key not in pins:
+                continue
+        else:
+            last = [str(modified), key]
+        pinned = key in pins
+        pins.discard(key)
         try:
             item = read(agent, path, sql)
             if not item:
@@ -172,6 +185,8 @@ def scan(req, home):
                 match = " ".join(clean(match).split())[:210]
             rows.append(dict(key=key, id=sid, agent=agent, title=title, match=match, cwd=cwd,
                              updated=modified // 1000000))
+            if not pinned:
+                ordinary += 1
         except INVALID:
             continue
     return {"rows": rows, "before": more, "root": str(root) if root else None}

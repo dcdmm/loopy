@@ -153,10 +153,18 @@ export default class Sessions extends View {
     this.storageKey = JSON.stringify(["sessions.done", where.wsl ? "wsl:" + where.wsl : where.windows ? "windows" : "local"]);
     this.done = new Set();
     this.restored = new Map();
+    this.pinned = new Map();
     try {
       const saved = JSON.parse(localStorage.getItem(this.storageKey) || "{}");
       if (Array.isArray(saved.done)) this.done = new Set(saved.done.filter(k => typeof k === "string"));
       if (Array.isArray(saved.restored)) this.restored = new Map(saved.restored);
+      if (Array.isArray(saved.pinned)) {
+        for (const pair of saved.pinned) {
+          if (Array.isArray(pair) && typeof pair[0] === "string" && typeof pair[1] === "string" &&
+              /^[a-zA-Z0-9_-]{1,32}$/.test(pair[1]) &&
+              !this.done.has(pair[0])) this.pinned.set(pair[0], pair[1]);
+        }
+      }
     } catch { /* A missing or damaged preference never blocks history. */ }
     this.search(cx);
   }
@@ -207,8 +215,13 @@ export default class Sessions extends View {
     if (this.mode === "history") this.rows = grouped(this.items);
     else if (this.query) this.rows = this.items;
     else {
-      const archived = [], recent = [];
-      for (const item of this.items) (this.done.has(sessionId(item)) ? archived : recent).push(item);
+      const archived = [], recent = [], pinned = new Map();
+      for (const item of this.items) {
+        const id = sessionId(item);
+        if (this.pinned.has(id)) {
+          if (!pinned.has(id)) pinned.set(id, item);
+        } else (this.done.has(id) ? archived : recent).push(item);
+      }
       const at = row => Math.max(row.updated, this.restored.get(sessionId(row)) || 0);
       if (this.restored.size) recent.sort((a, b) => at(b) - at(a));
       // A restored conversation may be older than the first disk page.
@@ -217,6 +230,11 @@ export default class Sessions extends View {
         time >= at(last) && (!this.agent || id.startsWith(this.agent + "/")) &&
         !recent.some(row => sessionId(row) === id));
       this.rows = recent.filter((item, i) => i < RECENT_LIMIT || this.live.has(item.key));
+      if (pinned.size) {
+        const top = [...this.pinned.keys()].reverse().map(id => pinned.get(id)).filter(Boolean);
+        this.rows = [{ key: "pinned", group: "Pinned" }, ...top,
+          ...(this.rows.length ? [{ key: "recent", group: "Recent" }] : []), ...this.rows];
+      }
       const count = this.more ? [...this.done].filter(id => !this.agent || id.startsWith(this.agent + "/")).length
         : archived.length;
       this.missingDone = count > archived.length;
@@ -229,21 +247,28 @@ export default class Sessions extends View {
     this.heights = this.rows.map(r => r.group ? GROUP_HEIGHT : height);
   }
 
-  mark(row, cx) {
+  mark(row, cx, action = "done") {
     if (!this.current(this.generation) || this.starting) return;
     const id = sessionId(row), done = new Set(this.done), restored = new Map(this.restored);
-    const restore = done.delete(id);
-    if (restore) {
+    const pinned = new Map(this.pinned);
+    const restore = action === "done" && done.has(id);
+    if (action === "pin") {
+      done.delete(id);
+      if (!pinned.delete(id)) pinned.set(id, row.key);
+      restored.delete(id);
+    } else if (restore) {
+      done.delete(id);
       restored.set(id, Date.now());
       if (restored.size > RECENT_LIMIT) restored.delete(restored.keys().next().value);
     } else {
       done.add(id);
+      pinned.delete(id);
       restored.delete(id);
     }
     this.menu = null;
     try {
-      // Only provider IDs and restore times. Never store a log, prompt or path.
-      localStorage.setItem(this.storageKey, JSON.stringify({ done: [...done], restored: [...restored] }));
+      // The opaque key locates an older pin without persisting a path or a prompt.
+      localStorage.setItem(this.storageKey, JSON.stringify({ done: [...done], restored: [...restored], pinned: [...pinned] }));
     } catch {
       this.error = "Could not save the session list.";
       cx.notify();
@@ -251,11 +276,16 @@ export default class Sessions extends View {
     }
     this.done = done;
     this.restored = restored;
+    this.pinned = pinned;
+    this.recentPage = null;
     this.error = this.preview = this.click = null;
     this.expanded = false;
     this.rebuild();
     if (this.more && this.needRecent && !this.loading) this.load(cx);
-    if (restore && this.mode === "recent" && !this.query) this.scroll.scroll_to_item(0);
+    if (this.mode === "recent" && !this.query) {
+      if (restore) this.scroll.scroll_to_item(Math.max(0, this.rows.findIndex(r => r.key === row.key)));
+      if (pinned.has(id)) this.scroll.scroll_to_item(0);
+    }
     cx.notify();
   }
 
@@ -308,7 +338,8 @@ export default class Sessions extends View {
         do {
           const first = compact && !this.more;
           const limit = first ? Math.min(100, RECENT_LIMIT + this.done.size) : undefined;
-          const result = await read(where, { ...args, before: this.more, limit });
+          const pinned = first && this.pinned.size ? [...this.pinned.values()] : undefined;
+          const result = await read(where, { ...args, before: this.more, limit, pinned });
           if (!this.current(ticket)) return;
           this.root = result.root;
           for (const row of result.rows) {
@@ -656,6 +687,8 @@ export default class Sessions extends View {
             .child(live?.name || this.aliases[sessionId(row)] || row.title))
           .when((this.mode === "history" || !!this.query) && this.done.has(sessionId(row)),
             el => el.child(icon("check", 12).text_color(t.dim)))
+          .when((history || !!this.query) && this.pinned.has(sessionId(row)),
+            el => el.child(icon("pin", 12).text_color(t.muted)))
           .child(div().flex_none().text_size(11).text_color(t.dim).child(row.when || elapsed(row.updated)))
           .when(!!live, el => el.child(indicator(t, live.status))))
         .when(history, el => el.child(div().h(16).truncate().text_size(12).text_color(t.muted).child(summary)))
@@ -669,10 +702,13 @@ export default class Sessions extends View {
       .rounded(4).cursor_pointer().hover(s => s.bg(t.hover)).child(icon(glyph, 14)).child(label)
       .on_click((_e, cx) => { cx.stop_propagation(); this.menu = this.click = null; action(cx); });
     const done = this.done.has(sessionId(row));
+    const pinned = this.pinned.has(sessionId(row));
     return v_flex().id("session-menu").absolute().top(top).right(10).w(168).bg(t.popover)
       .border_1().border_color(t.border).rounded(6).shadow_md().p(4).text_size(12)
       .on_mouse_down_out((_e, cx) => { this.menu = null; cx.notify(); })
       .child(entry("session-preview", "file-text", "Preview", cx => this.show(row, cx)))
+      .child(entry("session-pin", pinned ? "pin-off" : "pin", pinned ? "Unpin" : "Pin",
+        cx => this.mark(row, cx, "pin")))
       .child(entry("session-toggle", done ? "clock" : "check", done ? "Restore to Recent" : "Move to Done",
         cx => this.mark(row, cx)));
   }
@@ -716,7 +752,7 @@ export default class Sessions extends View {
               if (index < 0 || rows[index].group || this.starting) return;
               this.cancelHover();
               const y = this.heights.slice(0, index + 1).reduce((n, h) => n + h, 0) - this.scroll.offset().y;
-              this.menu = { row: rows[index], top: Math.max(0, Math.min(y - 5, this.scroll.viewport_size().height - 66)) };
+              this.menu = { row: rows[index], top: Math.max(0, Math.min(y - 5, this.scroll.viewport_size().height - 92)) };
               cx.notify();
             })))
           .child(Scrollbar.vertical("session-list").viewport_from_layout().absolute().inset_0()))

@@ -54,7 +54,7 @@ Windows 和 WSL 项目共用 `%USERPROFILE%\.config\herdr-app\loopy\settings.jso
 ## 使用
 
 - 左侧图标栏默认打开 **Projects**。再点当前图标收起侧栏，切回项目时恢复上次的视图。项目图标上的 **!** 表示有 Agent 正在等待。
-- 左侧时钟 **Sessions** 支持 Codex、Claude Code、Antigravity（agy）和 Pi。**Recent** 跨项目显示最近 12 条对话，沿用手动设置的终端名。右键选 **Move to Done** 收纳，展开 **Done** 可恢复，不会结束终端或删除记录。
+- 左侧时钟 **Sessions** 支持 Codex、Claude Code、Antigravity（agy）和 Pi。**Recent** 跨项目显示最近 12 条对话，沿用手动设置的终端名。右键 **Pin** 置顶或 **Unpin** 取消置顶，置顶不占 12 条名额。**Move to Done** 取消置顶并收纳，展开 **Done** 可恢复，不会结束终端或删除记录。
 - 已识别的运行中会话会显示状态，单击即可定位。其他会话单击预览，双击或点 **Resume** 续聊。**History** 按日期分组，显示最近一条消息，支持 **Project** / **All**、Agent 筛选和标题、正文搜索。
 - 会话需 Python 3.9+。在 **Recent** 划过会话或滚动列表，预览会跟随指针。移开后恢复原来的视图，点击才会跳转。Windows 和各 WSL 发行版分别显示，**All** 仅包含当前环境。长会话的搜索和预览有读取上限，点击右上角刷新可重读。
 - **[对话时间轴](docs/timeline.png)** 支持 Codex、Claude Code、agy 和 Pi。右侧居中显示最多 50 条连续提问。悬停短线预览，点击短线原地跳转。在短线或预览卡片上滚动，可上下浏览整条时间轴。Codex 有本地记录时还会显示最多两行回答。

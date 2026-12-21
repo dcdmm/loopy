@@ -93,6 +93,23 @@ class SessionRequests(unittest.TestCase):
         self.assertEqual(recent["rows"] + rest["rows"], self.request(scope="all")["rows"])
         self.assertEqual(len(self.request(limit=-1)["rows"]), 20)
 
+    def test_pins_outside_recent_do_not_scan_intervening_logs_or_consume_slots(self):
+        for i in range(55):
+            path = self.pi(i)
+            os.utime(path, (1700000000 + i,) * 2)
+        all_rows = self.request()["rows"]
+        first, old = all_rows[0], all_rows[-1]
+        wanted = [first["key"], old["key"], "deleted", "../../unknown"]
+        with patch.object(sessions, "read", wraps=sessions.read) as read:
+            page = self.request(limit=12, pinned=wanted)
+            self.assertEqual(read.call_count, 14)
+        self.assertEqual(page["rows"], [*all_rows[:13], old])
+        self.assertEqual(self.request(before=page["before"])["rows"], all_rows[13:])
+        self.assertEqual(self.request(limit=2, pinned=wanted, query="你好")["rows"], all_rows[:2])
+        self.assertEqual(self.request(pinned=wanted, agent="claude")["rows"], [])
+        (self.other / ".git").mkdir()
+        self.assertEqual(self.request(pinned=wanted, scope="project", cwd=str(self.other))["rows"], [])
+
     def test_only_a_local_click_wakes_a_warm_identity_check(self):
         signal = self.home / "data" / ("loopy-sessions-jump-" + sid(1))
         script = self.home / "mods/loopy-sessions/sessions.py"

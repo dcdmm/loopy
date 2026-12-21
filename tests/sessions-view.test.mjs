@@ -139,6 +139,60 @@ test("a failed snippet read never blocks preview or repeats on every frame", asy
   f.mod.close();
 });
 
+test("pinning from History keeps 12 Recent rows, excludes duplicates and survives reopening per environment", async () => {
+  const storage = new Map();
+  const recent = Array.from({ length: 12 }, (_, i) => ({ ...first, key: "k" + i, id: "id" + i }));
+  const read = req => {
+    const rows = req.limit && !req.pinned ? recent : [...recent, second];
+    return { rows: rows.filter(r => !req.agent || r.agent === req.agent) };
+  };
+  const f = fixture(read, storage);
+  f.paint(); await f.settle(); f.paint();
+  f.click("sessions-history"); await f.settle(); f.paint();
+  f.right("two"); f.click("session-pin");
+  assert.equal(f.mod.rows[0].group, "Today");
+  assert.equal(f.mod.rows.at(-1).key, "two");
+  f.click("sessions-recent"); await f.settle(); f.paint();
+  assert.deepEqual(Array.from(f.requests.at(-1).pinned), ["two"]);
+  const keys = ["pinned", "two", "recent", ...recent.map(r => r.key)];
+  assert.deepEqual(Array.from(f.mod.rows, r => r.key), keys);
+  f.hover(48); assert.equal(f.mod.hoverKey, "two");
+  f.hover(85); assert.equal(f.mod.hoverKey, null);
+  assert.ok(!JSON.stringify([...storage]).includes(second.title));
+  assert.ok(!JSON.stringify([...storage]).includes(second.cwd));
+  f.mod.close();
+  const g = fixture(read, storage);
+  g.paint(); await g.settle(); g.paint();
+  assert.deepEqual(Array.from(g.mod.rows, r => r.key), keys);
+  g.click("sessions-filter"); g.click("filter-codex"); await g.settle(); g.paint();
+  assert.deepEqual(Array.from(g.mod.rows, r => r.key), recent.map(r => r.key));
+  g.click("sessions-filter"); g.click("filter-null"); await g.settle(); g.paint();
+  g.right("two"); assert.ok(g.labels.includes("Unpin"));
+  for (const where of [{ key: "windows", windows: true }, { key: "wsl2", wsl: "Other" }]) {
+    g.move(where); g.paint(); await g.settle();
+    assert.equal(g.mod.pinned.size, 0);
+  }
+  g.mod.close();
+});
+
+test("pins stay in pin order, unpin returns to normal order and Done is mutually exclusive", async () => {
+  const f = fixture();
+  f.paint(); await f.settle(); f.paint();
+  const act = (key, id = "session-pin") => { f.right(key); f.click(id); };
+  act("one"); act("two");
+  assert.deepEqual(Array.from(f.mod.rows, r => r.key), ["pinned", "two", "one"]);
+  act("one", "session-toggle");
+  assert.deepEqual(Array.from(f.mod.rows, r => r.key), ["pinned", "two", "done"]);
+  f.pick("done"); f.paint(); act("one");
+  assert.equal(f.mod.done.size, 0);
+  assert.deepEqual(Array.from(f.mod.rows, r => r.key), ["pinned", "one", "two"]);
+  act("one"); act("two");
+  assert.deepEqual(Array.from(f.mod.rows, r => r.key), ["one", "two"]);
+  assert.deepEqual(f.launches, []);
+  assert.deepEqual(f.jumps, []);
+  f.mod.close();
+});
+
 test("Done survives reopening, is environment-scoped and preserves the actual history", async () => {
   const storage = new Map();
   const f = fixture(undefined, storage);
@@ -190,6 +244,9 @@ test("a failed local write does not hide the row", async () => {
   assert.equal(f.mod.done.size, 0);
   assert.equal(f.mod.rows[0].key, first.key);
   assert.match(f.mod.error, /save/);
+  f.right(first.key); f.click("session-pin");
+  assert.equal(f.mod.pinned.size, 0);
+  assert.equal(f.mod.rows[0].key, first.key);
   f.mod.close();
 });
 
