@@ -125,6 +125,7 @@ class PeerTests(unittest.TestCase):
         self.assertIn("--wait", packet)
         self.assertIn("--if", packet)
         self.assertIn(f"[Loopy request {reply['request']}]", packet[-1])
+        self.assertIn("from codex t1", packet[-1])
         self.assertTrue(packet[-1].endswith("question"))
 
     def test_blocked_early_or_wrong_turn_does_not_expose_history(self):
@@ -136,11 +137,19 @@ class PeerTests(unittest.TestCase):
                     peers.ask(self.source, self.target, "question")
                 answer.assert_not_called()
 
+    def test_peer_switch_after_desktop_confirmation_cannot_receive_a_delegation(self):
+        with self.assertRaises(peers.PeerError):
+            peers.ask(self.source, self.target, "check", expected_turn=4)
+        with patch.object(peers.live_sessions, "running", return_value={"t2": {"id": "other"}}), \
+                self.assertRaises(peers.PeerError):
+            peers.ask(self.source, self.target, "check", expected_turn=7, expected_id="original")
+        self.assertFalse(any(a[0] == "send" for a in self.calls))
+
     def test_cannot_return_results_to_a_different_source_or_reuse_a_done_turn(self):
         self.terms["t2"]["status"]["state"] = "done"
         with self.assertRaises(peers.PeerError):
             peers.ask(self.source, self.target, "question", completed_turn=6)
-        def race(*args):
+        def race(*args, **kwargs):
             self.terms["t1"]["foreground"]["pid"] += 1
             return "private"
         with patch.object(peer_result, "answer", race), self.assertRaisesRegex(peers.PeerError, "changed"):

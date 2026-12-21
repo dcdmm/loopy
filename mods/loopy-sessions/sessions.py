@@ -250,6 +250,10 @@ def wait_for_click(gate):
 
 def request(req, home):
     mode = req.get("op")
+    if mode == "peer-answer":
+        from peer_result import answer
+        text = answer(home, req.get("agent"), req.get("token"), req.get("since"), expected_id=req.get("id"))
+        return {"answer": text if text and len(text) <= 10000 else None}
     if mode == "list":
         return scan(req, home)
     if mode == "latest":

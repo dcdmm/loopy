@@ -120,7 +120,8 @@ def invocation(source):
     # executed by this script. Keep message data entirely out of it.
     path = str(Path(__file__).resolve())
     if os.name == "nt":
-        return "py -3 -I -B -S -X utf8 '" + path.replace("'", "''") + "' " + source
+        python = str(sys.executable).replace("'", "''")
+        return "& '" + python + "' -I -B -S -X utf8 '" + path.replace("'", "''") + "' " + source
     return "python3 -I -B -S -X utf8 " + shlex.quote(path) + " " + source
 
 
@@ -174,17 +175,26 @@ def send(source, target, text, *, reply=False):
     return {"from": me["address"], "to": peer["address"], "delivered": True, "turn": receipt["turn"]}
 
 
-def ask(source, target, text, *, completed_turn=None):
+def ask(source, target, text, *, completed_turn=None, expected_turn=None, expected_id=None):
     import peer_result
+    me, term, peer = pair(source, target, text, completed_turn)
     token = secrets.token_hex(16)
     body = (f"[Loopy request {token}]\n"
-            "One delegated task. Answer here in your final response. Loopy returns only this answer to "
+            f"One task from {me['agent']} {me['address']}. Answer here in your final response. Loopy returns only this answer to "
             "the caller. Do not send messages, delegate further, or expose secrets. Read only unless the "
             "user explicitly authorized changes.\n\n" + text)
-    me, term, peer = pair(source, target, text, completed_turn)
     turn = term.get("turn")
     if type(turn) is not int or turn < 0:
         raise PeerError("Cannot verify the recipient's turn. Nothing sent.")
+    if expected_turn is not None and turn != expected_turn:
+        raise PeerError("The recipient started another turn. Nothing sent.")
+    if expected_id is not None:
+        running = live_sessions.running([{**term, "agent": peer["agent"]}])
+        if running.get(peer["address"], {}).get("id") != expected_id:
+            raise PeerError("The selected conversation changed. Nothing sent.")
+        _, current, _ = pair(source, target, text, completed_turn)
+        if current.get("turn") != turn:
+            raise PeerError("The recipient started another turn. Nothing sent.")
     since = time.time_ns() // 1_000_000
     receipt = deliver(peer, body, wait=True)
     end = receipt.get("wait") or {}
@@ -198,7 +208,7 @@ def ask(source, target, text, *, completed_turn=None):
     for pause in (0, .25, .75, 1.5):
         if pause:
             time.sleep(pause)
-        answer = peer_result.answer(Path.home(), peer["agent"], token, since)
+        answer = peer_result.answer(Path.home(), peer["agent"], token, since, expected_id=expected_id)
         if answer:
             break
     if not answer:
@@ -219,12 +229,16 @@ def main():
     for verb in ("send", "reply", "ask"):
         command = commands.add_parser(verb)
         if verb == "ask":
-            command.add_argument("--completed-turn", type=int, help="Exact finished turn confirmed in the dialog")
+            turn = command.add_mutually_exclusive_group()
+            turn.add_argument("--completed-turn", type=int, help="Exact finished turn confirmed in the dialog")
+            turn.add_argument("--expected-turn", type=int)
+            command.add_argument("--expected-id")
         command.add_argument("target")
         command.add_argument("text")
     args = parser.parse_args()
     if args.action == "ask":
-        return ask(args.source, args.target, args.text, completed_turn=args.completed_turn)
+        return ask(args.source, args.target, args.text, completed_turn=args.completed_turn,
+                   expected_turn=args.expected_turn, expected_id=args.expected_id)
     if args.action in ("send", "reply"):
         return send(args.source, args.target, args.text, reply=args.action == "reply")
     return discover(args.source)

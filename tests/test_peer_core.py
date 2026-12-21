@@ -50,7 +50,7 @@ def receive():
         data.extend(char)
 
 
-def fixture(agent, session):
+def fixture(agent, session, scenario):
     import tty
 
     home = Path.cwd()
@@ -61,7 +61,7 @@ def fixture(agent, session):
     print("\033[?2004h", end="", flush=True)
     report(agent, "idle")
     publish(home / f"{agent}.json", os.environ["HC_TERMINAL_ID"])
-    if agent == "codex":
+    if agent == "codex" and scenario == "direct":
         for action in ("list", "send", "ask"):
             request = home / f"{action}.request"
             wait_for(request.exists, 60)
@@ -71,13 +71,30 @@ def fixture(agent, session):
             run = subprocess.run([Path(sys.executable).resolve(), *PYTHON_FLAGS, TOOL, *args],
                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=45)
             publish(home / f"{action}.result", [run.returncode, run.stdout, run.stderr])
+    elif agent == "codex":
+        # Ordinary Codex without --no-daemon. It can author a question, but
+        # never launches peers.py or hc. Only the desktop transports it.
+        sid = str(uuid.uuid4())
+        log = home / ".codex/sessions" / f"rollout-{sid}.jsonl"
+        log.parent.mkdir(parents=True)
+        with log.open("x", encoding="utf-8") as stream:
+            meta = {"id": sid, "cwd": str(home)}
+            print(json.dumps({"type": "session_meta", "payload": meta}), file=stream)
+            for answer in ("请核查 " + uuid.uuid4().hex, "已收到"):
+                message = receive()
+                report(agent, "working")
+                time.sleep(0.15)
+                for role, text in (("user_message", message), ("agent_message", answer)):
+                    print(json.dumps({"type": "event_msg", "payload": {"type": role, "message": text}}),
+                          file=stream, flush=True)
+                report(agent, "done")
     else:
         sid = str(uuid.uuid4())
         log = home / ".pi/agent/sessions/project" / f"day_{sid}.jsonl"
         log.parent.mkdir(parents=True)
         with log.open("x", encoding="utf-8") as stream:
             print(json.dumps({"type": "session", "id": sid, "cwd": str(home)}), file=stream)
-            for state in ("idle", "done"):
+            for state in (("idle", "done") if scenario == "direct" else ("done",)):
                 message = receive()
                 report("pi", "working")
                 time.sleep(0.15)
@@ -126,11 +143,11 @@ class PeerCoreTest(unittest.TestCase):
         self.assertEqual(state["live"], 0)
         self.addCleanup(self.stop)
 
-    def launch(self, agent):
+    def launch(self, agent, scenario="direct"):
         fake = self.home / agent
         fake.symlink_to(sys.executable)
         self.cli("run", "--bg", "--no-parent", "--cwd", self.home, "--json", "--",
-                 fake, *PYTHON_FLAGS, HERE, "--fixture", agent, self.home.name)
+                 fake, *PYTHON_FLAGS, HERE, "--fixture", agent, self.home.name, scenario)
         ready = self.home / f"{agent}.json"
         wait_for(ready.exists)
         address = json.loads(ready.read_text())
@@ -173,6 +190,29 @@ class PeerCoreTest(unittest.TestCase):
         self.assertEqual((reply["from"], reply["to"]), (sent["to"], sent["from"]))
         self.assertNotEqual(reply["answer"], old["content"])
         self.assertEqual(reply["answer"], final["content"])
+
+    def test_desktop_relay_without_no_daemon(self):
+        node = shutil.which("node")
+        self.assertIsNotNone(node, "Install Node.js to run the desktop relay test")
+        source, target = self.launch("codex", "relay"), self.launch("pi", "relay")
+        task = "只给发起方的背景 " + uuid.uuid4().hex
+        run = subprocess.run([node, HERE.parent / "helpers/peer-relay.mjs", sys.executable, source, target, task],
+                             cwd=self.home, env=self.env, stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=45)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        codex, = (self.home / ".codex/sessions").glob("*.jsonl")
+        pi, = (self.home / ".pi/agent/sessions/project").glob("*.jsonl")
+        # The last leg submits for review without waiting for a summary.
+        wait_for(lambda: len(codex.read_text().splitlines()) == 5)
+        start, question, returned, _ = [json.loads(s)["payload"]["message"]
+                                        for s in codex.read_text().splitlines()[1:]]
+        received, answer = [json.loads(s)["message"]["content"] for s in pi.read_text().splitlines()[1:]]
+        self.assertIn(task, start)
+        self.assertNotIn(task, received)
+        self.assertIn(question, received)
+        self.assertIn("[Loopy result from pi " + target.split(".")[0] + "]", returned)
+        self.assertIn(answer, returned)
+        self.assertNotIn(question, returned)
 
 
 if __name__ == "__main__":

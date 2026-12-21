@@ -366,6 +366,9 @@ test("Running is immediate without a history reader and sends only an explicit t
     assert.deepEqual({ ...spec.props.agentMessage.target }, {
       agent: "codex", address: "t1", pid: 77, created: 300, foreground: 99, name: "Reviewer",
     });
+    f.right(key); f.click("session-delegate");
+    assert.deepEqual(f.overlays[1].props.agentMessage.initiator, spec.props.agentMessage.target);
+    assert.equal(f.overlays[1].props.agentMessage.target, undefined);
     assert.deepEqual(f.jumps, []);
     f.host.panes = [{ terminal: "t1", pane: "p5" }];
     f.pick(key);

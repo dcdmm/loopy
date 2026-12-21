@@ -34,13 +34,26 @@ function dialog(options = {}) {
     return el;
   }
   const { AgentMessage } = functionsFrom(mod("message"), {
+    ...functionsFrom(mod("delegate"), {
+      appHome: () => "C:\\Users\\Loopy Test\\.config\\herdr-app",
+      exec: async (exe, args) => {
+        if (exe === "py") return { code: 0, stdout: "1\n" };
+        assert.equal(exe, "wslpath");
+        assert.equal(args[0], "-u");
+        return { code: 0, stdout: "/mnt/c" + args[1].slice(2).replaceAll("\\", "/") };
+      },
+    }, ["delegatePrompt", "peerCommand"]),
     ...functionsFrom(mod("reader"), {}, ["agents", "liveRows", "identities"]),
+    startRelay: options.relay,
     checking: () => false, window: () => ({ platform: "windows" }), settings: () => settings,
     localTerminals: () => terminals, closeOverlay: id => closed.push(id), notify: info => notices.push(info),
     read: async (_, req) => { reads.push(plain(req)); return options.read?.(req) ?? { running }; },
     hc: async args => {
       cli.push(plain(args));
-      if (args[0] === "get") return { code: 0, stdout: JSON.stringify(core) };
+      if (args[0] === "get") {
+        await Promise.resolve();
+        return { code: 0, stdout: JSON.stringify(options.cores?.[args[2]] ?? core) };
+      }
       return options.send?.() ?? { code: 0, stdout: '{"turn":0,"started":true}' };
     },
     TextareaState: { new: opts => { state.text = opts.value ?? ""; return input; } },
@@ -114,6 +127,86 @@ test("closing or switching while verifying cannot deliver to a different target"
 });
 
 const message = { text: "const 你好 = 1;\n  // 💡", source: "index.js:26" };
+
+function delegate(windows = false, relay) {
+  const caller = { ...target, id: undefined, foreground: { pid: 456, name: "codex" } };
+  const peer = { address: "t8", agent: "pi", pid: 201, created: 301, foreground: { pid: 401, name: "pi" } };
+  const terminals = [caller, peer];
+  const cores = Object.fromEntries(terminals.map(t => [t.address, { ...t, state: "live", created_ms: t.created,
+    status: { app: t.agent, state: "idle" }, turn: 3 }]));
+  cores.t7.foreground.argv = relay ? ["codex"] : ["codex", "--no-daemon"];
+  const f = dialog({ message: { initiator: { ...target, id: undefined } }, terminals, cores, windows, relay });
+  assert.deepEqual(f.view.options.map(o => o.address).join(","), "t8");
+  assert.ok(!f.clicks.has("message-to-t7"));
+  f.click("message-to-t8");
+  f.type("让 Pi 检查我刚才做的修改，汇总结果。");
+  return { ...f, cores };
+}
+
+test("Delegate asks the initiating agent to invoke the chosen peer and review the actual answer", async () => {
+  for (const windows of [true, false]) {
+    const f = delegate(windows);
+    assert.deepEqual(f.cli, []);
+    f.submit(false); assert.deepEqual(f.cli, []);
+    f.submit(); f.submit(); await f.settle();
+    assert.deepEqual(f.cli.slice(0, 2), [["get", "--json", "t8"], ["get", "--json", "t7"]]);
+    assert.deepEqual(f.cli[2].slice(0, -1), ["send", "--json", "--if", "idle", "--", "t7"]);
+    const prompt = f.cli[2].at(-1);
+    assert.match(prompt, /Local peers include pi t8\. Contact only t8/);
+    assert.match(prompt, /t7\.codex\.123\.123456\.456 ask --expected-turn 3 t8\.pi\.201\.301\.401 --/);
+    assert.match(prompt, /t7\.codex\.123\.123456\.456 list/);
+    assert.ok(prompt.includes(windows ? "py -3 -I" : "python3 -I"));
+    assert.ok(prompt.endsWith(f.state.text));
+    assert.equal(f.cli.length, 3);
+    assert.deepEqual(f.closed, ["sheet"]);
+  }
+});
+
+test("no delegate on stale endpoints, stalled CLI, lost host or modified task", async () => {
+  for (const change of [f => f.cores.t7.foreground.name = "bash", f => f.cores.t8.status.state = "blocked",
+    f => f.cores.t7.status.state = "working", f => f.cores.t8.pid++, f => f.settings.wsl = "other",
+    f => f.type("new task"), f => f.view.close()]) {
+    const f = delegate();
+    f.submit(); change(f); await f.settle();
+    assert.ok(!f.cli.some(a => a[0] === "send"));
+  }
+});
+
+test("only an extra explicit click can continue the same completed delegation turn", async () => {
+  const f = delegate();
+  f.cores.t8.status.state = "done";
+  f.submit(); await f.settle(); f.paint();
+  assert.match(f.view.error, /completed/i);
+  f.submit(); await f.settle();
+  assert.equal(f.cli.length, 2);
+  f.cores.t8.turn++;
+  f.click("message-send"); await f.settle(); f.paint();
+  assert.ok(!f.cli.some(a => a[0] === "send"));
+  f.click("message-send"); await f.settle();
+  assert.equal(f.cli.at(-1).at(-2), "t7");
+  assert.match(f.cli.at(-1).at(-1), /ask --completed-turn 4 t8\.pi/);
+  assert.ok(!f.cli.flat().includes("--force"));
+});
+
+test("a Codex terminal without --no-daemon uses the desktop relay without typing a tool command", async () => {
+  for (const accepted of [true, false]) {
+    const requests = [];
+    const f = delegate(false, (...args) => { requests.push(args); return accepted; });
+    f.submit(); await f.settle();
+    assert.equal(requests.length, 1);
+    const [,where,from,to,text,snapshot,check] = requests[0];
+    assert.equal(where.wsl, "Ubuntu");
+    assert.equal(from.address, "t7");
+    assert.equal(to.address, "t8");
+    assert.equal(text, f.state.text);
+    assert.equal(snapshot.t7.turn, 3);
+    assert.equal((await check(to, 3)).status, "idle");
+    f.cores.t8.turn++;
+    await assert.rejects(check(to, 3));
+    assert.ok(f.cli.every(a => a[0] === "get"));
+    assert.equal(f.closed.length, accepted ? 1 : 0);
+  }
+});
 
 test("a selection opens an editable draft, requires a target, and sends only the edited text", async () => {
   for (const windows of [true, false]) {
