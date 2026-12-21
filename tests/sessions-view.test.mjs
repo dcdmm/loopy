@@ -14,10 +14,11 @@ const pending = () => {
 };
 
 // Step delayed input and double-click handlers without any wall-clock timers.
-function fixture(read) {
+function fixture(read, storage = new Map()) {
   const { cx, settle } = events();
+  cx.stop_propagation = () => {};
   const timers = new Set(), nodes = new Map(), inputEvents = {}, requests = [], launches = [], jumps = [], terminals = [];
-  let where = { key: "wsl", cwd: first.cwd }, query = "", pick;
+  let where = { key: "wsl", wsl: "Ubuntu", cwd: first.cwd }, query = "", pick, right;
   cx.timer.after = (delay, action) => {
     const task = { delay, action, cancel: () => timers.delete(task) };
     timers.add(task);
@@ -33,6 +34,7 @@ function fixture(read) {
       if (method === "when" && args[0]) args[1](el);
       if (method === "on_click") nodes.set(id, args[0]);
       if (method === "on_item_click") pick = args[0];
+      if (method === "on_item_secondary_click") right = args[0];
       return el;
     } });
     return el;
@@ -40,6 +42,7 @@ function fixture(read) {
   const scroll = { height: 150, offset: () => ({ y: 0 }), viewport_size: () => ({ height: scroll.height }),
     scroll_to_item() {}, release() {} };
   const mod = view(main, {
+    localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     ...functionsFrom(reader, {}, ["agents", "reference", "liveRows", "identities"]), checking: () => false,
     location: () => where, localTerminals: () => terminals.slice(),
     launch: (_, item, result) => result.address ? jumps.push(result.address) : launches.push(item.key),
@@ -59,8 +62,82 @@ function fixture(read) {
   const paint = () => { nodes.clear(); mod.render(cx); };
   const click = id => { nodes.get(id)({}, cx); paint(); };
   return { mod, paint, click, pick: key => pick(key, cx), expire, settle, input, requests, jumps, launches, nodes, timers, terminals,
-    move(to) { where = to; } };
+    move(to) { where = to; }, right(key) { right(key, {}, cx); paint(); } };
 }
+
+test("Done survives reopening, is environment-scoped and preserves the actual history", async () => {
+  const storage = new Map();
+  const f = fixture(undefined, storage);
+  f.paint(); await f.settle(); f.paint();
+  f.right(first.key); f.click("session-toggle");
+  assert.deepEqual(Array.from(f.mod.rows, row => row.key), ["two", "done"]);
+  assert.equal(f.mod.rows.at(-1).count, 1);
+  assert.equal(f.requests.length, 1);
+  assert.ok(!JSON.stringify([...storage]).includes(first.title));
+  assert.ok(!JSON.stringify([...storage]).includes(first.cwd));
+  f.click("sessions-history"); await f.settle();
+  assert.ok(f.mod.rows.some(row => row.key === first.key));
+  f.mod.close();
+  const g = fixture(undefined, storage);
+  g.paint(); await g.settle(); g.paint();
+  assert.equal(g.mod.rows[0].key, "two");
+  g.move({ key: "windows", windows: true, cwd: "C:/Test" });
+  g.paint(); await g.settle();
+  assert.equal(g.mod.rows[0].key, first.key);
+  g.move({ key: "wsl", wsl: "Ubuntu", cwd: first.cwd });
+  g.paint(); await g.settle(); g.paint();
+  g.pick("done"); g.paint();
+  assert.equal(g.mod.rows.at(-1).key, first.key);
+  g.right(first.key); g.click("session-toggle");
+  assert.equal(g.mod.rows[0].key, first.key);
+  assert.equal(g.mod.done.size, 0);
+  assert.deepEqual(g.launches, []);
+  g.mod.close();
+});
+
+test("right-click preview works on running sessions, and moving to Done never stops a terminal", async () => {
+  const f = fixture(req => req.op === "running" ? { running } : undefined);
+  f.terminals.push(liveTerminal);
+  f.paint(); await f.settle(); f.paint();
+  f.right(first.key); f.click("session-preview"); f.expire(); await f.settle(); f.paint();
+  f.click("session-mark");
+  assert.equal(f.mod.preview, null);
+  assert.equal(f.mod.rows.at(-1).count, 1);
+  assert.deepEqual(f.jumps, []);
+  assert.deepEqual(f.launches, []);
+  assert.equal(f.mod.live.size, 1);
+  f.mod.close();
+});
+
+test("a failed local write does not hide the row", async () => {
+  const f = fixture(undefined, { get() {}, set() { throw Error("unavailable"); } });
+  f.paint(); await f.settle(); f.paint();
+  f.right(first.key); f.click("session-toggle");
+  assert.equal(f.mod.done.size, 0);
+  assert.equal(f.mod.rows[0].key, first.key);
+  assert.match(f.mod.error, /save/);
+  f.mod.close();
+});
+
+test("expanding Done finds older pages and a restored conversation remains in Recent after reopening", async () => {
+  const storage = new Map();
+  const page = Array.from({ length: 100 }, (_, i) => ({ ...first, key: String(i), id: "session_" + i, updated: Date.now() - 5000 }));
+  const read = req => req.before ? { rows: [second] } : { rows: page, before: ["1", "cursor"] };
+  const f = fixture(undefined, storage);
+  f.paint(); await f.settle(); f.paint();
+  f.right(second.key); f.click("session-toggle"); f.mod.close();
+  const g = fixture(read, storage);
+  g.paint(); await g.settle(); g.paint();
+  assert.equal(g.mod.rows.at(-1).key, "done");
+  assert.equal(g.requests.length, 1);
+  g.pick("done"); await g.settle(); g.paint();
+  assert.equal(g.mod.rows.at(-1).key, second.key);
+  g.right(second.key); g.click("session-toggle"); g.mod.close();
+  const h = fixture(read, storage);
+  h.paint(); await h.settle();
+  assert.equal(h.mod.rows[0].key, second.key);
+  h.mod.close();
+});
 
 test("date buckets use local calendar boundaries across a year change", () => {
   const { grouped } = functionsFrom(main, { View: class {} }, ["grouped"]);

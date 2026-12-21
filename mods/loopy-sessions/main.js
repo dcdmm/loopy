@@ -12,6 +12,7 @@ const logo = (agent, t) => {
 };
 const pad = value => String(value).padStart(2, "0");
 const GROUP_HEIGHT = 30, ROW_HEIGHT = 44, RECENT_LIMIT = 12;
+const sessionId = row => row.agent + "/" + row.id;
 const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const day = date => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000;
 
@@ -92,7 +93,8 @@ export default class Sessions extends View {
     this.generation++;
     this.timer?.cancel();
     this.timer = null;
-    this.preview = this.click = this.more = this.error = null;
+    this.preview = this.click = this.more = this.error = this.menu = null;
+    this.doneOpen = false;
     this.expanded = this.picker = this.loading = false;
   }
 
@@ -116,6 +118,14 @@ export default class Sessions extends View {
     this.items = this.rows = [];
     this.root = null;
     if (!where || where.remote) return;
+    this.storageKey = JSON.stringify(["sessions.done", where.wsl ? "wsl:" + where.wsl : where.windows ? "windows" : "local"]);
+    this.done = new Set();
+    this.restored = new Map();
+    try {
+      const saved = JSON.parse(localStorage.getItem(this.storageKey) || "{}");
+      if (Array.isArray(saved.done)) this.done = new Set(saved.done.filter(k => typeof k === "string"));
+      if (Array.isArray(saved.restored)) this.restored = new Map(saved.restored);
+    } catch { /* A missing or damaged preference never blocks history. */ }
     this.search(cx);
   }
 
@@ -148,11 +158,60 @@ export default class Sessions extends View {
   }
 
   rebuild() {
+    this.needRecent = false;
     const watch = this.watch;
     this.live = liveRows(this.items, watch?.terminals || [], watch?.running || {}, this.where.windows);
-    this.rows = this.mode === "history" ? grouped(this.items) : this.query ? this.items
-      : this.items.filter((item, i) => i < RECENT_LIMIT || this.live.has(item.key));
+    if (this.mode === "history") this.rows = grouped(this.items);
+    else if (this.query) this.rows = this.items;
+    else {
+      const archived = [], recent = [];
+      for (const item of this.items) (this.done.has(sessionId(item)) ? archived : recent).push(item);
+      const at = row => Math.max(row.updated, this.restored.get(sessionId(row)) || 0);
+      if (this.restored.size) recent.sort((a, b) => at(b) - at(a));
+      // A restored conversation may be older than the first disk page.
+      const last = recent[RECENT_LIMIT - 1];
+      this.needRecent = !last || [...this.restored].some(([id, time]) =>
+        time >= at(last) && (!this.agent || id.startsWith(this.agent + "/")) &&
+        !recent.some(row => sessionId(row) === id));
+      this.rows = recent.filter((item, i) => i < RECENT_LIMIT || this.live.has(item.key));
+      const count = this.more ? [...this.done].filter(id => !this.agent || id.startsWith(this.agent + "/")).length
+        : archived.length;
+      this.missingDone = count > archived.length;
+      if (count) {
+        this.rows.push({ key: "done", group: "Done", count });
+        if (this.doneOpen) this.rows.push(...archived);
+      }
+    }
     this.heights = this.rows.map(r => r.group ? GROUP_HEIGHT : ROW_HEIGHT);
+  }
+
+  mark(row, cx) {
+    if (!this.current(this.generation) || this.starting) return;
+    const id = sessionId(row), done = new Set(this.done), restored = new Map(this.restored);
+    const restore = done.delete(id);
+    if (restore) {
+      restored.set(id, Date.now());
+      if (restored.size > RECENT_LIMIT) restored.delete(restored.keys().next().value);
+    } else {
+      done.add(id);
+      restored.delete(id);
+    }
+    this.menu = null;
+    try {
+      // Only provider IDs and restore times. Never store a log, prompt or path.
+      localStorage.setItem(this.storageKey, JSON.stringify({ done: [...done], restored: [...restored] }));
+    } catch {
+      this.error = "Could not save the session list.";
+      cx.notify();
+      return;
+    }
+    this.done = done;
+    this.restored = restored;
+    this.error = this.preview = this.click = null;
+    this.expanded = false;
+    this.rebuild();
+    if (restore && this.mode === "recent" && !this.query) this.scroll.scroll_to_item(0);
+    cx.notify();
   }
 
   search(cx, delay = 0) {
@@ -192,10 +251,11 @@ export default class Sessions extends View {
             this.items.push(row);
             keys.add(row.key);
           }
-          this.rebuild();
           this.more = result.before;
+          this.rebuild();
           cx.notify();
-        } while (this.more && this.items.length < target);
+        } while (this.more && (this.items.length < target || this.needRecent ||
+          (this.mode === "recent" && !this.query && this.doneOpen && this.missingDone)));
       } catch (err) {
         if (this.current(ticket)) this.error = err.message;
       } finally {
@@ -205,6 +265,17 @@ export default class Sessions extends View {
   }
 
   pick(key, cx) {
+    if (key === "done") {
+      this.doneOpen = !this.doneOpen;
+      this.preview = this.menu = this.click = null;
+      this.rebuild();
+      if (this.doneOpen) {
+        this.scroll.scroll_to_item(this.rows.findIndex(r => r.key === "done"));
+        if (this.more && this.missingDone && !this.loading) this.load(cx);
+      }
+      cx.notify();
+      return;
+    }
     const row = this.items.find(item => item.key === key);
     if (!row || this.starting) return;
     const now = Date.now();
@@ -334,10 +405,14 @@ export default class Sessions extends View {
   }
 
   row(t, row) {
+    if (row.key === "done") return h_flex().h(GROUP_HEIGHT).items_center().gap(6).px(9).rounded(4)
+      .cursor_pointer().text_size(12).text_color(t.muted).hover(s => s.bg(t.hover))
+      .child(icon(this.doneOpen ? "chevron-down" : "chevron-right", 12))
+      .child(div().flex_1().child("Done")).child(div().text_color(t.dim).child(String(row.count)));
     if (row.group) return h_flex().h(GROUP_HEIGHT).items_center().px(10).gap(9)
       .child(div().text_size(12).text_color(t.muted).font_semibold().child(row.group))
       .child(div().flex_1().h(1).bg(t.border));
-    const active = this.preview?.row.key === row.key || this.starting === row.key;
+    const active = (this.menu?.row.key || this.starting || this.preview?.row.key) === row.key;
     const live = this.live.get(row.key);
     const folder = row.cwd.split(/[\\/]/).filter(Boolean).pop() || row.cwd;
     return h_flex().h(ROW_HEIGHT).w_full().items_center().px(10).gap(9).rounded(5).cursor_pointer()
@@ -348,10 +423,26 @@ export default class Sessions extends View {
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(h_flex().gap(5).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(row.title))
+          .when((this.mode === "history" || !!this.query) && this.done.has(sessionId(row)),
+            el => el.child(icon("check", 12).text_color(t.dim)))
           .child(div().flex_none().text_size(11).text_color(t.dim).child(row.when || elapsed(row.updated)))
           .when(!!live, el => el.child(indicator(t, live.status))))
         .child(div().truncate().text_size(11.5).text_color(t.muted)
           .child(row.match || (this.mode === "recent" ? folder : agents[row.agent].label + " · " + folder))));
+  }
+
+  contextMenu(t) {
+    const { row, top } = this.menu;
+    const entry = (id, glyph, label, action) => h_flex().id(id).h(26).px(7).gap(8).items_center()
+      .rounded(4).cursor_pointer().hover(s => s.bg(t.hover)).child(icon(glyph, 14)).child(label)
+      .on_click((_e, cx) => { cx.stop_propagation(); this.menu = this.click = null; action(cx); });
+    const done = this.done.has(sessionId(row));
+    return v_flex().id("session-menu").absolute().top(top).right(10).w(168).bg(t.popover)
+      .border_1().border_color(t.border).rounded(6).shadow_md().p(4).text_size(12)
+      .on_mouse_down_out((_e, cx) => { this.menu = null; cx.notify(); })
+      .child(entry("session-preview", "file-text", "Preview", cx => this.show(row, cx)))
+      .child(entry("session-toggle", done ? "clock" : "check", done ? "Restore to Recent" : "Move to Done",
+        cx => this.mark(row, cx)));
   }
 
   list(t) {
@@ -364,8 +455,16 @@ export default class Sessions extends View {
         .when(rows.length > 0, el => el.child(div().absolute().inset_0()
           .child(v_virtual_list("session-list", rows.length, this.heights, i => rows[i].key,
             range => rows.slice(range.start, range.end).map(row => this.row(t, row)))
-            .size_full().track_scroll(this.scroll).on_item_click((key, cx) => this.pick(key, cx))))
-          .child(Scrollbar.vertical("session-list").viewport_from_layout().absolute().inset_0())))
+            .size_full().track_scroll(this.scroll).on_item_click((key, cx) => this.pick(key, cx))
+            .on_item_secondary_click((key, _e, cx) => {
+              const index = rows.findIndex(r => r.key === key);
+              if (index < 0 || rows[index].group || this.starting) return;
+              const y = this.heights.slice(0, index + 1).reduce((n, h) => n + h, 0) - this.scroll.offset().y;
+              this.menu = { row: rows[index], top: Math.max(0, Math.min(y - 5, this.scroll.viewport_size().height - 66)) };
+              cx.notify();
+            })))
+          .child(Scrollbar.vertical("session-list").viewport_from_layout().absolute().inset_0()))
+        .when(!!this.menu, el => el.child(this.contextMenu(t))))
       .when(!!this.more && !this.loading && (this.mode === "history" || !!this.query), el => el.child(button(t, "session-more", "Show more", cx => {
         if (!this.loading) { this.load(cx); cx.notify(); }
       })));
@@ -373,13 +472,18 @@ export default class Sessions extends View {
 
   details(t) {
     const { row, page, error } = this.preview;
+    const done = this.done.has(sessionId(row));
+    const compact = this.scroll.viewport_size().width < 274;
+    const label = compact && row.agent === "claude" ? "Claude" : compact && row.agent === "agy" ? "agy" : agents[row.agent].label;
     const go = start => cx => this.show(row, cx, start);
     return v_flex().flex_1().min_h(0).border_t(1).border_color(t.border).px(11).py(7).gap(5)
-      .child(h_flex().gap(6).items_center().flex_none()
+      .child(h_flex().gap(3).items_center().flex_none()
         .child(logo(row.agent, t))
-        .child(div().flex_1().truncate().min_w(0).text_size(12).font_semibold().child(agents[row.agent].label))
+        .child(div().flex_1().truncate().min_w(0).text_size(12).font_semibold().child(label))
         .child(button(t, "session-resume", this.starting ? "Opening…" : "Resume", cx => this.resume(row, cx), true)
           .tooltip("Resume or focus the running terminal"))
+        .child(button(t, "session-mark", icon(done ? "clock" : "check", 14), cx => this.mark(row, cx))
+          .tooltip(done ? "Restore to Recent" : "Move to Done"))
         .child(button(t, "session-expand", icon(this.expanded ? "minus" : "plus", 13),
           cx => { this.expanded = !this.expanded; cx.notify(); }).tooltip(this.expanded ? "Collapse preview" : "Expand preview"))
         .child(button(t, "session-close", icon("x", 13), cx => {
