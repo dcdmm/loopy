@@ -87,7 +87,7 @@ def _workspace(blob):
     return path
 
 
-def _messages(db, full):
+def _messages(db, full, latest=False):
     # Only explicit user input (19.2) and visible planner text (20.1).
     # Never pull tool results, thoughts, signatures or context into search.
     query = """SELECT step_type, step_payload FROM steps
@@ -108,12 +108,12 @@ def _messages(db, full):
             continue
         if text:
             messages.append({"role": "user" if user else "assistant", "text": text})
-            if not full:
+            if not full or latest:
                 break
     return messages[::-1]
 
 
-def read(path: Path, *, full: bool = False):
+def read(path: Path, *, full: bool = False, latest: bool = False):
     """Use checkpointed data only. SQLite must never create a WAL or SHM file."""
     try:
         if not _DATABASE.fullmatch(path.name) or not _regular(path, stat.S_ISREG):
@@ -143,6 +143,6 @@ def read(path: Path, *, full: bool = False):
                 return None
             title = " ".join(first[0]["text"][:1024].split())[:160]
             return {"id": path.stem, "cwd": cwd, "title": title,
-                    "messages": _messages(db, True) if full else first}
+                    "messages": _messages(db, True, latest) if full or latest else first}
     except (OSError, ValueError, sqlite3.Error):
         return None

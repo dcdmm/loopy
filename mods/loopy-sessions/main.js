@@ -13,7 +13,7 @@ const logo = (agent, t) => {
   return (agent === "pi" ? svg(path).text_color(t.foreground) : image(path)).size(agent === "pi" ? 19 : 15).flex_none();
 };
 const pad = value => String(value).padStart(2, "0");
-const GROUP_HEIGHT = 30, ROW_HEIGHT = 44, RECENT_LIMIT = 12;
+const GROUP_HEIGHT = 30, ROW_HEIGHT = 44, HISTORY_HEIGHT = 62, RECENT_LIMIT = 12;
 const sessionId = row => row.agent + "/" + row.id;
 const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const day = date => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000;
@@ -44,6 +44,25 @@ function grouped(items, now = new Date()) {
     rows.push({ ...item, when });
   }
   return rows;
+}
+
+// Allow two extra rows on either side. Skip body hits, which already
+// have a better snippet than the conversation's most recent turn.
+function visibleMessages(rows, heights, scroll, cache) {
+  const batch = [];
+  const first = scroll.offset().y - HISTORY_HEIGHT * 2;
+  const end = first + (scroll.viewport_size().height || 600) + HISTORY_HEIGHT * 4;
+  let y = 0, size = 0;
+  for (let i = 0; i < rows.length && y < end; i++) {
+    y += heights[i];
+    const row = rows[i];
+    if (y <= first || row.group || row.match || cache.has(row.key)) continue;
+    const ref = { ...reference(row), updated: row.updated };
+    size += JSON.stringify(ref).length;
+    if (batch.length && (batch.length === 24 || size > 20000)) break;
+    batch.push(ref);
+  }
+  return batch;
 }
 
 function button(t, id, label, action, active = false) {
@@ -100,6 +119,9 @@ export default class Sessions extends View {
     this.generation++;
     this.timer?.cancel();
     this.timer = null;
+    this.snippetTimer?.cancel();
+    this.snippetTimer = this.reading = null;
+    this.snippets = new Map();
     this.preview = this.click = this.more = this.error = this.menu = null;
     this.doneOpen = false;
     this.expanded = this.picker = this.loading = false;
@@ -190,7 +212,8 @@ export default class Sessions extends View {
         if (this.doneOpen) this.rows.push(...archived);
       }
     }
-    this.heights = this.rows.map(r => r.group ? GROUP_HEIGHT : ROW_HEIGHT);
+    const height = this.mode === "history" ? HISTORY_HEIGHT : ROW_HEIGHT;
+    this.heights = this.rows.map(r => r.group ? GROUP_HEIGHT : height);
   }
 
   mark(row, cx) {
@@ -266,6 +289,7 @@ export default class Sessions extends View {
           }
           this.more = result.before;
           this.rebuild();
+          this.queueMessages(cx);
           cx.notify();
         } while (this.more && (this.items.length < target || this.needRecent ||
           (this.mode === "recent" && !this.query && this.doneOpen && this.missingDone)));
@@ -274,6 +298,32 @@ export default class Sessions extends View {
       } finally {
         if (this.current(ticket)) { this.loading = false; cx.notify(); }
       }
+    });
+  }
+
+  queueMessages(cx, delay = 15) {
+    if (this.mode !== "history" || this.closed || this.expanded || !this.rows.length) return;
+    this.snippetTimer?.cancel();
+    const ticket = this.generation;
+    this.snippetTimer = cx.timer.after(delay, cx => {
+      this.snippetTimer = null;
+      if (!this.current(ticket) || this.reading || this.expanded) return;
+      const rows = visibleMessages(this.rows, this.heights, this.scroll, this.snippets);
+      if (!rows.length) return;
+      this.reading = true;
+      const where = this.where;
+      cx.spawn(async cx => {
+        let latest;
+        try { ({ latest } = await read(where, { op: "latest", rows })); }
+        catch { /* A stale preview must not block history or resume. */ }
+        if (!this.current(ticket)) return;
+        this.reading = false;
+        for (const row of rows) this.snippets.set(row.key, latest?.[row.key] ?? null);
+        cx.notify();
+        // The user may have scrolled during this batch. Recheck the
+        // viewport after layout instead of draining a queue of stale reads.
+        this.queueMessages(cx);
+      });
     });
   }
 
@@ -428,11 +478,15 @@ export default class Sessions extends View {
     const active = (this.menu?.row.key || this.starting || this.preview?.row.key) === row.key;
     const live = this.live.get(row.key);
     const folder = row.cwd.split(/[\\/]/).filter(Boolean).pop() || row.cwd;
-    return h_flex().h(ROW_HEIGHT).w_full().items_center().px(10).gap(9).rounded(5).cursor_pointer()
+    const history = this.mode === "history";
+    const last = this.snippets.get(row.key);
+    const summary = row.match || (last ? (last.role === "user" ? "You · " : "") + last.text : "");
+    return h_flex().h(history ? HISTORY_HEIGHT : ROW_HEIGHT).w_full().items_center().px(10).gap(9).rounded(5).cursor_pointer()
       .when(active, el => el.relative().bg(t.raised)
         .child(div().absolute().left(0).top(7).bottom(7).w(2).rounded(1).bg(t.accent)))
       .hover(s => s.bg(t.hover))
-      .child(logo(row.agent, t))
+      .child(h_flex().size(19).items_center().justify_center().flex_none()
+        .when(history, el => el.self_start().mt(7)).child(logo(row.agent, t)))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(h_flex().gap(5).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground)
@@ -441,8 +495,9 @@ export default class Sessions extends View {
             el => el.child(icon("check", 12).text_color(t.dim)))
           .child(div().flex_none().text_size(11).text_color(t.dim).child(row.when || elapsed(row.updated)))
           .when(!!live, el => el.child(indicator(t, live.status))))
-        .child(div().truncate().text_size(11.5).text_color(t.muted)
-          .child(row.match || (this.mode === "recent" ? folder : agents[row.agent].label + " · " + folder))));
+        .when(history, el => el.child(div().h(16).truncate().text_size(12).text_color(t.muted).child(summary)))
+        .child(div().truncate().text_size(11.5).text_color(history ? t.dim : t.muted)
+          .child(history ? agents[row.agent].label + " · " + folder : row.match || folder)));
   }
 
   contextMenu(t) {
@@ -464,7 +519,10 @@ export default class Sessions extends View {
     const empty = this.loading ? (this.query ? "Searching…" : "Loading…")
       : this.error ? "" : this.query ? "No matching sessions" : "No sessions";
     return v_flex().flex_1().min_h(0).px(5)
-      .child(div().relative().flex_1().min_h(0)
+      .child(div().id("sessions-viewport").relative().flex_1().min_h(0)
+        .on_size_change((_size, cx) => this.queueMessages(cx))
+        .on_scroll_wheel((_e, cx) => this.queueMessages(cx, 90))
+        .on_mouse_up("left", (_e, cx) => this.queueMessages(cx))
         .when(!rows.length, el => el.child(div().px(10).pt(14).text_size(12).text_color(t.dim).child(empty)))
         .when(rows.length > 0, el => el.child(div().absolute().inset_0()
           .child(v_virtual_list("session-list", rows.length, this.heights, i => rows[i].key,

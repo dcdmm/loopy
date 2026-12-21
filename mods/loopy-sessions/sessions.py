@@ -91,20 +91,21 @@ def inventory(home, agents):
             continue
 
 
-def read(agent, path, sql, full=False):
+def read(agent, path, sql, full=False, *, latest=False):
     if sql:
         if not full:
             return sql
-        item = codex_store.read(sql, full=True)
+        item = codex_store.read(sql, full=True, latest=latest)
         if item and item.get("messages"):
             return item
-        legacy = json_store.read(agent, path, full=True) if path else None
+        legacy = json_store.read(agent, path, full=True, latest=latest) if path else None
         if legacy and legacy["id"] == sql["id"]:
             return {**sql, "messages": legacy["messages"]}
-        return codex_store.read(sql)
+        # An index-only thread has a first prompt, but no verified last turn.
+        return None if latest else codex_store.read(sql)
     if agent == "agy":
-        return agy_store.read(path, full=full)
-    return json_store.read(agent, path, full=full)
+        return agy_store.read(path, full=full, latest=latest)
+    return json_store.read(agent, path, full=full, latest=latest)
 
 
 def snippet(agent, path, sql, needle):
@@ -196,6 +197,9 @@ def request(req, home):
     mode = req.get("op")
     if mode == "list":
         return scan(req, home)
+    if mode == "latest":
+        from latest import batch
+        return batch(req, home, inventory, read, local, clean)
     if mode == "running":
         from live_sessions import running
         matches = running(req.get("terminals", []), home=home)

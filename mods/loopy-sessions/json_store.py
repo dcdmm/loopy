@@ -99,6 +99,29 @@ def _lines(fp, size, metadata=False):
             partial = not complete
 
 
+def _tail_lines(fp, size):
+    """Walk backwards in small blocks, skipping oversized and partial lines."""
+    floor = max(0, size - SCAN)
+    suffix = b""
+    while size > floor:
+        start = max(floor, size - 32768)
+        fp.seek(start)
+        block = fp.read(size - start)
+        if len(block) != size - start:
+            return
+        size = start
+        lines = block.split(b"\n")
+        for i in range(len(lines) - 1, -1, -1):
+            if suffix is not None:
+                suffix = lines[i] + suffix if len(lines[i]) + len(suffix) <= HEAD else None
+            if i:
+                if suffix:
+                    yield suffix
+                suffix = b""
+    if not floor and suffix:
+        yield suffix
+
+
 def _record(raw):
     try:
         row = json.loads(raw)
@@ -220,11 +243,12 @@ def _metadata(agent, fp, size):
         return sid, cwd, fallback, False
 
 
-def _turns(fp, size, agent, events, query):
+def _turns(fp, size, agent, events, query, latest=False):
     # Skip tool-heavy records before decoding. Escaped/non-ASCII strings
     # still need JSON decoding for exact Unicode casefold matching.
     token = query.encode()
-    for raw in _lines(fp, size):
+    lines = _tail_lines(fp, size) if latest else _lines(fp, size)
+    for raw in lines:
         if agent == "codex" and events and not (b'UserMessage' in raw or b'AgentMessage' in raw
                 or b'user_message' in raw or b'agent_message' in raw):
             continue
@@ -238,7 +262,7 @@ def _turns(fp, size, agent, events, query):
             yield msg
 
 
-def _scan(agent, path, full, query=""):
+def _scan(agent, path, full, query="", latest=False):
     if agent not in STORES or path.suffix != ".jsonl" or not _safe_parents(path):
         return
     info = path.lstat()
@@ -262,6 +286,10 @@ def _scan(agent, path, full, query=""):
             return
         title = " ".join(first["text"].split())[:240]
         item = {"id": sid, "cwd": cwd, "title": title, "messages": []}
+        if latest:
+            last = next(_turns(fp, size, agent, events, "", latest=True), None)
+            item["messages"] = [last] if last else []
+            return item
         if not full:
             return item
         turns = deque()
@@ -284,9 +312,9 @@ def _scan(agent, path, full, query=""):
             return item
 
 
-def read(agent: str, path: Path, *, full: bool = False):
+def read(agent: str, path: Path, *, full: bool = False, latest: bool = False):
     try:
-        return _scan(agent, path, full)
+        return _scan(agent, path, full, latest=latest)
     except (OSError, ValueError, OverflowError):
         return None
 

@@ -18,7 +18,7 @@ function fixture(read, storage = new Map()) {
   const { cx, settle } = events();
   cx.stop_propagation = () => {};
   const timers = new Set(), nodes = new Map(), inputEvents = {}, requests = [], launches = [], jumps = [], terminals = [];
-  let where = { key: "wsl", wsl: "Ubuntu", cwd: first.cwd }, query = "", pick, right;
+  let where = { key: "wsl", wsl: "Ubuntu", cwd: first.cwd }, query = "", pick, right, wheel;
   cx.timer.after = (delay, action) => {
     const task = { delay, action, cancel: () => timers.delete(task) };
     timers.add(task);
@@ -35,6 +35,7 @@ function fixture(read, storage = new Map()) {
       if (method === "on_click") nodes.set(id, args[0]);
       if (method === "on_item_click") pick = args[0];
       if (method === "on_item_secondary_click") right = args[0];
+      if (method === "on_scroll_wheel" && id === "sessions-viewport") wheel = args[0];
       return el;
     } });
     return el;
@@ -63,8 +64,64 @@ function fixture(read, storage = new Map()) {
   const paint = () => { nodes.clear(); mod.render(cx); };
   const click = id => { nodes.get(id)({}, cx); paint(); };
   return { mod, paint, click, pick: key => pick(key, cx), expire, settle, input, requests, jumps, launches, nodes, timers, terminals,
-    move(to) { where = to; }, right(key) { right(key, {}, cx); paint(); } };
+    move(to) { where = to; }, right(key) { right(key, {}, cx); paint(); },
+    scrollTo(y) { scroll.offset = () => ({ y }); wheel({}, cx); } };
 }
+
+test("History only fetches nearby snippets and keeps search hits and row positions", async () => {
+  const rows = Array.from({ length: 100 }, (_, i) => ({ ...first, key: String(i), id: String(i),
+    match: i === 1 ? "search hit" : "" }));
+  const f = fixture(req => {
+    if (req.op === "list") return { rows };
+    if (req.op === "latest") return { latest: { 0: { role: "assistant", text: "last reply" } } };
+  });
+  const batches = () => f.requests.filter(r => r.op === "latest").map(r => r.rows);
+  f.paint(); await f.settle(); f.paint(); f.expire(); await f.settle();
+  assert.equal(batches().length, 0);
+  f.click("sessions-history"); await f.settle(); f.paint();
+  const heights = f.mod.heights.slice();
+  f.expire(); await f.settle(); f.paint();
+  assert.deepEqual(Array.from(batches()[0], r => r.key), ["0", "2", "3"]);
+  assert.ok(batches()[0].every(r => !("title" in r) && !("match" in r) && r.updated === first.updated));
+  assert.equal(f.mod.snippets.get("0").text, "last reply");
+  assert.deepEqual(f.mod.heights, heights);
+  f.scrollTo(0); f.expire(); await f.settle();
+  assert.equal(batches().length, 1);
+  f.scrollTo(600); f.scrollTo(1000); f.scrollTo(4550); f.expire(); await f.settle();
+  assert.equal(batches().length, 2);
+  assert.ok(batches()[1].length && batches()[1].every(r => +r.key >= 70 && +r.key < 78));
+  f.mod.scroll.height = 6000;
+  f.scrollTo(0); f.expire(); await f.settle();
+  assert.equal(batches()[2].length, 24);
+  f.mod.close();
+});
+
+test("late snippets are discarded after leaving History or switching projects", async () => {
+  for (const project of [false, true]) {
+    const gate = pending();
+    const f = fixture(req => req.op === "latest" ? gate.promise : undefined);
+    f.paint(); f.click("sessions-history"); await f.settle(); f.paint(); f.expire();
+    assert.equal(f.requests.at(-1).op, "latest");
+    if (project) { f.move({ key: "other", cwd: "/other" }); f.paint(); }
+    else f.click("sessions-recent");
+    gate.resolve({ latest: { one: { role: "user", text: "previous project" } } });
+    await f.settle(); f.paint();
+    assert.equal(f.mod.snippets.size, 0);
+    assert.ok(!f.mod.reading);
+    f.mod.close();
+  }
+});
+
+test("a failed snippet read never blocks preview or repeats on every frame", async () => {
+  const f = fixture(req => { if (req.op === "latest") throw Error("not available"); });
+  f.paint(); f.click("sessions-history"); await f.settle(); f.paint();
+  for (let i = 0; i < 3; i++) { f.scrollTo(0); f.expire(); await f.settle(); f.paint(); }
+  assert.equal(f.requests.filter(r => r.op === "latest").length, 1);
+  assert.equal(f.mod.error, null);
+  f.pick(first.key); f.expire(); await f.settle();
+  assert.equal(f.mod.preview.page.total, 1);
+  f.mod.close();
+});
 
 test("Done survives reopening, is environment-scoped and preserves the actual history", async () => {
   const storage = new Map();

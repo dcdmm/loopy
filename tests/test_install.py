@@ -120,8 +120,8 @@ class SessionsInstallTests(HerdrProfile):
         installer.install(self.app, upgrade=True)
         self.assertEqual(json.loads((self.app / layout).read_bytes()), json.loads((installer.ROOT / layout).read_bytes()))
         manifest = json.loads((self.app / installer.MANIFEST).read_bytes())["files"]
-        for name in ("main.js", "reader.js", "mod.json", "sessions.py", "json_store.py", "codex_store.py",
-                     "live_sessions.py", "agy_store.py"):
+        for name in ("main.js", "reader.js", "names.js", "mod.json", "sessions.py", "json_store.py",
+                     "codex_store.py", "live_sessions.py", "agy_store.py", "latest.py"):
             path = "mods/loopy-sessions/" + name
             self.assertEqual(installer.fingerprint(self.app / path), manifest[path])
         self.assertEqual({path: (self.app / path).read_bytes() for path in settings}, settings)

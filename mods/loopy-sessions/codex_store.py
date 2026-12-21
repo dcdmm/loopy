@@ -92,7 +92,7 @@ def records(home: Path):
         return
 
 
-def _messages(db, sid):
+def _messages(db, sid, latest=False):
     # The separate user-message index and the turn's final answer pointer
     # avoid reading tool payloads, hidden context and intermediate commentary.
     if not _columns(db, "thread_items"):
@@ -131,18 +131,18 @@ def _messages(db, sid):
             continue
         if text:
             result.append({"role": role, "text": text})
-            if len(result) == _LIMIT:
+            if latest or len(result) == _LIMIT:
                 break
     result.reverse()
     return result
 
 
-def read(item: dict, full: bool = False):
+def read(item: dict, full: bool = False, *, latest: bool = False):
     result = {field: item[field] for field in ("id", "title", "cwd", "updated")}
-    if not full:
+    if not full and not latest:
         return dict(result, messages=[{"role": "user", "text": item["_first"]}] if item["_first"] else [])
     try:
         with _database(item["_db"]) as db:
-            return dict(result, messages=_messages(db, item["id"]))
+            return dict(result, messages=_messages(db, item["id"], latest))
     except _INVALID:
         return None
