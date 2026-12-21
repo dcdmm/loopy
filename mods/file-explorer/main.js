@@ -21,7 +21,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, focused, exec, appHome, readTextFile, watchFolder, pickFiles, theme, settings, window, props, layout, openOverlay, notify, nextCommand, keys, checking, run, shared, setShared } from "herdr";
-import Menu, { any } from "./menu.js";
+import Menu from "./menu.js";
 import Naming from "./naming.js";
 import Confirm, { askToDelete } from "./confirm.js";
 import { toggle, range, ordered, prune, outermost, landing, plan, steps, undoOf, names } from "./selection.js";
@@ -879,19 +879,19 @@ export default class Files extends View {
     });
   }
 
-  // The menu is this mod again, as a popup (menu.js). No entry means the project alone.
+  // A background click targets the folder shown. A row can belong to a nested checkout.
   menu(entry, shift = false) {
     this.pendingPreview = null;
     if (!this.root) return;
     const project = this.top ?? this.root;
     const m = {
       root: this.root, on: this.on, path: entry?.path ?? null, dir: Boolean(entry?.dir), shift,
-      project, repo: this.top, tab: focused()?.tab ?? null, diff: entry?.diff ?? null, history: entry?.history ?? null,
+      project, repo: entry?.repo ?? this.top, tab: focused()?.tab ?? null, diff: entry?.diff ?? null, history: entry?.history ?? null,
       // Several selected: all of them (Copy Path), and the outermost (the Trash, Copy).
       ...(entry?.paths ? { paths: entry.paths, selection: entry.selection } : {}),
     };
     // A popup is as tall as its items; height is only the most.
-    if (any(m)) openOverlay({ mod: MOD, kind: "popup", width: 236, height: 620, props: { menu: m } });
+    openOverlay({ mod: MOD, kind: "popup", width: 236, height: 620, props: { menu: m } });
   }
 
   // Runs what the menu, a dialog, a drop or a key asked for (ops.js), then shows what became of
@@ -1562,7 +1562,7 @@ export default class Files extends View {
           // A new file still has no history after another edit changes its badge to M.
           const tracked = !entry.dir && git.root && !ignored && !change?.newFile && absolute.startsWith(`${git.root}/`);
           const history = tracked ? { root: git.checkout, path: absolute.slice(git.root.length + 1) } : null;
-          this.menu({ path, dir: entry.dir, diff, history }, e?.modifiers?.shift);
+          this.menu({ path, dir: entry.dir, repo: entry.repo ?? git.checkout, diff, history }, e?.modifiers?.shift);
         })
         .on_drop((e, cx) => this.dropped(e.paths, into, cx))
         .child(entry.dir ? svg(`mods/file-explorer/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())

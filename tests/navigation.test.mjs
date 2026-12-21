@@ -161,7 +161,7 @@ function checkouts() {
   const { rows } = functionsFrom(source("menu"), { ops, external: { choices: () => [] } }, ["rows"]);
   const { gitMarks } = functionsFrom(source("main"), { ops, View: class {} }, ["gitMarks"]);
   const panel = view(source("main"), {
-    ...host, ops, any: menu => rows(menu).some(row => row.act),
+    ...host, ops,
     div: () => element, h_flex: () => element, image: () => element, svg: () => element,
     fileIcon() {}, folderIcon() {},
   });
@@ -179,6 +179,13 @@ function checkouts() {
   const menuFor = path => { rightClicks.get(`file-${path}`)(); return menus.at(-1); };
   return { rows, menuFor, requests, commands, root, checkout, split: () => { currentPanes = [terminal]; }, shown: () => { currentPanes = [terminal, existing]; } };
 }
+
+test("Git Graph on a nested folder opens its own checkout, even without a file diff", () => {
+  const { rows, menuFor, requests, checkout } = checkouts();
+  rows(menuFor("nested"), null, true).find(r => r.label === "Git Graph").act();
+  assert.equal(requests.at(-1)[1].root, checkout);
+  assert.equal(requests.at(-1)[1].source.kind, "graph");
+});
 
 test("the Git diff action targets the clicked checkout, path and change group", () => {
   const { rows, menuFor, requests, commands, root, checkout, shown } = checkouts();

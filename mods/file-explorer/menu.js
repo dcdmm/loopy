@@ -17,7 +17,7 @@ const MOD = "file-explorer";
 const DIFF = "git-diff";
 // The Search panel: what it reads in shared state, and the command that shows it (its header).
 const SEARCH = "project-search";
-const ROW = 31;
+const ROW = 28;
 const ICON = {
   settings: "mods/workspace-chrome/settings.svg",
   open: `mods/${MOD}/open.svg`, trash: `mods/${MOD}/trash.svg`, copy: `mods/${MOD}/copy.svg`, paste: `mods/${MOD}/clipboard.svg`,
@@ -35,14 +35,14 @@ function rows(m, apps, diffInstalled, localCopy) {
     act: () => ops.request({ op: "open", app: id, repo: m.repo, on: m.on, ...target }),
   }));
   // `to`: the folder, under root, that takes what is on the clipboard ("": root itself).
-  const paste = (to, rule) => ({ label: `Paste in “${ops.base(to || m.root)}”`, icon: "paste", rule, act: () => ops.request({ op: "paste", root: m.root, on: m.on, to }) });
+  const paste = (to) => ({ label: `Paste in “${ops.base(to || m.root) || m.root}”`, icon: "paste", act: () => ops.request({ op: "paste", root: m.root, on: m.on, to }) });
   // The same, for files picked in the system's file picker, which the panel opens: this copy is
   // gone before the person has picked anything.
   const add = (to) => ({ label: "Add Files…", icon: "add", act: () => ops.request({ op: "pick", root: m.root, on: m.on, to }) });
   const naming = (n) => openOverlay({ mod: MOD, kind: "dialog", width: 440, height: 214, props: { naming: { root: m.root, on: m.on, ...n } } });
   // `into`: the folder, under root, the new file or folder is made in ("": root itself).
-  const create = (into, rule) => [
-    { label: "New File…", icon: "file", rule, act: () => naming({ into, make: "file" }) },
+  const create = (into) => [
+    { label: "New File…", icon: "file", act: () => naming({ into, make: "file" }) },
     { label: "New Folder…", icon: "folder", act: () => naming({ into, make: "folder" }) },
   ];
   // `folder`: the one, under root, the Search panel is asked to search ("": root itself).
@@ -87,65 +87,77 @@ function rows(m, apps, diffInstalled, localCopy) {
     );
     return out;
   }
-  if (m.path) {
-    const name = ops.base(m.path), abs = ops.under(m.root, m.path);
-    const actions = opening({ path: abs, dir: m.dir });
-    // The commits that changed the file, in the diff pane: under Open Diff, when there is one.
-    if (!m.dir && m.tab && m.history && diffInstalled) actions.unshift({
+  // Same order for a row and the background. A file can receive a
+  // paste next to it, but only a directory offers creation and search.
+  const path = m.path || "", folder = !path || Boolean(m.dir);
+  const abs = path ? ops.under(m.root, path) : m.root;
+  const into = folder ? path : ops.parent(path);
+  out.push({ section: ops.base(abs) || abs });
+  function group(...items) {
+    if (!items.length) return;
+    if (out.length > 1) items[0].rule = true;
+    out.push(...items);
+  }
+
+  if (folder) group(...create(into));
+  const open = opening({ path: abs, dir: folder });
+  if (folder) open.push(find(into));
+  group(...open);
+
+  const checkout = m.diff?.root ?? m.history?.root ?? m.repo;
+  if (checkout && m.tab && diffInstalled) {
+    const git = [];
+    if (!folder && m.diff) git.push({
+      label: "Open Diff", icon: "diff",
+      act: () => ops.openPane(DIFF, m.tab, { ...m.diff, on: m.on ?? null, source: { kind: "work" } }),
+    });
+    if (!folder && m.history) git.push({
       label: "Open History", icon: "history",
       act: () => ops.openPane(DIFF, m.tab, { root: m.history.root, on: m.on ?? null, source: { kind: "history", path: m.history.path } }),
     }, {
       label: "Git Blame", icon: "history",
       act: () => openOverlay({ mod: DIFF, kind: "dialog", width: 0.8, height: 0.78, props: { blame: { ...m.history, on: m.on ?? null, tab: m.tab } } }),
     });
-    if (!m.dir && m.tab && m.diff && diffInstalled) actions.unshift({
-      label: "Open Diff", icon: "diff",
-      act: () => ops.openPane(DIFF, m.tab, { ...m.diff, on: m.on ?? null, source: { kind: "work" } }),
+    git.push({
+      label: "Git Graph", icon: "graph",
+      act: () => ops.openPane(DIFF, m.tab, { root: checkout, on: m.on ?? null, source: { kind: "graph" } }),
     });
-    out.push({ section: name }, ...actions);
-    // In the folder clicked, or next to the file clicked.
-    out.push(...create(m.dir ? m.path : ops.parent(m.path), actions.length > 0));
-    if (m.dir) out.push(find(m.path));
-    out.push({ label: "Rename…", icon: "rename", rule: true, act: () => naming({ path: m.path }) });
-    out.push({ label: "Duplicate", icon: "duplicate", act: () => ops.request({ op: "copy", root: m.root, on: m.on, from: m.path, dir: m.dir }) });
-    if (share) {
-      out.push({ label: "Copy", icon: "copy", rule: true, act: () => ops.request({ op: "clip", root: m.root, on: m.on, from: m.path }) });
-      // Into the folder clicked, or next to the file clicked.
-      const into = m.dir ? m.path : ops.parent(m.path);
-      out.push(paste(into), add(into));
-    }
-    out.push(copyPath(m.path, false, true), copyPath(m.path, true));
-    out.push(remove([{ path: m.path, dir: m.dir }]));
-    if (m.on && !m.dir && localCopy === abs) {
-      const open = app => ops.request({ op: "open", app, path: abs, dir: false, on: null, localCopy: true });
-      out.push(
-        { section: "Local copy on this Mac", rule: true },
-        { label: "Open with Default App", icon: "open", act: () => open("default") },
-        { label: "Reveal in Finder", icon: "reveal", act: () => open("reveal") },
-      );
-    }
+    group(...git);
   }
-  const project = m.project ? opening({ path: m.project, dir: true }) : [];
-  const checkout = m.diff?.root ?? m.history?.root ?? m.repo;
-  if (checkout && m.tab && diffInstalled) out.push({
-    label: "Git Graph", icon: "graph", rule: true,
-    act: () => ops.openPane(DIFF, m.tab, { root: checkout, on: m.on ?? null, source: { kind: "graph" } }),
-  });
-  if (project.length) out.push({ section: `Project · ${ops.base(m.project)}`, rule: Boolean(m.path) }, ...project);
-  // Nothing clicked (the header, the room under the list): the folder shown takes what is new,
-  // and the paste. Its path can be copied; a relative one would be empty.
-  if (!m.path && m.root) {
-    out.push({ section: ops.base(m.root), rule: out.length > 0 }, ...create(""), find(""));
-    if (share) out.push(paste(""), add(""));
-    out.push(copyPath("", false, true));
+
+  if (share) {
+    const clipboard = [];
+    if (path) clipboard.push({ label: "Copy", icon: "copy", act: () => ops.request({ op: "clip", root: m.root, on: m.on, from: path }) });
+    clipboard.push(paste(into));
+    if (folder) clipboard.push(add(into));
+    group(...clipboard);
   }
-  if (apps?.settingsInstalled) out.push({ label: "Configure external apps…", icon: "settings", rule: true,
+  group(copyPath(path, false));
+  if (path) {
+    out.push(copyPath(path, true));
+    group(
+      { label: "Rename…", icon: "rename", act: () => naming({ path }) },
+      { label: "Duplicate", icon: "duplicate", act: () => ops.request({ op: "copy", root: m.root, on: m.on, from: path, dir: m.dir }) },
+    );
+    group(remove([{ path, dir: m.dir }]));
+  }
+  if (m.on && !folder && localCopy === abs) {
+    const local = app => ops.request({ op: "open", app, path: abs, dir: false, on: null, localCopy: true });
+    group(
+      { section: "Local copy on this Mac" },
+      { label: "Open with Default App", icon: "open", act: () => local("default") },
+      { label: "Reveal in Finder", icon: "reveal", act: () => local("reveal") },
+    );
+  }
+  // Opening the repo is distinct only when the panel shows a subfolder.
+  if (!path && m.project && m.project !== m.root) {
+    const project = opening({ path: m.project, dir: true });
+    if (project.length) group({ section: `Project · ${ops.base(m.project)}` }, ...project);
+  }
+  if (!path && apps?.settingsInstalled) group({ label: "Configure external apps…", icon: "settings",
     act: () => run("mod.open", { name: "powertools-settings" }) });
   return out;
 }
-
-// Whether there is anything to offer: a menu of nothing isn't opened.
-export const any = (m) => rows(m).some((r) => r.act);
 
 // Shared by the Files panel and its short-lived popups. Cache capabilities
 // only: the paths, actions and selected row always belong to one popup.

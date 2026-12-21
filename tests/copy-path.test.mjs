@@ -24,7 +24,7 @@ test("a file's menu copies its path, absolute and under the folder shown, apart 
   const menu = { root: "/work/demo", path: "src/app.js", dir: false };
   const all = labels(menu);
   // Their own group, after the file clipboard's and before the Trash.
-  assert.deepEqual(all.slice(all.indexOf("Copy")), ["Copy", "Paste in “src”", "Add Files…", "Copy Path", "Copy Relative Path", "Move to Trash"]);
+  assert.deepEqual(all.slice(all.indexOf("Copy")), ["Copy", "Paste in “src”", "Copy Path", "Copy Relative Path", "Rename…", "Duplicate", "Move to Trash"]);
   assert.equal(rows(menu).find(row => row.label === "Copy Path").rule, true);
   choose(menu, "Copy Path");
   choose(menu, "Copy Relative Path");
@@ -40,7 +40,7 @@ test("a folder on a connected machine copies its path as it is there, with no fi
   const menu = { root: "/srv/app", on: "vps", path: "lib/util", dir: true };
   const all = labels(menu);
   assert.ok(!all.includes("Copy"));
-  assert.deepEqual(all.slice(all.indexOf("Duplicate")), ["Duplicate", "Copy Path", "Copy Relative Path", "Delete Permanently…"]);
+  assert.deepEqual(all.slice(all.indexOf("Copy Path")), ["Copy Path", "Copy Relative Path", "Rename…", "Duplicate", "Delete Permanently…"]);
   choose(menu, "Copy Path");
   choose(menu, "Copy Relative Path");
   assert.deepEqual(clipboard, ["/srv/app/lib/util", "lib/util"]);

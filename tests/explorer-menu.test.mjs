@@ -156,6 +156,34 @@ test("Shift held during menu loading updates the first frame for a single file",
   assert.equal(f.requests.length, 0);
 });
 
+test("background, folder and file share groups without duplicate project actions", async () => {
+  const f = fixture(true);
+  f.warm();
+  f.apps[0]("VS Code");
+  f.reads[0]("{}");
+  await f.advance(1);
+  for (const target of [{ ...file, path: null, history: null }, folder, { ...file, diff: file.history }]) {
+    const popup = f.open(target), names = labels(popup);
+    const dir = !target.path || Boolean(target.dir);
+    assert.equal(names.filter(l => l === "Open in VS Code").length, 1);
+    assert.equal(popup.list.filter(row => row.section).length, 1);
+    assert.equal(names.includes("Find in Folder…"), dir);
+    assert.equal(names.includes("New Folder…"), dir);
+    assert.equal(names.includes("New File…"), dir);
+    if (dir) {
+      f.clicks.get("mi-1")({});
+      assert.equal(f.dialogs.at(-1).into, target.path ?? "");
+    } else {
+      const git = names.indexOf("Open Diff");
+      assert.deepEqual(names.slice(git, git + 4), ["Open Diff", "Open History", "Git Blame", "Git Graph"]);
+      assert.ok(popup.choices[git].rule);
+      assert.ok(popup.choices.slice(git + 1, git + 4).every(r => !r.rule));
+    }
+    if (target.path) assert.deepEqual(names.slice(-5), ["Copy Path", "Copy Relative Path", "Rename…", "Duplicate", "Delete"]);
+    else assert.ok(!names.some(l => ["Delete", "Duplicate", "Rename…", "Copy Relative Path"].includes(l)));
+  }
+});
+
 test("a cold file popup publishes its clickable rows once, in either probe order", async () => {
   for (const gitFirst of [true, false]) {
     const f = fixture();
@@ -172,8 +200,7 @@ test("a cold file popup publishes its clickable rows once, in either probe order
     await f.advance(40);
     popup.render();
     assert.equal(f.paints(), 1);
-    assert.deepEqual(labels(popup).slice(0, 3), ["Open History", "Git Blame", "Open in VS Code"]);
-    assert.equal(labels(popup).at(-2), "Git Graph");
+    assert.deepEqual(labels(popup).slice(0, 4), ["Open in VS Code", "Open History", "Git Blame", "Git Graph"]);
     assert.equal(f.clicks.size, popup.choices.length);
   }
 });
@@ -186,7 +213,7 @@ test("a warm folder menu opens synchronously and a refresh never moves Rename or
   await f.advance(31000);
   const popup = f.open(folder);
   const before = labels(popup);
-  assert.equal(before[0], "Open in VS Code");
+  assert.deepEqual(before.slice(0, 3), ["New File…", "New Folder…", "Open in VS Code"]);
   assert.ok(before.includes("Find in Folder…"));
   const at = before.indexOf("Rename…");
   for (let i = 0; i < at; i++) f.press("down");
@@ -242,7 +269,7 @@ test("a missing window during startup does not cache an empty list of desktop ap
   assert.equal(f.apps.length, 2);
   f.apps[1]("VS Code");
   await f.advance(20);
-  assert.equal(labels(f.open(folder))[0], "Open in VS Code");
+  assert.ok(labels(f.open(folder)).includes("Open in VS Code"));
 });
 
 test("multi-select skips probes and a remote folder never inherits local desktop actions", async () => {

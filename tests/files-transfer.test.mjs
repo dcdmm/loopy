@@ -125,7 +125,7 @@ test("File Explorer drops and Add Files translate the same batch once before cop
       calls.push(["translate", ...paths, name, allowGuest]);
       return { paths: ["/mnt/c/量表.xlsx", "/home/me/pics"] };
     };
-    if (pick) menu({ path: "a/x", dir: false }).find(r => r.label === "Add Files…").act();
+    if (pick) menu({ path: "a", dir: true }).find(r => r.label === "Add Files…").act();
     else {
       p.drag = p.over = {};
       p.dropped(sources, "a", cx);
