@@ -4,7 +4,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { checking, props, theme } from "herdr";
 import { NameObserver, savedNames } from "./names.js";
-import { agents, identities, launch, liveRows, localTerminals, location, read, reference } from "./reader.js";
+import { agents, identities, launch, liveRows, localTerminals, location, prepareJump, read, reference } from "./reader.js";
 
 const icon = (name, size = 14) => svg("mods/workspace-chrome/" + name + ".svg").size(size).flex_none();
 const logo = (agent, t) => {
@@ -70,7 +70,7 @@ function button(t, id, label, action, active = false) {
     .text_size(12).text_color(active ? t.foreground : t.muted).cursor_pointer()
     .when(active, el => el.bg(t.raised))
     .hover(s => s.bg(t.hover).text_color(t.foreground))
-    .on_click((_e, cx) => action(cx)).child(label);
+    .on_click((e, cx) => action(cx, e)).child(label);
 }
 
 // Follow the same glyphs and theme roles as Projects. Herdr's "done" is an
@@ -122,6 +122,9 @@ export default class Sessions extends View {
     this.snippetTimer?.cancel();
     this.snippetTimer = this.reading = null;
     this.snippets = new Map();
+    this.cancelHover();
+    this.pages = new Map();
+    this.pressed = this.prefetch = this.warmJump = null;
     this.preview = this.click = this.more = this.error = this.menu = null;
     this.doneOpen = false;
     this.expanded = this.picker = this.loading = false;
@@ -182,9 +185,19 @@ export default class Sessions extends View {
         if (location()?.key !== where.key) { this.watch = null; return; }
         watch.running = reply.running || {};
         this.rebuild();
+        if (!this.loading && this.needLive()) this.load(cx);
         cx.notify();
       } catch { /* History remains available even if no process can be identified. */ }
     });
+  }
+
+  // Recent used to include active rows anywhere in the first 100 results.
+  // Read beyond the small first page only if a verified row is actually missing.
+  needLive() {
+    return this.mode === "recent" && !this.query && this.more && this.items.length < 100 &&
+      Object.values(this.watch?.running || {}).some(match =>
+        (!this.agent || match.agent === this.agent) &&
+        !this.items.some(row => sessionId(row) === sessionId(match)));
   }
 
   rebuild() {
@@ -241,6 +254,7 @@ export default class Sessions extends View {
     this.error = this.preview = this.click = null;
     this.expanded = false;
     this.rebuild();
+    if (this.more && this.needRecent && !this.loading) this.load(cx);
     if (restore && this.mode === "recent" && !this.query) this.scroll.scroll_to_item(0);
     cx.notify();
   }
@@ -252,6 +266,18 @@ export default class Sessions extends View {
     this.live.clear();
     this.scroll.scroll_to_item(0);
     this.query = this.input.value().trim();
+    // Recent spans projects. Never reuse a project search, a preview or a
+    // live identity, and keep the launch checks tied to the new location.
+    const cached = this.recentPage;
+    if (this.mode === "recent" && !this.query && cached?.host === this.storageKey &&
+        cached.agent === this.agent && Date.now() - cached.at < 3000) {
+      this.items = cached.items.slice();
+      this.more = cached.more;
+      this.root = null;
+      this.rebuild();
+      if (this.more && (this.needRecent || this.needLive())) this.load(cx);
+      return;
+    }
     this.loading = true;
     const ticket = this.generation;
     const start = cx => {
@@ -271,7 +297,8 @@ export default class Sessions extends View {
         .filter(([, name]) => typeof name === "string" && name.toLowerCase().includes(q)).map(([id]) => id);
     }
     const keys = new Set(this.items.map(row => row.key));
-    const target = this.items.length + 100;
+    const compact = this.mode === "recent" && !this.query;
+    const target = compact ? RECENT_LIMIT : this.items.length + 100;
     this.loading = true;
     this.error = null;
     cx.spawn(async cx => {
@@ -279,7 +306,9 @@ export default class Sessions extends View {
         // Deliver matches progressively. A slow search may finish one
         // outstanding slice, but cannot replace a newer search or project.
         do {
-          const result = await read(where, { ...args, before: this.more });
+          const first = compact && !this.more;
+          const limit = first ? Math.min(100, RECENT_LIMIT + this.done.size) : undefined;
+          const result = await read(where, { ...args, before: this.more, limit });
           if (!this.current(ticket)) return;
           this.root = result.root;
           for (const row of result.rows) {
@@ -289,9 +318,12 @@ export default class Sessions extends View {
           }
           this.more = result.before;
           this.rebuild();
+          if (compact && this.items.length <= 120)
+            this.recentPage = { items: this.items.slice(), more: this.more, host: this.storageKey,
+              agent: this.agent, at: Date.now() };
           this.queueMessages(cx);
           cx.notify();
-        } while (this.more && (this.items.length < target || this.needRecent ||
+        } while (this.more && (this.items.length < target || this.needRecent || this.needLive() ||
           (this.mode === "recent" && !this.query && this.doneOpen && this.missingDone)));
       } catch (err) {
         if (this.current(ticket)) this.error = err.message;
@@ -327,7 +359,98 @@ export default class Sessions extends View {
     });
   }
 
+  // The viewport reports window pixels and the scroll handle uses logical
+  // pixels. This lookup is only a hint. The native item key decides each click.
+  pointerRow(event) {
+    const view = this.scroll.viewport_size();
+    const bounds = event.bounds, pos = event.local_position;
+    if (!pos || !bounds?.height || !view.height || this.menu || this.expanded ||
+        pos.x >= bounds.width - 10 || pos.y < 0 || pos.y >= bounds.height) return;
+    let y = pos.y * view.height / bounds.height + this.scroll.offset().y;
+    for (let i = 0; i < this.rows.length; i++) {
+      y -= this.heights[i];
+      if (y < 0) return this.rows[i].group ? null : this.rows[i];
+    }
+  }
+
+  cancelHover() {
+    this.hoverTimer?.cancel();
+    this.hoverTimer = this.hoverKey = null;
+  }
+
+  hoverRow(event, cx) {
+    if (this.mode !== "recent" || this.query || this.starting || event.pressed_button) return;
+    const row = this.pointerRow(event);
+    if (row?.key === this.hoverKey) return;
+    this.cancelHover();
+    if (!row || row.key === this.preview?.row.key) return;
+    this.hoverKey = row.key;
+    const ticket = this.generation;
+    this.hoverTimer = cx.timer.after(100, cx => {
+      if (!this.current(ticket) || this.hoverKey !== row.key ||
+          this.prefetch || this.menu || this.starting) return;
+      if (this.live.has(row.key)) {
+        if (this.warmJump) return;
+        const check = this.warmJump = prepareJump(this.where, identities(localTerminals()));
+        cx.spawn(async () => {
+          await check.task;
+          if (this.warmJump === check) this.warmJump = null;
+        });
+        return;
+      }
+      const task = this.prefetch = this.page(row);
+      cx.spawn(async () => {
+        try { await task; } catch { /* Retry on click. */ }
+        finally { if (this.prefetch === task) this.prefetch = null; }
+      });
+    });
+  }
+
+  // Keep at most four initial pages for a short visit to Recent. No search
+  // results, transcripts on disk, live previews or failed reads are cached.
+  page(row, start) {
+    const req = { op: "preview", ...reference(row), start, query: this.query };
+    if (start != null || this.mode !== "recent" || this.query || this.live.has(row.key)) return read(this.where, req);
+    const cache = this.pages, key = row.key, old = cache.get(key);
+    if (old?.row === row && Date.now() - old.at < 5000) return old.task;
+    const entry = { row, at: Date.now() };
+    entry.task = Promise.resolve(read(this.where, req)).catch(err => {
+      if (cache.get(key) === entry) cache.delete(key);
+      throw err;
+    });
+    cache.delete(key);
+    cache.set(key, entry);
+    if (cache.size > 4) cache.delete(cache.keys().next().value);
+    return entry.task;
+  }
+
+  pressRow(event, cx) {
+    this.cancelHover();
+    this.pressed = null;
+    if (this.starting) return;
+    const row = this.pointerRow(event);
+    if (!row) return;
+    if (!this.live.has(row.key)) {
+      if (this.mode === "recent" && !this.query && row.key !== this.preview?.row.key)
+        cx.spawn(async () => { try { await this.page(row); } catch { /* Retry on click. */ } });
+      return;
+    }
+    // Begin a fresh check on press. Releasing elsewhere never focuses a
+    // terminal, and long presses or changed identities require a new check.
+    const refs = identities(localTerminals());
+    if (this.warmJump?.signature === JSON.stringify(refs)) return;
+    const press = this.pressed = { row, at: Date.now(), signature: JSON.stringify(refs) };
+    const where = this.where;
+    cx.spawn(async () => {
+      try { press.task = read(where, { op: "running", terminals: refs }); await press.task; }
+      catch { press.task = null; }
+    });
+  }
+
   pick(key, cx) {
+    this.cancelHover();
+    const press = this.pressed;
+    this.pressed = null;
     if (key === "done") {
       this.doneOpen = !this.doneOpen;
       this.preview = this.menu = this.click = null;
@@ -346,7 +469,7 @@ export default class Sessions extends View {
     if (target) {
       this.click = null;
       this.preview = null;
-      return this.resume(row, cx, target.address);
+      return this.resume(row, cx, target.address, press);
     }
     if (this.click?.key === key && now - this.click.at < 400) {
       this.click = null;
@@ -360,29 +483,21 @@ export default class Sessions extends View {
   show(row, cx, start) {
     const ticket = this.generation;
     const index = this.rows.findIndex(item => item.key === row.key);
-    // Open immediately if the row will remain at the same screen position.
-    // Lower rows would move under the second click when the preview opens.
     const bottom = this.heights.slice(0, index + 1).reduce((n, h) => n + h, 0) - this.scroll.offset().y;
-    const defer = !this.preview?.visible && bottom > this.scroll.viewport_size().height / 2 - 24;
-    const state = this.preview = { row, visible: !defer };
+    const moved = !this.preview && bottom > this.scroll.viewport_size().height / 2 - 24;
+    const state = this.preview = { row, visible: true, moved };
     this.error = null;
-    if (defer) cx.timer.after(405, cx => {
-      if (this.current(ticket) && state === this.preview) {
-        state.visible = true;
-        if (index >= 0) this.scroll.scroll_to_item(index, "center");
-        cx.notify();
-      }
-    });
+    if (moved && index >= 0) this.scroll.scroll_to_item(index, "center");
     cx.spawn(async cx => {
       try {
-        state.page = await read(this.where, { op: "preview", ...reference(row), start, query: this.query });
+        state.page = await this.page(row, start);
       } catch (err) { state.error = err.message; }
       if (this.current(ticket) && state === this.preview) cx.notify();
     });
     cx.notify();
   }
 
-  resume(row, cx, jumpTo = null) {
+  resume(row, cx, jumpTo = null, press = null) {
     const ticket = this.generation, where = this.where;
     if (!this.current(ticket) || this.starting || (!jumpTo && this.recent?.key === row.key && Date.now() < this.recent.until)) return;
     const before = localTerminals();
@@ -393,7 +508,14 @@ export default class Sessions extends View {
         // A single click can only navigate. The CLI may have switched
         // sessions in place since the badge was drawn, even under the same PID.
         if (jumpTo) {
-          const result = await read(where, { op: "running", terminals: identities(before) });
+          const refs = identities(before);
+          const signature = JSON.stringify(refs);
+          const samePress = press?.row === row && Date.now() - press.at < 160 && press.signature === signature;
+          const warm = this.warmJump;
+          this.warmJump = null;
+          let result = warm?.signature === signature ? await warm.confirm() : null;
+          if (!result && this.current(ticket))
+            result = await (samePress && press.task || read(where, { op: "running", terminals: refs }));
           if (!this.current(ticket)) return;
           const current = liveRows([row], before, result.running || {}, where.windows).get(row.key);
           if (current?.address !== jumpTo) {
@@ -430,7 +552,7 @@ export default class Sessions extends View {
       .when(this.mode === "history" && !!this.where.cwd && !this.expanded, el =>
         el.child(scope("project", "Project")).child(scope("all", "All")))
       .child(button(t, "refresh-sessions", svg("frame/settings/refresh.svg").size(14), cx => {
-        this.watch = null; this.search(cx); cx.notify();
+        this.watch = this.recentPage = null; this.search(cx); cx.notify();
       }).tooltip("Refresh sessions"));
   }
 
@@ -521,7 +643,10 @@ export default class Sessions extends View {
     return v_flex().flex_1().min_h(0).px(5)
       .child(div().id("sessions-viewport").relative().flex_1().min_h(0)
         .on_size_change((_size, cx) => this.queueMessages(cx))
-        .on_scroll_wheel((_e, cx) => this.queueMessages(cx, 90))
+        .on_hover(inside => { if (!inside) this.cancelHover(); })
+        .on_mouse_move((e, cx) => this.hoverRow(e, cx))
+        .on_mouse_down("left", (e, cx) => this.pressRow(e, cx))
+        .on_scroll_wheel((_e, cx) => { this.cancelHover(); this.queueMessages(cx, 90); })
         .on_mouse_up("left", (_e, cx) => this.queueMessages(cx))
         .when(!rows.length, el => el.child(div().px(10).pt(14).text_size(12).text_color(t.dim).child(empty)))
         .when(rows.length > 0, el => el.child(div().absolute().inset_0()
@@ -543,22 +668,38 @@ export default class Sessions extends View {
   }
 
   details(t) {
-    const { row, page, error } = this.preview;
+    const preview = this.preview;
+    const { row, page, error } = preview;
     const done = this.done.has(sessionId(row));
     const compact = this.scroll.viewport_size().width < 274;
     const label = compact && row.agent === "claude" ? "Claude" : compact && row.agent === "agy" ? "agy" : agents[row.agent].label;
     const go = start => cx => this.show(row, cx, start);
-    return v_flex().flex_1().min_h(0).border_t(1).border_color(t.border).px(11).py(7).gap(5)
+    // The new split may cover the original row between the two presses.
+    // Route only a native double-click back to that row, never to the
+    // button that happened to appear underneath the pointer.
+    const control = (id, label, action, active) => button(t, id, label, (cx, e) => {
+      if (!preview.secondPress || e.click_count !== 2) action(cx);
+    }, active);
+    return v_flex().id("session-details").flex_1().min_h(0).border_t(1).border_color(t.border).px(11).py(7).gap(5)
+      .on_mouse_down("left", (e, cx) => {
+        preview.secondPress = preview.moved && e.click_count === 2 &&
+          this.click?.key === row.key && Date.now() - this.click.at < 400;
+        if (preview.secondPress) {
+          this.click = null;
+          cx.stop_propagation();
+          this.resume(row, cx);
+        }
+      })
       .child(h_flex().gap(3).items_center().flex_none()
         .child(logo(row.agent, t))
         .child(div().flex_1().truncate().min_w(0).text_size(12).font_semibold().child(label))
-        .child(button(t, "session-resume", this.starting ? "Opening…" : "Resume", cx => this.resume(row, cx), true)
+        .child(control("session-resume", this.starting ? "Opening…" : "Resume", cx => this.resume(row, cx), true)
           .tooltip("Resume or focus the running terminal"))
-        .child(button(t, "session-mark", icon(done ? "clock" : "check", 14), cx => this.mark(row, cx))
+        .child(control("session-mark", icon(done ? "clock" : "check", 14), cx => this.mark(row, cx))
           .tooltip(done ? "Restore to Recent" : "Move to Done"))
-        .child(button(t, "session-expand", icon(this.expanded ? "minus" : "plus", 13),
+        .child(control("session-expand", icon(this.expanded ? "minus" : "plus", 13),
           cx => { this.expanded = !this.expanded; cx.notify(); }).tooltip(this.expanded ? "Collapse preview" : "Expand preview"))
-        .child(button(t, "session-close", icon("x", 13), cx => {
+        .child(control("session-close", icon("x", 13), cx => {
           this.preview = this.click = null; this.expanded = false; cx.notify();
         }).tooltip("Close preview")))
       .child(div().flex_none().id("session-cwd").truncate().text_size(11.5).text_color(t.muted)
@@ -566,12 +707,12 @@ export default class Sessions extends View {
       .child(v_flex().id("session-" + row.key + "-" + page?.start).flex_1().min_h(0).gap(9)
         .overflow_y_scrollbar().pr(6).py(5)
         .when(!page || !page.total, el => el.child(div().text_color(t.muted).child(error || (page ? "No messages" : "Loading…"))))
-        .when(page?.earlier != null, el => el.child(button(t, "session-earlier", "Earlier messages", go(page.earlier))))
+        .when(page?.earlier != null, el => el.child(control("session-earlier", "Earlier messages", go(page.earlier))))
         .children((page?.messages ?? []).map(msg => v_flex().flex_none().gap(4).w_full()
           .child(div().text_size(11.5).font_semibold().text_color(msg.role === "user" ? t.accent : t.muted)
             .child(msg.role === "user" ? "You" : agents[row.agent].label))
           .child(div().w_full().text_size(12.5).line_height("18px").child(msg.text))))
-        .when(page?.later != null, el => el.child(button(t, "session-later", "Later messages", go(page.later)))));
+        .when(page?.later != null, el => el.child(control("session-later", "Later messages", go(page.later)))));
   }
 
   render(cx) {

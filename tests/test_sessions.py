@@ -67,7 +67,8 @@ class SessionRequests(unittest.TestCase):
                          {"type": "tool_result", "content": "secret result"}]}})
 
     def request(self, op="list", **kw):
-        return sessions.request({"op": op, **kw}, self.home)
+        with patch.object(sys, "path", [str(MOD), *sys.path]):
+            return sessions.request({"op": op, **kw}, self.home)
 
     def test_current_worktree_not_sibling_project_or_unrelated_agent(self):
         self.pi()
@@ -81,6 +82,30 @@ class SessionRequests(unittest.TestCase):
         self.assertIn("error", self.request(scope="project", cwd=""))
         self.assertIn("error", self.request(scope="project", cwd="relative"))
         self.assertIn("error", self.request(query="x" * 257))
+
+    def test_recent_limit_stops_opening_logs_and_keeps_a_valid_cursor(self):
+        for i in range(20):
+            self.pi(i)
+        with patch.object(sessions, "read", wraps=sessions.read) as read:
+            recent = self.request(scope="all", limit=12)
+            self.assertEqual(read.call_count, 12)
+        rest = self.request(scope="all", before=recent["before"])
+        self.assertEqual(recent["rows"] + rest["rows"], self.request(scope="all")["rows"])
+        self.assertEqual(len(self.request(limit=-1)["rows"]), 20)
+
+    def test_only_a_local_click_wakes_a_warm_identity_check(self):
+        signal = self.home / "data" / ("loopy-sessions-jump-" + sid(1))
+        script = self.home / "mods/loopy-sessions/sessions.py"
+        with patch.object(sessions, "__file__", str(script)), patch.object(live_sessions, "running", return_value={}) as lookup:
+            for invalid in ["../../invalid", "", 42]:
+                self.assertEqual(self.request("running", gate=invalid), {})
+            with patch.object(sessions.time, "monotonic", side_effect=[0, 1.1]):
+                self.assertEqual(self.request("running", gate=sid(1)), {})
+            lookup.assert_not_called()
+            signal.mkdir(parents=True)
+            self.assertEqual(self.request("running", gate=sid(1)), {"confirmed": sid(1), "running": {}})
+            lookup.assert_called_once()
+            self.assertEqual(list(signal.iterdir()), [])
 
     def test_search_visible_conversation_only_no_tools_logs_or_identifiers_leak(self):
         self.claude()

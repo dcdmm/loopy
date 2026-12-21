@@ -14,10 +14,12 @@ const pending = () => {
 };
 
 // Step delayed input and double-click handlers without any wall-clock timers.
-function fixture(read, storage = new Map()) {
+function fixture(read, storage = new Map(), prepareJump) {
   const { cx, settle } = events();
   cx.stop_propagation = () => {};
   const timers = new Set(), nodes = new Map(), inputEvents = {}, requests = [], launches = [], jumps = [], terminals = [];
+  const down = new Map();
+  let hover;
   let where = { key: "wsl", wsl: "Ubuntu", cwd: first.cwd }, query = "", pick, right, wheel;
   cx.timer.after = (delay, action) => {
     const task = { delay, action, cancel: () => timers.delete(task) };
@@ -36,6 +38,8 @@ function fixture(read, storage = new Map()) {
       if (method === "on_item_click") pick = args[0];
       if (method === "on_item_secondary_click") right = args[0];
       if (method === "on_scroll_wheel" && id === "sessions-viewport") wheel = args[0];
+      if (method === "on_mouse_move" && id === "sessions-viewport") hover = args[0];
+      if (method === "on_mouse_down" && args[0] === "left") down.set(id, args[1]);
       return el;
     } });
     return el;
@@ -43,7 +47,7 @@ function fixture(read, storage = new Map()) {
   const scroll = { height: 150, offset: () => ({ y: 0 }), viewport_size: () => ({ height: scroll.height }),
     scroll_to_item() {}, release() {} };
   const mod = view(main, {
-    props: () => ({}), savedNames: () => ({}),
+    props: () => ({}), savedNames: () => ({}), prepareJump,
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     ...functionsFrom(reader, {}, ["agents", "reference", "liveRows", "identities"]), checking: () => false,
     location: () => where, localTerminals: () => terminals.slice(),
@@ -62,9 +66,13 @@ function fixture(read, storage = new Map()) {
   });
   mod.init({}, cx);
   const paint = () => { nodes.clear(); mod.render(cx); };
-  const click = id => { nodes.get(id)({}, cx); paint(); };
+  const click = (id, count = 1) => { nodes.get(id)({ click_count: count }, cx); paint(); };
+  const pointer = y => ({ bounds: { height: scroll.height * 2, width: 500 }, local_position: { x: 70, y: y * 2 } });
   return { mod, paint, click, pick: key => pick(key, cx), expire, settle, input, requests, jumps, launches, nodes, timers, terminals,
     move(to) { where = to; }, right(key) { right(key, {}, cx); paint(); },
+    hover(y) { hover(pointer(y), cx); },
+    press(y) { down.get("sessions-viewport")(pointer(y), cx); },
+    pressDetails(count) { down.get("session-details")({ click_count: count }, cx); },
     scrollTo(y) { scroll.offset = () => ({ y }); wheel({}, cx); } };
 }
 
@@ -231,8 +239,40 @@ test("compact timestamps stay short and tolerate clock skew", () => {
   assert.deepEqual([-1, 5, 83, 1441].map(n => elapsed(now - 60000 * n, now)), ["now", "5m", "1h", "1d"]);
 });
 
+test("the small Recent page is reused across projects, bypassed by refresh and refilled after Done", async () => {
+  const rows = Array.from({ length: 12 }, (_, i) => ({ ...first, id: "i" + i, key: "k" + i }));
+  const f = fixture(req => req.before ? { rows: [second] } : { rows, before: ["2", "cursor"] });
+  f.paint(); await f.settle(); f.paint();
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].limit, 12);
+  f.move({ key: "two", wsl: "Ubuntu", cwd: "/elsewhere" }); f.paint();
+  assert.equal(f.mod.rows.length, 12);
+  assert.equal(f.requests.length, 1);
+  f.click("refresh-sessions"); await f.settle(); f.paint();
+  assert.equal(f.requests.length, 2);
+  f.right("k0"); f.click("session-toggle"); await f.settle();
+  assert.equal(f.mod.rows[11].key, second.key);
+  assert.equal(f.mod.rows[12].key, "done");
+  f.move({ key: "native", windows: true, cwd: "C:/Work" }); f.paint();
+  assert.equal(f.mod.rows.length, 0);
+  await f.settle(); f.mod.close();
+});
+
 const liveTerminal = { address: "t1", pid: 77, agent: "codex", status: "working", foreground: { pid: 99 } };
 const running = { t1: { agent: first.agent, id: first.id } };
+
+test("a verified active row outside the short page is still reachable", async () => {
+  const rows = Array.from({ length: 12 }, (_, i) => ({ ...first, id: "i" + i, key: "k" + i }));
+  const gate = pending();
+  const f = fixture(req => req.op === "running" ? gate.promise : req.before ?
+    { rows: [first] } : { rows, before: ["2", "cursor"] });
+  f.terminals.push(liveTerminal);
+  f.paint(); await Promise.resolve();
+  gate.resolve({ running }); await f.settle();
+  assert.equal(f.mod.rows.length, 13);
+  assert.equal(f.mod.live.get(first.key)?.address, "t1");
+  f.mod.close();
+});
 
 test("status badges track Herdr without restarting the reader or reordering rows", async () => {
   const f = fixture(req => req.op === "running" ? { running } : undefined);
@@ -350,7 +390,8 @@ test("one click previews without launching, handles a stale preview, expands and
   f.mod.scroll.height = 120;
   f.paint(); await f.settle(); f.paint();
   f.pick(first.key); f.pick(second.key);
-  assert.equal(f.mod.preview.visible, false);
+  assert.equal(f.mod.preview.visible, true);
+  assert.equal(f.timers.size, 0);
   f.expire(); old.resolve({ messages: [], total: 0 });
   await f.settle(); f.paint();
   assert.equal(f.mod.preview.page.messages[0].text, second.id);
@@ -372,6 +413,88 @@ test("a row above the split previews immediately without moving the list", async
   assert.equal(f.mod.preview.visible, true);
   assert.equal(f.timers.size, 0);
   await f.settle(); f.mod.close();
+});
+
+test("a double-click over the new split resumes the clicked row without activating its new button", async () => {
+  const f = fixture();
+  f.paint(); await f.settle(); f.paint();
+  f.pick(second.key); f.paint();
+  assert.equal(f.mod.preview.visible, true);
+  assert.equal(f.timers.size, 0);
+  f.pressDetails(2); f.click("session-mark", 2); await f.settle();
+  assert.deepEqual(f.launches, [second.key]);
+  assert.equal(f.mod.done.size, 0);
+  f.pressDetails(1); f.click("session-mark");
+  assert.equal(f.mod.done.size, 1);
+  f.mod.close();
+});
+
+test("only a settled hover warms an initial preview, and a click shares its in-flight read", async () => {
+  const gate = pending();
+  const f = fixture(req => req.op === "preview" ? gate.promise : undefined);
+  f.paint(); await f.settle(); f.paint();
+  f.hover(20); f.scrollTo(0); f.expire();
+  assert.equal(f.requests.length, 1);
+  f.hover(20); f.hover(60); f.expire();
+  assert.equal(f.requests.at(-1).id, second.id);
+  assert.equal(f.mod.preview, null);
+  f.press(60); f.pick(second.key);
+  gate.resolve({ total: 1, messages: [{ role: "user", text: "ok" }] });
+  await f.settle(); f.paint();
+  assert.equal(f.mod.preview.page.total, 1);
+  f.click("session-close"); f.pick(second.key); await f.settle(); f.paint();
+  assert.equal(f.requests.filter(r => r.op === "preview").length, 1);
+  f.mod.pages.get(second.key).at -= 5100;
+  f.click("session-close"); f.pick(second.key); await f.settle(); f.paint();
+  assert.equal(f.requests.filter(r => r.op === "preview").length, 2);
+  f.move({ key: "other", cwd: "/other" }); f.paint(); await f.settle();
+  assert.equal(f.mod.pages.size, 0);
+  assert.equal(f.mod.preview, null);
+  assert.deepEqual(f.launches, []);
+  f.mod.close();
+});
+
+test("pressing does not navigate, and release reuses only the corresponding recent verification", async () => {
+  const f = fixture(req => req.op === "running" ? { running } : undefined);
+  f.terminals.push(liveTerminal);
+  f.paint(); await f.settle(); f.paint();
+  f.press(20); await f.settle();
+  assert.deepEqual(f.jumps, []);
+  f.pick(first.key); await f.settle();
+  assert.deepEqual(f.jumps, ["t1"]);
+  assert.equal(f.requests.filter(r => r.op === "running").length, 2);
+  f.press(20); f.mod.pressed.at -= 500; f.pick(first.key); await f.settle();
+  assert.equal(f.requests.filter(r => r.op === "running").length, 4);
+  f.press(20); f.terminals[0] = { ...liveTerminal, pid: 100 };
+  f.pick(first.key); await f.settle();
+  assert.equal(f.requests.filter(r => r.op === "running").length, 6);
+  f.mod.close();
+});
+
+test("a warm jump checks at click time, including expired checks and in-place session switches", async () => {
+  for (const stale of [false, true]) {
+    const gate = pending();
+    let confirmed = 0;
+    const f = fixture(req => req.op === "running" ? { running } : undefined, undefined, (_, refs) => ({
+      signature: JSON.stringify(refs), task: gate.promise,
+      confirm() {
+        confirmed++;
+        gate.resolve();
+        return stale ? null : { running: { t1: { agent: first.agent, id: "switched" } } };
+      },
+    }));
+    f.terminals.push(liveTerminal);
+    f.paint(); await f.settle(); f.paint();
+    f.hover(20); f.expire(); f.press(20);
+    assert.equal(confirmed, 0);
+    assert.deepEqual(f.jumps, []);
+    f.pick(first.key); await f.settle();
+    assert.equal(confirmed, 1);
+    assert.deepEqual(f.jumps, stale ? ["t1"] : []);
+    assert.deepEqual(f.launches, []);
+    if (!stale) assert.equal(f.mod.preview.row.key, first.key);
+    f.mod.close();
+  }
 });
 
 test("double-click resumes once, including while the first preview is still loading", async () => {

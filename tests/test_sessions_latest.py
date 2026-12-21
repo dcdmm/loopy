@@ -30,7 +30,8 @@ class LatestMessages(unittest.TestCase):
         self.addCleanup(isolate.stop)
 
     def rows(self):
-        return sessions.request({"op": "list", "scope": "all"}, self.home)["rows"]
+        with patch.object(sys, "path", [str(MOD), *sys.path]):
+            return sessions.request({"op": "list", "scope": "all"}, self.home)["rows"]
 
     def latest(self, rows):
         with patch.object(sys, "path", [str(MOD), *sys.path]):

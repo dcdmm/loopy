@@ -1,4 +1,6 @@
 import { agents as reportedAgents, appHome, exec, focused, layout, panes, run, settings, spaces, terminals, window } from "herdr";
+import { randomUUID } from "crypto";
+import * as fs from "fs/promises";
 
 export const agents = {
   codex: { label: "Codex", icon: "codex" },
@@ -44,6 +46,27 @@ export async function read(where, request) {
     return reply;
   }
   throw Error("Sessions needs Python 3.9+ in this environment.");
+}
+
+// Starting a reader through Herdr can take longer than the lookup itself.
+// Warm just one invocation. An empty, single-use directory signals a click.
+// Session identifiers and results never pass through the filesystem.
+export function prepareJump(where, refs) {
+  const gate = randomUUID();
+  const path = appHome() + "/data/loopy-sessions-jump-" + gate;
+  const task = read(where, { op: "running", terminals: refs, gate }).catch(() => null);
+  return {
+    task, signature: JSON.stringify(refs),
+    async confirm() {
+      try { await fs.mkdir(path); } catch { return null; }
+      try {
+        const reply = await task;
+        return reply?.confirmed === gate ? reply : null;
+      } finally {
+        await fs.rmdir(path).catch(() => {});
+      }
+    },
+  };
 }
 
 function resumeArgs(argv) {

@@ -55,6 +55,26 @@ test("hidden, unrelated and remote panels never start the local session reader",
   assert.equal(f.exec.length, 0);
 });
 
+test("warm verification uses one empty signal and rejects missing or old acknowledgements", async () => {
+  for (const confirmed of [id, "other", null]) {
+    const paths = [];
+    const fs = { mkdir: async path => paths.push(path), rmdir: async path => paths.push(path) };
+    const { prepareJump } = functionsFrom(source("reader"), {
+      appHome: () => "C:/Herdr", randomUUID: () => id, fs,
+      exec: async (_, argv) => {
+        const req = JSON.parse(argv.at(-1));
+        assert.equal(req.gate, id);
+        return { code: 0, stdout: JSON.stringify({ running: {}, confirmed }) };
+      },
+    }, ["prepareJump"]);
+    const warm = prepareJump({ windows: true }, []);
+    assert.deepEqual(paths, []);
+    const result = await warm.confirm();
+    assert.equal(!!result, confirmed === id);
+    assert.deepEqual(paths, Array(2).fill("C:/Herdr/data/loopy-sessions-jump-" + id));
+  }
+});
+
 test("the installed reader runs locally and user input is only a JSON argument on WSL and Windows", async () => {
   const f = fixture();
   const req = { op: "list", query: 'a "$(exit)" %xyz% & | ; 中文 🚀', cwd: row.cwd };

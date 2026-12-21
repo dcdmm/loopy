@@ -11,10 +11,8 @@ from pathlib import Path
 # Herdr invokes this file with -I -B -S, on the selected machine. Load only
 # bundled adapters, never modules from the workspace or PYTHONPATH.
 if __name__ == "__main__":
-    sys.path.append(str(Path(__file__).resolve().parent))
+    sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
-import agy_store
-import codex_store
 import json_store
 
 AGENTS = ("codex", "claude", "pi", "agy")
@@ -58,6 +56,10 @@ def project(cwd):
 def inventory(home, agents):
     for agent in agents:
         try:
+            if agent == "codex":
+                import codex_store
+            if agent == "agy":
+                import agy_store
             # New Codex releases can store an entire conversation in
             # SQLite. Prefer that projection, with one row per thread even
             # if there is also a legacy JSONL rollout.
@@ -95,6 +97,7 @@ def read(agent, path, sql, full=False, *, latest=False):
     if sql:
         if not full:
             return sql
+        import codex_store
         item = codex_store.read(sql, full=True, latest=latest)
         if item and item.get("messages"):
             return item
@@ -104,6 +107,7 @@ def read(agent, path, sql, full=False, *, latest=False):
         # An index-only thread has a first prompt, but no verified last turn.
         return None if latest else codex_store.read(sql)
     if agent == "agy":
+        import agy_store
         return agy_store.read(path, full=full, latest=latest)
     return json_store.read(agent, path, full=full, latest=latest)
 
@@ -129,6 +133,9 @@ def scan(req, home):
     agent = req.get("agent")
     stores = (agent,) if agent in AGENTS else AGENTS
     names = set(req.get("nameMatches", []))
+    limit = req.get("limit")
+    if type(limit) is not int or not 0 < limit <= PAGE:
+        limit = PAGE
     before = req.get("before")
     rows = []
     more = None
@@ -140,7 +147,7 @@ def scan(req, home):
     for modified, key, agent, path, sql in entries:
         if before and (modified, key) >= (int(before[0]), before[1]):
             continue
-        if last and (len(rows) >= PAGE or time.monotonic() >= end):
+        if last and (len(rows) >= limit or time.monotonic() >= end):
             more = last
             break
         last = [str(modified), key]
@@ -193,6 +200,20 @@ def preview(item, req):
             "later": first + TURNS if first + TURNS < total else None}
 
 
+def wait_for_click(gate):
+    # Only an empty signal in Herdr's own data directory. A hover that
+    # doesn't become a click expires without looking up any processes.
+    if not isinstance(gate, str) or not json_store.UUID.fullmatch(gate):
+        return False
+    signal = Path(__file__).absolute().parents[2] / "data" / ("loopy-sessions-jump-" + gate)
+    deadline = time.monotonic() + 1
+    while time.monotonic() < deadline:
+        if signal.is_dir():
+            return True
+        time.sleep(0.012)
+    return False
+
+
 def request(req, home):
     mode = req.get("op")
     if mode == "list":
@@ -202,14 +223,18 @@ def request(req, home):
         return batch(req, home, inventory, read, local, clean)
     if mode == "running":
         from live_sessions import running
+        gate = req.get("gate")
+        if gate is not None and not wait_for_click(gate):
+            return {}
         matches = running(req.get("terminals", []), home=home)
         if req.get("verifyFolders") and any("cwd" in m for m in matches.values()):
+            import codex_store
             # A saved custom name outlives its pane. Check inferred Codex
             # matches against the index even while the history view is closed.
             indexed = {r["id"]: local(r["cwd"]) for r in codex_store.records(home)}
             matches = {address: m for address, m in matches.items() if "cwd" not in m or
                        (indexed.get(m["id"]) and Path(indexed[m["id"]]) == Path(m["cwd"]))}
-        return {"running": matches}
+        return {"running": matches, "confirmed": gate} if gate else {"running": matches}
     agent = req.get("agent")
     if mode not in ("preview", "resume") or agent not in AGENTS:
         return {"error": "Unknown session request."}
