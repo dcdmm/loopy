@@ -2,7 +2,8 @@
 // separate identity check in names.js without loading the conversation list.
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popup, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
-import { checking, props, theme, window } from "herdr";
+import { checking, openOverlay, props, theme, window } from "herdr";
+import { AgentMessage } from "./message.js";
 import { NameObserver, savedNames } from "./names.js";
 import { agents, identities, launch, liveRows, localTerminals, location, prepareJump, read, reference } from "./reader.js";
 
@@ -89,7 +90,12 @@ function indicator(t, status) {
 
 export default class Sessions extends View {
   init(_props, cx) {
-    if (props()?.observeNames) {
+    const dialog = props();
+    if (dialog?.overlay && dialog.agentMessage?.target) {
+      this.message = new AgentMessage(dialog);
+      return;
+    }
+    if (dialog?.observeNames) {
       this.names = new NameObserver();
       return;
     }
@@ -111,6 +117,7 @@ export default class Sessions extends View {
 
   close() {
     this.closed = true;
+    if (this.message) { this.message.close(); return; }
     if (this.names) { this.names.closed = true; return; }
     this.invalidate();
     this.input.release();
@@ -859,7 +866,7 @@ export default class Sessions extends View {
   }
 
   contextMenu(t) {
-    const { row, top } = this.menu;
+    const { row, top, live } = this.menu;
     const entry = (id, glyph, label, action) => h_flex().id(id).h(26).px(7).gap(8).items_center()
       .rounded(4).cursor_pointer().hover(s => s.bg(t.hover)).child(icon(glyph, 14)).child(label)
       .on_click((_e, cx) => { cx.stop_propagation(); this.menu = this.click = null; action(cx); });
@@ -869,6 +876,14 @@ export default class Sessions extends View {
       .border_1().border_color(t.border).rounded(6).shadow_md().p(4).text_size(12)
       .on_mouse_down_out((_e, cx) => { this.menu = null; cx.notify(); })
       .child(entry("session-preview", "file-text", "Preview", cx => this.show(row, cx)))
+      .when(!!live, el => el.child(entry("session-message", "terminal", "Send Message…", cx => {
+        if (!this.current(this.generation)) return;
+        const target = { ...reference(row), address: live.address, pid: live.pid, created: live.created,
+          foreground: live.foreground?.pid, name: live.name || this.aliases[sessionId(row)] || row.title };
+        openOverlay({ mod: "loopy-sessions", kind: "dialog", modal: true, width: 520,
+          props: { agentMessage: { target } } });
+        cx.notify();
+      })))
       .child(entry("session-pin", pinned ? "pin-off" : "pin", pinned ? "Unpin" : "Pin",
         cx => this.mark(row, cx, "pin")))
       .child(entry("session-toggle", done ? "clock" : "check", done ? "Restore to Recent" : "Move to Done",
@@ -917,7 +932,9 @@ export default class Sessions extends View {
               if (index < 0 || rows[index].group || this.starting) return;
               this.cancelHover();
               const y = this.heights.slice(0, index + 1).reduce((n, h) => n + h, 0) - this.scroll.offset().y;
-              this.menu = { row: rows[index], top: Math.max(0, Math.min(y - 5, this.scroll.viewport_size().height - 92)) };
+              const live = this.live.get(key);
+              const bottom = this.scroll.viewport_size().height - (live ? 119 : 92);
+              this.menu = { row: rows[index], live, top: Math.max(0, Math.min(y - 5, bottom)) };
               cx.notify();
             })))
           .child(Scrollbar.vertical("session-list").viewport_from_layout().absolute().inset_0()))
@@ -983,6 +1000,7 @@ export default class Sessions extends View {
   }
 
   render(cx) {
+    if (this.message) return this.message.render(theme());
     if (this.names) {
       if (!checking()) this.names.observe(cx);
       return div();

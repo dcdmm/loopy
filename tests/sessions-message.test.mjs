@@ -1,0 +1,125 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { events, functionsFrom } from "./mod-view.mjs";
+
+const mod = name => new URL("../mods/loopy-sessions/" + name + ".js", import.meta.url);
+const plain = data => JSON.parse(JSON.stringify(data));
+const target = { address: "t7", key: "one", name: "review", agent: "codex", pid: 123,
+  created: 123456, foreground: 456, id: "session", cwd: "/repo" };
+
+function dialog(options = {}) {
+  const { cx, settle } = events();
+  const cli = [], reads = [], notices = [], closed = [], handlers = {}, clicks = new Map();
+  const settings = { wsl: "Ubuntu" };
+  const state = { text: "", focused: 0, released: 0 };
+  const input = {
+    value: () => state.text, focus: () => state.focused++, release: () => state.released++,
+    on: (name, cb) => { handlers[name] = cb; },
+    set_value: text => { state.text = text; handlers.change?.({}, cx); },
+  };
+  const term = { address: "t7", pid: 123, created: 123456, agent: "codex", status: "idle",
+    cwd: "/repo", foreground: { name: "codex", pid: 456 } };
+  const terminals = [term];
+  const running = { t7: { agent: "codex", id: "session" } };
+  const core = { ...term, foreground: { ...term.foreground }, state: "live", created_ms: term.created,
+    status: { app: "codex", state: "idle" } };
+  function element() {
+    let id;
+    const el = new Proxy({}, { get: (_, method) => (...args) => {
+      if (method === "id") id = args[0];
+      if (method === "when" && args[0]) args[1](el);
+      if (method === "on_click") clicks.set(id, args[0]);
+      return el;
+    } });
+    return el;
+  }
+  const { AgentMessage } = functionsFrom(mod("message"), {
+    ...functionsFrom(mod("reader"), {}, ["agents", "liveRows", "identities"]),
+    checking: () => false, window: () => ({ platform: "windows" }), settings: () => settings,
+    localTerminals: () => terminals, closeOverlay: id => closed.push(id), notify: info => notices.push(info),
+    read: async (_, req) => { reads.push(plain(req)); return options.read?.(req) ?? { running }; },
+    hc: async args => {
+      cli.push(plain(args));
+      if (args[0] === "get") return { code: 0, stdout: JSON.stringify(core) };
+      return options.send?.() ?? { code: 0, stdout: '{"turn":0,"started":true}' };
+    },
+    TextareaState: { new: opts => { state.text = opts.value ?? ""; return input; } },
+    Textarea: { new: element }, div: element, image: element, svg: element, h_flex: element, v_flex: element,
+  }, ["AgentMessage"]);
+  const view = new AgentMessage({ overlay: "sheet", agentMessage: options.message ?? { target } });
+  const paint = () => { clicks.clear(); view.render({}); };
+  paint();
+  return { view, term, terminals, running, core, state, settings, cli, reads, closed, notices, clicks, settle, paint,
+    type(text) { input.set_value(text); paint(); },
+    submit(secondary = true) { handlers.submit({ secondary }, cx); },
+    click(id) { clicks.get(id)({}, cx); },
+  };
+}
+
+test("typing and plain Enter only edit, explicit send verifies once and submits literal multiline text", async () => {
+  const f = dialog();
+  assert.equal(f.clicks.has("message-send"), false);
+  const text = "--force $HOME '你好' \"+\" & %PATH%\n第一行\t✅";
+  f.type(text); f.submit(false);
+  assert.deepEqual(f.cli, []);
+  assert.deepEqual(f.reads, []);
+  f.click("message-send"); f.submit(); await f.settle();
+  f.submit(); await f.settle(); // Already acknowledged, before the overlay finishes closing.
+  assert.equal(f.reads.length, 1);
+  assert.equal(f.reads[0].op, "running");
+  assert.ok(!JSON.stringify(f.reads).includes("你好"));
+  assert.deepEqual(f.cli, [["get", "--json", "t7"], ["send", "--json", "--if", "idle", "--", "t7", text]]);
+  assert.deepEqual(f.closed, ["sheet"]);
+  assert.ok(!JSON.stringify(f.notices).includes("你好"));
+});
+
+test("invalid, empty and cancelled drafts never reach the core", async () => {
+  const f = dialog();
+  for (const text of [" \n", "a".repeat(12001), "abc\0", "x\x1b[201~"]) {
+    f.type(text); f.submit();
+    assert.equal(f.clicks.has("message-send"), false);
+  }
+  f.type("cancel"); f.click("message-cancel"); f.view.close();
+  assert.equal(f.state.released, 1);
+  assert.deepEqual(f.cli, []);
+  assert.deepEqual(f.reads, []);
+});
+
+test("a changed session, process, host, status or foreground shell rejects delivery and retains the draft", async () => {
+  for (const mutate of [
+    f => f.running.t7.id = "other", f => f.running.t7.cwd = "/other",
+    f => f.term.pid++, f => f.term.created++, f => f.term.foreground.pid++,
+    f => f.term.address = "ssh/t7", f => f.terminals.pop(), f => f.settings.wsl = null,
+    f => f.core.created_ms++, f => f.core.state = "finished", f => f.core.status.app = "pi",
+    f => f.core.status = null, f => f.core.foreground = null,
+    ...["bash", "pwsh.exe", "cmd.exe", "node", "zsh"].map(name => f => f.core.foreground.name = name),
+    ...["working", "blocked", "done", "error"].map(state => f => f.core.status.state = state),
+  ]) {
+    const f = dialog();
+    f.type("do not send"); mutate(f); f.submit(); await f.settle();
+    assert.ok(f.view.error, String(mutate));
+    assert.ok(f.cli.every(args => args[0] === "get"));
+    assert.deepEqual(f.closed, []);
+    assert.equal(f.state.text, "do not send");
+  }
+});
+
+test("closing or switching while verifying cannot deliver to a different target", async () => {
+  for (const change of [f => f.view.close(), f => f.settings.wsl = "Other", f => f.term.pid++, f => f.type("edited")]) {
+    const f = dialog();
+    f.type("unsent"); f.submit(); change(f); await f.settle();
+    assert.ok(!f.cli.some(args => args[0] === "send"));
+  }
+});
+
+test("unconfirmed sends are never repeated and do not leak diagnostics or message text", async () => {
+  for (const send of [() => { throw Error("private"); }, () => ({ code: 0, stdout: "{}" }),
+    () => ({ code: 10, stderr: '{"error":{"kind":"status_mismatch","message":"private"}}' })]) {
+    const f = dialog({ send });
+    f.type("private"); f.submit(); await f.settle();
+    assert.equal(f.cli.filter(args => args[0] === "send").length, 1);
+    assert.ok(f.view.error && !f.view.error.includes("private"));
+    assert.equal(f.state.text, "private");
+    assert.deepEqual(f.closed, []);
+  }
+});

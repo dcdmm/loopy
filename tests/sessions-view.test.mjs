@@ -19,7 +19,7 @@ function fixture(read, storage = new Map(), prepareJump) {
   cx.stop_propagation = () => {};
   const timers = new Set(), nodes = new Map(), inputEvents = {}, requests = [], launches = [], jumps = [], terminals = [];
   const down = new Map();
-  const labels = [], refresh = new Set(), host = { visible: true };
+  const labels = [], refresh = new Set(), host = { visible: true }, overlays = [];
   let now = Date.now();
   let hover, over;
   let where = { key: "wsl", wsl: "Ubuntu", cwd: first.cwd }, query = "", pick, right, wheel;
@@ -52,7 +52,7 @@ function fixture(read, storage = new Map(), prepareJump) {
   const scroll = { height: 150, offset: () => ({ y: 0 }), viewport_size: () => ({ height: scroll.height }),
     scroll_to_item() {}, release() {} };
   const mod = view(main, {
-    window: () => host, Date: class extends Date { static now() { return now; } },
+    window: () => host, openOverlay: spec => overlays.push(spec), Date: class extends Date { static now() { return now; } },
     props: () => ({}), savedNames: () => ({}), prepareJump,
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     ...functionsFrom(reader, {}, ["agents", "reference", "liveRows", "identities"]), checking: () => false,
@@ -77,7 +77,7 @@ function fixture(read, storage = new Map(), prepareJump) {
   return { mod, paint, click, pick: key => pick(key, cx), expire, settle, input, requests, jumps, launches, nodes, timers, terminals,
     move(to) { where = to; }, right(key) { right(key, {}, cx); paint(); },
     labels, hover(y) { over(true, cx); hover(pointer(y), cx); }, leave() { over(false, cx); },
-    host, refresh, tick() {
+    host, overlays, refresh, tick() {
       assert.equal(refresh.size, 1);
       const [task] = refresh;
       now += task.delay;
@@ -335,6 +335,29 @@ test("the small Recent page is reused across projects, bypassed by refresh and r
 
 const liveTerminal = { address: "t1", pid: 77, agent: "codex", status: "working", foreground: { pid: 99 } };
 const running = { t1: { agent: first.agent, id: first.id } };
+
+test("only a matched live row opens a message draft and opening it never sends or focuses", async () => {
+  const f = fixture(req => req.op === "running" ? { running } : undefined);
+  f.terminals.push({ ...liveTerminal, created: 300, name: "Reviewer" });
+  f.paint(); await f.settle(); f.paint();
+  f.right(second.key);
+  assert.ok(!f.nodes.has("session-message"));
+  f.right(first.key); f.click("session-message");
+  const [spec] = f.overlays;
+  assert.equal(spec.kind, "dialog");
+  assert.ok(spec.modal);
+  assert.equal(spec.mod, "loopy-sessions");
+  const target = spec.props.agentMessage.target;
+  assert.equal(target.name, "Reviewer");
+  assert.equal(target.id, first.id);
+  assert.equal(target.address, "t1");
+  assert.equal(target.foreground, 99);
+  assert.equal(target.created, 300);
+  assert.equal(f.mod.menu, null);
+  assert.deepEqual(f.jumps, []);
+  assert.deepEqual(f.launches, []);
+  f.mod.close();
+});
 
 test("automatic refresh coalesces terminal changes and keeps open previews and pins", async () => {
   const added = { ...second, key: "three", id: "three", updated: second.updated + 1 };
