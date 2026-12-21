@@ -23,6 +23,8 @@ PI_RELEASES = {
 }
 MANIFEST = ".loopy-files.json"
 LOOPY_SETTINGS = "loopy/settings.json"
+CLIPBOARD_SOURCE = "mods/file-explorer/clipboard.cs"
+CLIPBOARD_EXE = "loopy/clipboard.exe"
 DEFAULT_EXCLUDES = {f"**/{name}": True for name in ("__pycache__", ".idea", ".ipynb_checkpoints", "out", "target")}
 DEFAULT_TRASH = {"autoClean": True, "retentionDays": 30, "maxSizeGB": 5, "intervalDays": 1}
 FONT_FILES = {
@@ -87,8 +89,9 @@ def check_path(path, directory=False):
 
 def digest(path, data):
     # The Windows and WSL checkouts may use different endings for text assets.
-    # Bash needs LF. Keep exact byte comparisons for user data and the manifest.
-    if path.suffix != ".bash" and path.name not in ("keys.json", "keys.json.bak-loopy", "settings.json", MANIFEST):
+    # Bash needs LF. Compare executables, user data and the manifest byte for byte.
+    if path.suffix not in (".bash", ".exe") and path.name not in (
+            "keys.json", "keys.json.bak-loopy", "settings.json", MANIFEST):
         data = data.replace(b"\r\n", b"\n")
     return hashlib.sha256(data).hexdigest()
 
@@ -143,11 +146,12 @@ def publish(app, changes):
             # Record intent first. An interrupt can arrive immediately after
             # replace succeeds, before the next Python statement runs.
             published.append((name, old, new))
-            if name == PI_TARGET and old is None and os.name == "nt":
+            create_only = old is None and name in (PI_TARGET, CLIPBOARD_EXE)
+            if create_only and os.name == "nt":
                 # Windows rename refuses an existing destination, including
                 # on WSL shares where hard links may be unavailable.
                 (staged / name).rename(target)
-            elif name == LOOPY_SETTINGS or (name == PI_TARGET and old is None):
+            elif name == LOOPY_SETTINGS or create_only:
                 # Never overwrite a file created since the last check.
                 linked.add(name)
                 os.link(staged / name, target)
@@ -230,6 +234,60 @@ def fonts():
         if not check_path(source) or font_digest(source) != expected:
             raise SystemExit(f"字体包缺失或损坏，请重新下载完整仓库。{name}")
         yield "fonts/" + name, source, expected
+
+
+def compile_clipboard(app, expected=None):
+    """Build from this checkout in an empty Windows directory, never run the result."""
+    if os.name != "nt":
+        # A Linux-only profile cannot host the Windows helper.
+        if not os.environ.get("WSL_DISTRO_NAME"):
+            return None
+        folder = subprocess.check_output(["wslpath", "-w", app], encoding="utf-8", timeout=10)
+        if folder[1:3] != ":\\":
+            return None
+    command = r"""
+$ErrorActionPreference = 'Stop'
+$compiler = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
+& $compiler /nologo /noconfig /optimize+ /codepage:65001 /target:exe /out:clipboard.exe `
+    /reference:System.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll `
+    /reference:System.Web.Extensions.dll clipboard.cs
+exit $LASTEXITCODE
+"""
+    with tempfile.TemporaryDirectory(dir=app, prefix=".loopy-build-") as work:
+        source = Path(work) / "clipboard.cs"
+        shutil.copyfile(ROOT / CLIPBOARD_SOURCE, source)
+        if expected and fingerprint(source) != expected:
+            raise SystemExit(f"准备编译时文件已变化，请重试。{CLIPBOARD_SOURCE}")
+        subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+                       cwd=work, check=True, timeout=30, capture_output=True)
+        return (Path(work) / "clipboard.exe").read_bytes()
+
+
+def prepare_clipboard(app, changes, previous, built, inventory):
+    """Enable only a known build of this source. Keep old hashes for a safe retry."""
+    source = inventory.get(CLIPBOARD_SOURCE)
+    if not source:
+        return None
+    old = installed(app, CLIPBOARD_EXE)
+    if old is not None:
+        if old != previous.get(CLIPBOARD_EXE):
+            print(f"保留已有文件 {CLIPBOARD_EXE}，粘贴时使用 PowerShell。")
+            return None
+        inventory[CLIPBOARD_EXE] = old
+        if built == source:
+            return source
+    try:
+        data = compile_clipboard(app, source)
+    except (OSError, subprocess.SubprocessError):
+        print("无法编译剪贴板工具，粘贴时使用 PowerShell。")
+        return None
+    if not data:
+        return None
+    new = digest(Path(CLIPBOARD_EXE), data)
+    inventory[CLIPBOARD_EXE] = new
+    if old != new:
+        changes[CLIPBOARD_EXE] = (data, old, new)
+    return source
 
 
 def install_font(app):
@@ -337,7 +395,7 @@ def install(app, upgrade=False):
     record = app / MANIFEST
     if not check_path(app, directory=True) or not check_path(keys) or not check_path(app / "layouts", directory=True):
         raise SystemExit(f"找不到 Herdr 配置，请先启动一次 Herdr 并确认路径 {app}")
-    previous, legacy = {}, {}
+    previous, legacy, built = {}, {}, None
     old_record = record.read_bytes() if check_path(record) else None
     if upgrade:
         if old_record is None:
@@ -351,6 +409,7 @@ def install(app, upgrade=False):
             if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("files"), dict):
                 raise SystemExit(f"无法识别安装记录，已停止更新。{record}")
             previous = data["files"]
+            built = data.get("clipboard")
     else:
         for target in [record, app / "keys.json.bak-loopy", app / "layouts/loopy.json",
                        app / "themes/loopy-monokai.json", *(app / "mods" / name for name in MODS)]:
@@ -376,7 +435,11 @@ def install(app, upgrade=False):
     if not upgrade:
         add_data(changes, "keys.json.bak-loopy", original)
         add_data(changes, "keys.json", merged, original)
-    updated = (json.dumps({"version": 1, "files": inventory}, sort_keys=True) + "\n").encode("utf-8")
+    manifest = {"version": 1, "files": inventory}
+    source = prepare_clipboard(app, changes, previous, built, inventory)
+    if source:
+        manifest["clipboard"] = source
+    updated = (json.dumps(manifest, sort_keys=True) + "\n").encode("utf-8")
     if updated != old_record:
         add_data(changes, MANIFEST, updated, old_record)
     publish(app, changes)

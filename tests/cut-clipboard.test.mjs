@@ -51,7 +51,8 @@ test("invalid clipboard revisions, paths and partial selections cannot authorize
   assert.ok((await h.clipboardFiles(destination)).error);
 });
 
-test("PowerShell round trips a marked WinForms DataObject in memory only", { skip: process.platform !== "win32" }, async () => {
+const interop = process.platform === "linux" && process.env.WSL_DISTRO_NAME && process.env.LOOPY_TEST_WSL_INTEROP === "1";
+test("PowerShell round trips a marked WinForms DataObject in memory only", { skip: process.platform !== "win32" && !interop }, async () => {
   const h = fixture(success("517"), success("[]"));
   await h.perform(request);
   await h.clipboardFiles(destination);
@@ -71,3 +72,28 @@ if (!$mock.GetDataPresent('Loopy.Files.Cut', $false)) { exit 1 }
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), paths);
 });
+
+test("without a compiler, PowerShell can still copy ordinary files and refuses unverifiable cuts",
+  { skip: process.platform !== "win32" && !interop }, async () => {
+    const { powershell } = functionsFrom(source("paste"), {
+      appHome: () => "C:/Herdr", exec: (_, args) => args.at(-1),
+    }, ["powershell"]);
+    const script = powershell("C:/gate", "C:/repo", false)
+      .replace(/  Add-Type -TypeDefinition[^\n]+/, "  throw 'no compiler'")
+      .replace("[System.Windows.Forms.Clipboard]::GetDataObject()", "$mock")
+      .split("exit ([LoopyPaste]")[0];
+    assert.doesNotMatch(script, /clipboard|dllimport|user32|ReadAllText|TypeDefinition/i);
+    for (const cut of [false, true]) {
+      const setup = `Add-Type -AssemblyName System.Windows.Forms
+$mock = [System.Windows.Forms.DataObject]::new()
+$files = New-Object System.Collections.Specialized.StringCollection
+[void]$files.Add('C:\\图 文.png')
+$mock.SetFileDropList($files)
+${cut ? "$mock.SetData('Loopy.Files.Cut', $false, [IO.MemoryStream]::new())" : ""}
+`;
+      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", setup + script],
+        { encoding: "utf8", timeout: 15000 });
+      assert.equal(result.status, cut ? 1 : 0, result.stderr);
+      if (!cut) assert.deepEqual(JSON.parse(result.stdout), ["C:\\图 文.png"]);
+    }
+  });
