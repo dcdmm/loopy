@@ -79,10 +79,17 @@ const AUTO_SAVE_AFTER = 1000;
 // A short, in-memory history lets each Files panel catch up independently.
 // Never persist paths or file contents just to wake the Git decorations.
 const SAVES = Symbol.for("loopy.fileSaves.v1");
+const SAVE_LISTENERS = Symbol.for("loopy.fileSaveListeners.v1");
 function savedFile(path, on, created) {
   const recent = globalThis[SAVES] ??= [];
   recent.push({ path, on: on ?? null, at: Date.now(), created });
   if (recent.length > 64) recent.shift();
+  // A redraw here doesn't wake other panes. Only enqueue a callback in each
+  // listener's own view. A closed/reloaded view can have a stale context.
+  const listeners = globalThis[SAVE_LISTENERS];
+  if (listeners) for (const wake of listeners) {
+    try { wake(); } catch { listeners.delete(wake); }
+  }
 }
 // How long after a key the marks of what changed are worked out again, and the least time
 // between two looks at what the last commit has.

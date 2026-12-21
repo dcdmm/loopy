@@ -53,6 +53,7 @@ import MergeEditor from "./merge-editor.js";
 import Blame from "./blame.js";
 import { hasWorkList, navigate, WORK_LIST } from "./navigation.js";
 import { needsGit, sh } from "./sh.js";
+import { WorkingTreeChanges } from "./working-tree.js";
 
 const MOD = "git-diff";
 // The pane's name: a mod pane's own title is its folder's name.
@@ -106,9 +107,9 @@ const GAP_LINES = 80, EXPANDED_LINES = 640;
 // How much comparing of words one file gets (the lengths of two lines, multiplied, summed).
 const WORDS = 6000000;
 const COLOR_CHARS = 18000;
-// Uncommitted files are read again when the folder changes, at most this often, and on a
-// timer on another machine, whose folder can't be watched.
-const TICK = 2000, THERE_EVERY = 8000;
+// Periodic fallback for a missing watch, WSL (which can silently miss
+// events), and another machine whose folder can't be watched.
+const TICK = 2000, HERE_EVERY = 15000, THERE_EVERY = 8000;
 const VIEWED_MOST = 800;
 
 const base = (path) => path.slice(path.lastIndexOf("/") + 1);
@@ -172,6 +173,8 @@ export default class GitDiff extends View {
     this.listHidden = localStorage.getItem("listHidden") === "true";
     try { this.viewed = JSON.parse(localStorage.getItem("viewed") ?? "{}") ?? {}; } catch { this.viewed = {}; }
     if (checking()) return;
+    this.workChanges = new WorkingTreeChanges();
+    this.workChanges.listen(cx, cx => this.refreshChanges(cx));
     followFileIcons(this, cx);
     // Start the requested read immediately when Files created this pane.
     // Don't briefly reopen yesterday's checkout while waiting for first paint.
@@ -204,6 +207,9 @@ export default class GitDiff extends View {
 
   async close() {
     if (this.part) return this.part.close?.();
+    this.workChanges?.close();
+    this.watchTurn = null;
+    this.watching = null;
     this.watched?.cancel?.();
     this.opening = (this.opening ?? 0) + 1;
     if (this.imageCache) await images.discard(this.imageCache);
@@ -275,15 +281,35 @@ export default class GitDiff extends View {
     if (this.watching === root) return;
     this.watched?.cancel?.();
     this.watching = root;
+    const turn = this.watchTurn = {};
     if (root) cx.spawn(async () => {
       try {
-        while (this.watching === root) {
+        while (this.watchTurn === turn) {
           this.watched = watchFolder(root);
           await this.watched;
-          this.stale = true;
+          if (this.watchTurn === turn) this.stale = true;
         }
-      } catch { if (this.watching === root) this.watching = null; }
+      } catch { if (this.watchTurn === turn) this.watching = null; }
     });
+  }
+
+  live() {
+    const kind = this.req?.source?.kind;
+    return !this.graphOpen && (kind === "work" || (kind === "history" && (!this.hist?.rev || this.hist.live)));
+  }
+
+  refreshChanges(cx) {
+    const req = this.req;
+    if (!this.live() || !this.workChanges?.pending(req, this.away)) return false;
+    this.workChanges.schedule(cx,
+      () => this.req === req && this.live() && !this.listing && !this.peeking && !this.hunkBusy && this.shown(),
+      cx => this.refreshWork(cx));
+    return true;
+  }
+
+  refreshWork(cx) {
+    if (this.req.source.kind === "history" && this.hist?.rev) this.peek(cx);
+    else this.lists(cx);
   }
 
   tick(cx) {
@@ -291,25 +317,19 @@ export default class GitDiff extends View {
       if (this.shown() && app()?.active !== false) this.graph.nearEnd(cx);
       return;
     }
-    const kind = this.req?.source.kind;
-    if ((kind !== "work" && kind !== "history") || !this.shown()) return;
+    if (!this.live()) return;
     // While Herdr is not the active app the lists aren't read: a watch only marks them stale,
     // and the first tick with Herdr active again reads at once. A request (`take()`) still
     // reads at once. `app` is Herdr's `window()`, as in the Git panel.
-    if (app()?.active === false) { this.away = true; return; }
+    const win = app();
+    if (win?.active === false || win?.visible === false || !this.shown()) { this.away = true; return; }
     if (this.away) { this.away = false; this.stale = true; }
+    if (this.refreshChanges(cx) || this.listing || this.peeking || this.hunkBusy) return;
     // A reading that took long is not started again at once: in a big repository an agent at
     // work changes files all the time, and the readings would run back to back.
-    if (Date.now() - (this.listedAt ?? 0) < (this.cost ?? 0) * 4) return;
-    if (this.stale || (this.req.on && Date.now() - (this.listedAt ?? 0) > THERE_EVERY)) {
-      // A history that was not read (the read failed, or there was no commit yet) is read
-      // again as a whole. One that was read is only looked at (peek()), and not while a read
-      // is under way: the change stays to be seen at the next tick.
-      const read = kind !== "history" || !this.hist?.rev;
-      if (!read && (this.listing || this.peeking)) return;
-      this.stale = false;
-      if (read) this.lists(cx); else this.peek(cx);
-    }
+    const elapsed = Date.now() - (this.listedAt ?? 0);
+    if (elapsed < (this.cost ?? 0) * 4) return;
+    if (this.stale || (this.req.on ? elapsed > THERE_EVERY : elapsed > HERE_EVERY && (!this.watching || settings()?.wsl))) this.refreshWork(cx);
   }
 
   // The files of what is shown, in one list or two.
@@ -317,6 +337,8 @@ export default class GitDiff extends View {
     // One at a time: asked again meanwhile, it starts over when this one ends.
     if (this.listing) { this.relist = true; return; }
     const req = this.req, s = req.source;
+    this.workChanges?.begin();
+    this.stale = false; this.away = false;
     this.listing = true; this.listedAt = Date.now();
     cx.spawn(async (cx) => {
       try { await this.read(cx, req, s); }
@@ -528,6 +550,8 @@ export default class GitDiff extends View {
   peek(cx) {
     const req = this.req, h = this.hist;
     if (!h?.live || this.listing || this.peeking) return;
+    this.workChanges?.begin();
+    this.stale = false; this.away = false;
     this.peeking = true;
     const began = this.listedAt = Date.now();
     cx.spawn(async (cx) => {
@@ -762,7 +786,7 @@ export default class GitDiff extends View {
           finally { await unlink(file).catch(() => {}); }
         } else result = await sh(["-c", APPLY, "git-diff-apply", patch, ...reverse], { cwd: req.root, on: req.on });
         if (result.code !== 0) throw new Error(result.stderr.trim() || "Git could not apply the hunk to the index.");
-        setShared(INDEX_CHANGED, { root: req.root, on: req.on, at: Date.now() });
+        setShared(INDEX_CHANGED, { root: req.root, on: req.on ?? null, op: staged ? "unstage" : "stage", at: Date.now() });
       } catch (e) {
         if (this.req === req && this.cur === cur) this.actionError = String(e?.message ?? e);
       } finally {
@@ -1598,7 +1622,11 @@ export default class GitDiff extends View {
     if (!update || !target || update.at === this.lastIndex || update.root !== target.root
       || (update.on ?? null) !== (target.on ?? null)) return;
     this.lastIndex = update.at;
-    if (!graph) { this.stale = true; return; }
+    if (!graph) {
+      this.stale = true;
+      if (this.workChanges) this.workChanges.dirty = true;
+      return;
+    }
     cx.spawn(async cx => {
       await cx.sleep(0);
       if (this.graphOpen && this.graph === graph) graph.refresh(cx);
@@ -1618,6 +1646,7 @@ export default class GitDiff extends View {
     this.filePicked(cx);
     this.arrived(cx);
     this.refreshFromPanel(shared("loopy-git.status"), cx);
+    this.refreshChanges(cx);
     this.sharedList = !this.graphOpen && this.req?.source?.kind === "work"
       && hasWorkList(layout(), shared(WORK_LIST), this.req, settings()?.wsl);
     const t = reviewColors(theme());

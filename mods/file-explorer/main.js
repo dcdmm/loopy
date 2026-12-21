@@ -341,6 +341,8 @@ function gitMarks(status, root, checkout = root) {
 
 const EMPTY_GIT = gitMarks(null);
 const SAVES = Symbol.for("loopy.fileSaves.v1");
+const GIT_UPDATES = ["loopy-git.status", "loopy-git.index-changed"];
+const INDEX_ONLY = new Set(["stage", "unstage", "commit", "amend", "undo", "resolved"]);
 const windowsPath = path => path.replace(/\\/g, "/").replace(/^\/\/\?\/UNC\//i, "//")
   .replace(/^\/\/\?\//, "").toLowerCase();
 
@@ -502,8 +504,39 @@ export default class Files extends View {
     context.lastSave = recent.at(-1);
     const targets = missed ? null : saveTargets(this, recent.slice(start));
     if (!targets) return this.refresh(cx, true);
-    if (!targets.size) return;
+    this.refreshTargets(targets, cx);
+  }
 
+  // Herdr redraws the visible tree on a Git message. Keep a separate cursor
+  // per channel so a hunk and a panel operation cannot cancel one another.
+  syncGit(cx) {
+    const context = this.context;
+    if (!context?.cwd || context.saving || this.closed) return;
+    let targets;
+    let list = false;
+    for (const key of GIT_UPDATES) {
+      const update = shared(key);
+      if (!update?.root || !update.at || update.at === context.updates?.get(key)) continue;
+      if (!this.shows() || !this.current(context)) return;
+      (context.updates ??= new Map()).set(key, update.at);
+      if ((update.on ?? null) !== (context.on ?? null)) continue;
+      const normalize = !context.on && window()?.platform === "windows" && !settings()?.wsl ? windowsPath : path => path;
+      const root = normalize(update.root), cwd = normalize(context.cwd);
+      if ((update.op === "clone" || update.op === "init") && ops.within(root, cwd)) list = true;
+      if (!context.gitReady && (ops.within(cwd, root) || ops.within(root, cwd))) list = true;
+      for (const [folder, git] of [["", this.git], ...this.nestedGit]) {
+        if (!git.checkout || (normalize(git.checkout) !== root && normalize(git.root) !== root)) continue;
+        if (!INDEX_ONLY.has(update.op)) list = true;
+        else (targets ??= new Map()).set(folder, { git, after: Math.max(targets.get(folder)?.after ?? 0, update.at + 1) });
+      }
+    }
+    if (list) this.refresh(cx, true);
+    else if (targets) this.refreshTargets(targets, cx);
+  }
+
+  refreshTargets(targets, cx) {
+    if (!targets.size) return;
+    const context = this.context;
     const generation = context.generation;
     const current = () => !this.closed && context.generation === generation && this.context === context;
     context.saving = true;
@@ -545,6 +578,7 @@ export default class Files extends View {
     this.windowActive = active;
     if (!context) return;
     if (refocused && (context.dirtyAt || !context.watch)) context.catchUp = true;
+    if (active) this.syncGit(cx);
     if (!active || this.loading || context.saving) return;
     const now = Date.now();
     if (context.catchUp || (context.dirtyAt && now >= context.watchAt) || now >= context.pollAt) this.refresh(cx);
@@ -690,6 +724,7 @@ export default class Files extends View {
       const saved = this.saved.get(next);
       const exclude = currentExcludes(null, on);
       this.context = { key: next, cwd, on, exclude, dirtyAt: 0, cache: new Map(), generation: 0,
+        updates: new Map(GIT_UPDATES.map(key => [key, shared(key)?.at])),
         lastSave: globalThis[SAVES]?.at(-1) };
       this.root = cwd; this.on = on; this.entries = new Map();
       this.folders = new Set([...(saved?.folders ?? [])].filter(path => !exclude.matches(path)));

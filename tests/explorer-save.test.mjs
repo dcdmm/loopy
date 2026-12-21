@@ -24,7 +24,7 @@ function fixture({ cwd = "/demo", on = null, native = false, memory = {}, status
   const host = {
     globalThis: memory, Date: { now: () => time }, ops, checking: () => false,
     window: () => ({ platform: "windows", active }), settings: () => native ? {} : { wsl: "Ubuntu" },
-    shared: () => null, spaces: () => [{ active: true, machine: on, folder: cwd }],
+    shared: key => memory[key] ?? null, spaces: () => [{ active: true, machine: on, folder: cwd }],
     panes: () => [], focused: () => ({}), appHome: () => "C:/Herdr", readTextFile: async () => "# scan",
     async exec(cmd, args, options) {
       if (cmd !== "git") {
@@ -52,6 +52,30 @@ function fixture({ cwd = "/demo", on = null, native = false, memory = {}, status
   };
   return { panel, host, visit, save, calls, cx, settle, sync, waitForCalls, blur() { active = false; } };
 }
+
+test("Git updates invalidate only the matching checkout and relist on branch changes", async () => {
+  const memory = { "loopy-git.status": { root: "C:/Repo", op: "switch", at: 50 } };
+  const f = fixture({ native: true, memory, status: () => ({ code: 0, stdout: "M  file\0" }) });
+  f.visit("C:/Repo");
+  await f.settle();
+  f.calls.length = 0;
+  const check = async () => { f.panel.refreshIfDue(f.cx); await f.settle(); };
+  memory["loopy-git.index-changed"] = { root: "C:/Repo", op: "stage", on: "server", at: 1000 };
+  await check();
+  assert.deepEqual(f.calls, []);
+  memory["loopy-git.index-changed"] = { root: "c:\\repo", op: "stage", at: f.host.Date.now() };
+  memory["loopy-git.status"] = { root: "C:/Repo", op: "commit", at: f.host.Date.now() };
+  await check(); await check();
+  assert.deepEqual(f.calls, [["C:/Repo", null]]);
+  f.calls.length = 0;
+  f.panel.shows = () => false;
+  memory["loopy-git.status"] = { root: "C:/Repo", op: "switch", at: f.host.Date.now() };
+  await check();
+  assert.deepEqual(f.calls, []);
+  f.panel.shows = () => true;
+  await check(); await check();
+  assert.deepEqual(f.calls, ["root", "list", ["C:/Repo", null]]);
+});
 
 test("editor saves bypass the cooldown, merge per repository and clear file and ancestor marks on undo", async () => {
   let status = EMPTY;

@@ -36,6 +36,7 @@ import * as write from "./write.js";
 import * as checkout from "./checkout.js";
 import { sections, isFolded } from "./refs.js";
 import { layout as lanes, TOP, MID } from "./lanes.js";
+import { WorkingTreeChanges } from "./working-tree.js";
 
 const MOD = "git-diff";
 // The diff pane and the editor: what they read in shared state.
@@ -270,6 +271,8 @@ export default class GitPanel {
     this.reset();
     if (typeof p?.hot === "string") this.hot = p.hot;
     if (checking()) return;
+    this.workChanges = new WorkingTreeChanges();
+    this.workChanges.listen(cx, cx => this.refreshChanges(cx));
     followFileIcons(this, cx);
     this.checkWriters(cx);
     cx.timer.every(TICK, (cx) => this.tick(cx));
@@ -313,6 +316,7 @@ export default class GitPanel {
   }
 
   close() {
+    this.workChanges?.close();
     for (const watcher of this.watches ?? []) watcher?.cancel?.();
     if (this.pending?.commitDrafts !== undefined) localStorage.setItem("commitDrafts", this.pending.commitDrafts);
   }
@@ -398,6 +402,17 @@ export default class GitPanel {
     cx.spawn(async (cx) => { await cx.sleep(0); await body(cx); });
   }
 
+  refreshChanges(cx, index) {
+    const indexed = index && index.at !== this.indexChange && index.root === this.root && (index.on ?? null) === this.on;
+    if (indexed) this.indexChange = index.at;
+    if (!this.workChanges?.pending(this, indexed || this.away)) return false;
+    const context = this.context;
+    this.workChanges.schedule(cx,
+      () => !this.loading && !this.busy && this.shows() && this.context === context && this.key() === context,
+      cx => this.refresh(cx));
+    return true;
+  }
+
   tick(cx) {
     const now = Date.now();
     if (this.busy && now - this.busyAt > BUSY_MOST) { this.busy = null; cx.notify(); }
@@ -408,16 +423,17 @@ export default class GitPanel {
     // the panel stale, and the first tick with Herdr active again reads at once. A request or a
     // command still runs, and reads after it (`act()`, `refresh`): it doesn't wait for a tick.
     // `app` is Herdr's `window()`: the name `window` is the drawing one (`paint_path`).
-    if (app()?.active === false) { this.away = true; return; }
+    const win = app();
+    if (win?.active === false || win?.visible === false || !this.shows()) { this.away = true; return; }
     if (this.away) { this.away = false; this.stale = true; }
-    if (!this.shows()) return;
     // Scrolled to the end with the scrollbar, which says nothing as it moves: the wheel does
     // (`graph()`), and this is for the rest.
     if (this.view === "graph" && this.more && !this.graphError && this.nearEnd()) this.loadMore(cx);
+    const pending = this.refreshChanges(cx);
     // A read that took long is not started again at once: in a big repository an agent at
     // work changes files all the time, and the reads would run back to back.
     if (now - this.last < this.cost * 4) return;
-    if (this.stale || now - this.last > (this.on ? THERE_EVERY : HERE_EVERY)) this.refresh(cx);
+    if (!pending && (this.stale || now - this.last > (this.on ? THERE_EVERY : HERE_EVERY))) this.refresh(cx);
     this.peek(now, cx);
     if (this.github && this.root && now - this.hubAt > (!this.hub?.repo ? HUB_AGAIN : this.hub.running ? HUB_RUNNING : HUB_EVERY)) this.readHub(cx);
     if (this.note && !this.note.error && now - this.note.at > NOTE_FOR) { this.note = null; cx.notify(); }
@@ -475,7 +491,8 @@ export default class GitPanel {
       if (this.preview || warm?.inside) cx.notify();
     }
     const request = this.loading = {};
-    this.stale = false; this.last = Date.now();
+    this.workChanges?.begin();
+    this.stale = false; this.away = false; this.last = Date.now();
     cx.spawn(async (cx) => {
       try { await this.read(cwd, on, context, cx); }
       catch (e) { if (this.loading === request && this.key() === context) this.error = String(e?.message ?? e); }
@@ -946,11 +963,13 @@ export default class GitPanel {
       const context = this.context;
       this.busy = r.op; this.busyAt = Date.now(); this.note = null; cx.notify();
       const result = await ops.perform(r);
+      const root = r.op === "clone" ? r.root.replace(/[\\/]$/, "") + "/" + r.folder : r.root;
+      if (!result.error) setShared("loopy-git.status", { root, on: r.on ?? null, op: r.op, at: Date.now() });
       if (context !== this.key()) return;
       this.busy = null;
       if (result.error) this.note = { ...result, at: Date.now() };
       else {
-        if (r.op === "clone") run("tab.new", { folder: r.root.replace(/[\\/]$/, "") + "/" + r.folder });
+        if (r.op === "clone") run("tab.new", { folder: root });
         this.refresh(cx);
       }
       return;
@@ -1025,6 +1044,9 @@ export default class GitPanel {
     const draft = this.drafts.get(key);
     const revision = draft?.revision;
     const done = await ops.perform(r);
+    // A tab switch can retire this panel while Git still updates the old
+    // checkout. Notify its other views even after a partial failure.
+    if (!done.removal && !done.unmerged) setShared("loopy-git.status", { root: r.root, on: r.on ?? null, op: r.op, at: Date.now() });
     if (!done.error && (r.op === "commit" || r.op === "amend")) {
       this.writers.delete(key);
       if (draft) {
@@ -1068,7 +1090,6 @@ export default class GitPanel {
     }
     this.stale = true;
     this.refresh(cx);
-    setShared("loopy-git.status", { root: r.root, on: r.on, at: Date.now() });
     if (!done.error && (r.op === "push" || r.op === "tag-push")) this.hubAt = 0;
   }
 
@@ -2290,11 +2311,7 @@ export default class GitPanel {
         });
       }
     }
-    const index = shown && shared("loopy-git.index-changed");
-    if (index && index.at !== this.indexChange && index.root === this.root && (index.on ?? null) === this.on) {
-      this.indexChange = index.at;
-      this.after(cx, async (cx) => { this.stale = true; this.refresh(cx); });
-    }
+    if (shown) this.refreshChanges(cx, shared("loopy-git.index-changed"));
     // A menu or a dialog left something to do. Taken in a task: only one copy gets it.
     if (ops.waiting()) this.after(cx, async (cx) => {
       const r = ops.take(r => r.op === "init" || r.op === "clone"
