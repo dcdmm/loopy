@@ -35,7 +35,13 @@ function tree() {
     nodes.set(el, handlers);
     return el;
   };
-  const panel = view(source("main"), { ops, h_flex: element, div: element, svg: element, fileIcon() {} });
+  const panel = view(source("main"), {
+    ops: { ...ops, waiting: () => false, canShare: () => true },
+    ...functionsFrom(source("selection"), { ...ops }, ["prune", "ordered", "outermost", "toggle"]),
+    h_flex: element, v_flex: element, div: element, svg: element, fileIcon() {}, isLight: () => false,
+    props: () => ({ bare: true }), theme: () => ({}), settings: () => ({}), window: () => ({ platform: "windows" }),
+    shared: () => null, focused: () => null, spaces: () => [], panes: () => [], keys: () => [],
+  });
   const dirs = Array.from({ length: 10 }, (_, i) => ({ name: `d${i}`, dir: true }));
   const entries = new Map([["", dirs]]);
   for (const d of dirs) entries.set(d.name, Array.from({ length: 440 }, (_, i) => ({ name: `${i}.txt` })));
@@ -43,13 +49,52 @@ function tree() {
     root: "/demo", scroll, entries, folders: new Set(dirs.map(d => d.name)),
     selection: new Set(), nestedGit: new Map(), tree: [],
   });
-  const git = { changed: {}, marks: {}, ignored: new Set() };
+  const git = panel.git = { changed: {}, marks: {}, ignored: new Set() };
   function draw(t = {}, state = {}) {
     drawn.clear();
     return panel.rows("", 0, [], t, { git, ...state });
   }
   return { panel, scroll, drawn, draw, jumps };
 }
+
+test("a blank press targets the displayed folder across redraws and a row press takes priority", () => {
+  const { panel, drawn } = tree();
+  const requests = [];
+  let focus = false, stopped = false;
+  const cx = { notify() {}, stop_propagation() { stopped = true; } };
+  Object.assign(panel, {
+    handle: { focus() { focus = true; }, is_focused: () => focus },
+    refresh() {}, activeFile: () => "d0/0.txt", act: r => requests.push([r.op, r.to]),
+  });
+  const press = (id, modifiers = {}) => {
+    stopped = false;
+    const e = { position: { x: 20, y: 40 }, modifiers };
+    if (id) drawn.get(id).left?.(e, cx);
+    if (!stopped) drawn.get("files-tree").left?.(e, cx);
+    if (!stopped) drawn.get("files").left(e, cx);
+    panel.render(cx);
+  };
+  const paste = () => panel.treeKey({ key: "v", modifiers: { control: true } }, cx);
+  panel.entries.set("d0", panel.entries.get("d0").slice(0, 5));
+  panel.render(cx);
+  panel.selection.add("d0");
+  panel.scrollTo = "d0/3.txt";
+  press("files-tail");
+  assert.equal(focus, true);
+  assert.deepEqual(Array.from(panel.chosen(false)), []);
+  paste();
+  press("file-d0");
+  assert.equal(panel.drag.path, "d0");
+  paste();
+  press("file-d1/0.txt");
+  paste();
+  press(null); // tree padding
+  assert.equal(panel.drag, null);
+  paste();
+  panel.treeKey({ key: "down", modifiers: {} }, cx);
+  paste();
+  assert.deepEqual(requests, [["paste", ""], ["paste", "d0"], ["paste", "d1"], ["paste", ""], ["paste", "d0"]]);
+});
 
 test("Files colors names and aligns subdued Git badges with the dots on collapsed folders", () => {
   const { panel, drawn, draw } = tree();

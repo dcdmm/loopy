@@ -448,7 +448,7 @@ export default class Files extends View {
     this.worker = new FolderWorker();
     this.scroll = ScrollHandle.new();
     this.tree = [];
-    this.cursor = null;
+    this.cursor = null; // null selects a default row, "" explicitly targets the displayed directory.
     this.saved = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set();
     this.git = EMPTY_GIT;
@@ -1271,7 +1271,7 @@ export default class Files extends View {
 
   gone(path) {
     this.rowIndex = null;
-    if (this.cursor && ops.within(this.cursor, path)) { this.cursor = ops.parent(path); this.anchor = null; }
+    if (this.cursor && ops.within(this.cursor, path)) { this.cursor = ops.parent(path) || null; this.anchor = null; }
     if (this.selection?.size) this.selection = new Set([...this.selection].filter(p => !ops.within(p, path)));
     this.take(path);
     for (const folder of [...this.folders]) if (ops.within(folder, path)) { this.folders.delete(folder); this.entries.delete(folder); }
@@ -1321,8 +1321,20 @@ export default class Files extends View {
     cx.notify();
   }
 
-  // Every left press bubbles here, including on the header and tree padding. A row
-  // already started its own drag on this press. A drag from an earlier press is stale.
+  // Space below the rows, tree padding and empty-list messages share a target.
+  // Preserve the clipboard and any cut in progress, but never reuse the previous row.
+  pressBackground(cx) {
+    this.pendingPreview = null;
+    this.opens = (this.opens ?? 0) + 1;
+    this.drag = this.over = this.scrollTo = null;
+    this.selection = new Set();
+    this.anchor = null;
+    this.cursor = "";
+    this.handle.focus();
+    cx.notify();
+  }
+
+  // A press outside the rows (for example on the header) ends a stale drag.
   panelPress(e, cx) {
     this.pendingPreview = null;
     const d = this.drag;
@@ -1668,7 +1680,10 @@ export default class Files extends View {
         // on the same press.
         .drag_paths(picked && s.dragAll ? s.dragAll : [absolute], { on: this.on ?? null })
         // Drawn again at once: from that draw on, the panel watches the window (follow(), ended()).
-        .on_mouse_down("left", (e, cx) => this.press(e, path, entry, cx))
+        .on_mouse_down("left", (e, cx) => {
+          cx.stop_propagation();
+          this.press(e, path, entry, cx);
+        })
         .on_mouse_move((e, cx) => { if (this.drag) { this.stir(e, cx); this.aim(into, cx); } })
         // The drop is on this row, wherever the last move was seen. A drop from Finder never
         // gets here: on_drop runs first, and stops the release.
@@ -1707,12 +1722,6 @@ export default class Files extends View {
   // The room under the list: a drop there goes to the top folder.
   tail() {
     return div().id("files-tail").flex_1().min_h(24)
-      // A press here drags nothing: it also ends a drag whose release was never seen.
-      .on_mouse_down("left", (_e, cx) => {
-        this.pendingPreview = null; this.drag = null; this.over = null;
-        this.selection = new Set(); this.anchor = null;
-        cx.notify();
-      })
       .on_mouse_move((e, cx) => { if (this.drag) { this.stir(e, cx); this.aim("", cx); } })
       .on_mouse_up("left", (_e, cx) => { this.aim("", cx); this.release(cx); })
       // Taken here, not left to the list around it: a drop from Finder is a release too, and this
@@ -1816,7 +1825,7 @@ export default class Files extends View {
         cx.spawn(async cx => { await cx.sleep(0); notify({ title: "File is outside the visible tree", body: this.error || "The file is missing or the folder listing reached its limit." }); });
       }
     }
-    if (!this.scrollTo && !this.tree.includes(this.cursor)) {
+    if (!this.scrollTo && this.cursor !== "" && !this.tree.includes(this.cursor)) {
       this.anchor = null;
       this.cursor = this.tree.includes(shown) ? shown : this.tree[0] ?? null;
     }
@@ -1830,11 +1839,7 @@ export default class Files extends View {
       .when(Boolean(this.drag), el => el
         .on_window_mouse_move((e, cx) => this.follow(e, cx))
         .on_window_mouse_up("left", (_e, cx) => this.ended(cx)))
-      // A release is not always seen (outside the window), and a drag left behind would turn a
-      // later release into a drop. So every press that is not the one that began the drag ends
-      // it too: here (a row's own press comes first, and is this very event), and anywhere else
-      // in the window. A window can be pressed with no move seen before it (back from another
-      // Space), so this stays beside follow()'s.
+      // A release outside the window can be missed. Cancel stale drags on a new press.
       .on_mouse_down("left", (e, cx) => this.panelPress(e, cx))
       .on_mouse_down_out((_e, cx) => { this.pendingPreview = null; this.still(cx); })
       .child(h_flex().id("files-head").h(bare ? BARE_HEAD : 42).flex_none().px(14).gap(8).items_center()
@@ -1857,6 +1862,7 @@ export default class Files extends View {
           .on_click(() => run(`${SEARCH}.open`))
           .child(svg("mods/workspace-chrome/search.svg").size(15).flex_none().text_color(t.muted))))
       .child(v_flex().id("files-tree").track_scroll(this.scroll).flex_1().min_h(0).overflow_y_scrollbar().p(TREE_PAD).border_1().border_color(this.over?.dir === "" ? t.accent : CLEAR).rounded_b(10)
+        .on_mouse_down("left", (_e, cx) => this.pressBackground(cx))
         .on_mouse_down("right", e => this.backgroundMenu(e?.modifiers?.shift))
         .on_size_change((_size, cx) => {
           this.syncWindow(cx);
