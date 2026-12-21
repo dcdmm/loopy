@@ -319,13 +319,47 @@ async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, 
   return null;
 }
 
-function gitMarks(status, root, checkout = root) {
+// The shared Git scan belongs to the checkout. Each tree applies its own
+// relative exclusions before counting badges or propagating folder colors.
+function gitMarks(status, root, checkout = root, context) {
   const marks = {}, changed = {}, ignored = new Set();
-  let marked = 0, rootMark;
-  if (status?.code === 0) for (const entry of status.stdout.split("\0").filter(Boolean)) {
-    const xy = entry.slice(0, 2), relative = entry.slice(3), path = ops.under(root, relative);
-    if (xy === "!!") { if (ignored.size < TOTAL) ignored.add(path.replace(/\/$/, "")); }
-    else if (marked++ < TOTAL) {
+  const cwd = context?.cwd ?? root;
+  let marked = 0, rootMark, prefix = "", subtree = "", fold = false;
+  if (root !== cwd) {
+    fold = !context.on && window()?.platform === "windows" && !settings()?.wsl;
+    const dir = ops.under(fold ? windowsPath(cwd) : cwd, "");
+    const repo = ops.under(fold ? windowsPath(root) : root, "");
+    if (dir.startsWith(repo)) subtree = dir.slice(repo.length);
+    else if (repo.startsWith(dir)) prefix = ops.under(root, "").slice(ops.under(cwd, "").length);
+  }
+  const text = status?.code === 0 ? status.stdout : "";
+  // Walk the NUL records without allocating an array for every generated file.
+  let hidden = "";
+  for (let start = 0, end; start < text.length; start = end + 1) {
+    end = text.indexOf("\0", start);
+    if (end < 0) end = text.length;
+    if (end - start < 4) continue;
+    const xy = text.slice(start, start + 2);
+    if (xy === "!!" ? ignored.size >= TOTAL : marked >= TOTAL) continue;
+    const relative = text.slice(start + 3, end);
+    if (subtree) {
+      const name = fold ? relative.toLowerCase() : relative;
+      if (!name.startsWith(subtree)) {
+        if (xy === "!!" && name.endsWith("/") && subtree.startsWith(name)) ignored.add(cwd);
+        continue;
+      }
+    }
+    const shown = prefix + relative.slice(subtree.length);
+    if (hidden && shown.startsWith(hidden)) continue;
+    if (context?.exclude?.matches(shown)) {
+      const slash = shown.lastIndexOf("/");
+      if (slash > 0 && context.exclude.matches(shown.slice(0, slash))) hidden = shown.slice(0, slash + 1);
+      continue;
+    }
+    const path = shown ? ops.under(cwd, shown) : cwd;
+    if (xy === "!!") ignored.add(path.replace(/\/$/, ""));
+    else {
+      marked++;
       // Match Source Control: U is untracked, ! is an unmerged index entry.
       // Show the working change first when it differs from the staged one.
       const conflict = xy.includes("U") || xy === "AA" || xy === "DD";
@@ -482,7 +516,7 @@ export default class Files extends View {
   publishGit(folder, repo, scan, cx) {
     const previous = folder ? this.nestedGit.get(folder) : this.git;
     if (previous?.checkout !== repo || previous.started >= scan.started || scan.status?.code !== 0) return;
-    const next = gitMarks(scan.status, previous.root, repo);
+    const next = gitMarks(scan.status, previous.root, repo, this.context);
     next.started = scan.started;
     if (folder) this.nestedGit.set(folder, next);
     else {

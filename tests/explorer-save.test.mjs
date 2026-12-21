@@ -53,6 +53,44 @@ function fixture({ cwd = "/demo", on = null, native = false, memory = {}, status
   return { panel, host, visit, save, calls, cx, settle, sync, waitForCalls, blur() { active = false; } };
 }
 
+test("excluded changes never spend the tree's badge budget or color a visible ancestor", async () => {
+  const hidden = Array.from({ length: 5001 }, (_, i) => "?? src/out/" + i + ".js\0").join("");
+  const memory = {}, status = { code: 0, stdout: hidden + "?? visible.py\0!! cache/\0" };
+  const f = fixture({ memory, status: () => status });
+  f.visit("/demo");
+  await f.settle();
+  const { panel } = f;
+  assert.equal(panel.git.marks["/demo/visible.py"]?.mark, "U");
+  assert.equal(Object.keys(panel.git.marks).length, 1);
+  assert.equal(panel.git.changed["/demo/src"], undefined);
+  assert.ok(panel.git.ignored.has("/demo/cache"));
+  memory["files.excludeEnabled"] = false;
+  panel.syncExcludes(f.cx);
+  await f.settle();
+  assert.equal(panel.git.marks["/demo/src/out/0.js"].mark, "U");
+  assert.equal(Object.keys(panel.git.marks).length, 5000);
+  assert.ok(status.stdout.startsWith(hidden)); // Only the view is filtered.
+});
+
+test("folder and nested checkout badges apply rules relative to the displayed folder", () => {
+  const { host } = fixture({ native: true });
+  const { gitMarks } = functionsFrom(source("main"), { ...host, View: class {} }, ["gitMarks"]);
+  const { compileExcludes } = functionsFrom(source("exclude"), { ...host }, ["compileExcludes"]);
+  const exclude = compileExcludes({ "build/*": true, "proj/out": true }, true);
+  const status = { code: 0, stdout: " M elsewhere/item\0 M src/BUILD/log\0?? src/new\0!! src/cache/\0!! other/\0" };
+  const sub = gitMarks(status, "C:/Repo", "C:/Repo", { cwd: "C:/repo/src", exclude });
+  assert.deepEqual(Object.keys(sub.marks), ["C:/repo/src/new"]);
+  assert.equal(sub.marks["C:/repo/src/new"].path, "src/new");
+  assert.deepEqual([...sub.ignored], ["C:/repo/src/cache"]);
+  const within = gitMarks(status, "C:/Repo", "C:/Repo", { cwd: "C:/Repo/other/deeper", exclude });
+  assert.ok([...within.ignored].some(path => ops.within("C:/Repo/other/deeper", path)));
+  const nested = gitMarks({ code: 0, stdout: " M out/log\0?? keep\0" }, "C:/Home/proj", "D:/linked", { cwd: "C:/Home", exclude });
+  assert.equal(nested.checkout, "D:/linked");
+  assert.equal(nested.rootMark, "U");
+  assert.equal(nested.marks["C:/Home/proj/keep"].path, "keep");
+  assert.equal(nested.changed["C:/Home/proj/out"], undefined);
+});
+
 test("Git updates invalidate only the matching checkout and relist on branch changes", async () => {
   const memory = { "loopy-git.status": { root: "C:/Repo", op: "switch", at: 50 } };
   const f = fixture({ native: true, memory, status: () => ({ code: 0, stdout: "M  file\0" }) });
