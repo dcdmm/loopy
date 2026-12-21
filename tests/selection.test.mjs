@@ -83,7 +83,7 @@ function panel({ platform = "macos", wsl = null, trash = true, tree = ["a", "a/x
   const acted = [], opened = [], asked = [], toasts = [], toggled = [];
   const host = {
     ...sel, shared: () => null, window: () => ({ platform }), settings: () => ({ wsl }), notify: t => toasts.push(t), askToDelete: (...args) => asked.push(args),
-    ops: { ...PATHS, canTrash: () => trash, trashName: () => "Trash" },
+    ops: { ...PATHS, canTrash: () => trash, canShiftDelete: on => !on && platform === "windows", trashName: () => "Trash" },
   };
   const p = view(source("main"), host);
   Object.assign(p, {
@@ -265,6 +265,38 @@ test("the delete key trashes the selection at once, or asks first where there is
   assert.deepEqual(plain(none.asked), [["/p", "vps", [{ path: "a", dir: true }, { path: "b", dir: false }]]]);
 });
 
+test("Delete cannot default to permanent deletion before the local platform is known", () => {
+  const { p, cx, acted, asked } = panel({ platform: null, trash: false });
+  p.cursor = "c.txt";
+  p.removeSelected(cx);
+  assert.deepEqual(acted, []);
+  assert.deepEqual(asked, []);
+});
+
+test("Shift+Delete asks once for outer items only in a focused local Windows or WSL file tree", () => {
+  for (const wsl of [null, "Ubuntu"]) {
+    const { p, cx, acted, asked, key } = panel({ platform: "windows", wsl });
+    p.root = wsl ? "/p" : "C:/p";
+    p.selection = new Set(["b", "a/x", "a"]);
+    key("delete", { shift: true });
+    assert.deepEqual(plain(asked), [[p.root, null, [{ path: "a", dir: true }, { path: "b", dir: false }]]]);
+    p.selection.clear();
+    p.cursor = "c.txt";
+    key("delete", { shift: true });
+    assert.deepEqual(plain(asked[1][2]), [{ path: "c.txt", dir: false }]);
+    p.treeKey({ key: "delete", modifiers: { shift: true }, is_held: true }, cx);
+    key("delete", { shift: true, control: true });
+    key("delete", { shift: true, alt: true });
+    p.on = "remote";
+    key("delete", { shift: true });
+    p.on = null;
+    p.handle.is_focused = () => false;
+    key("delete", { shift: true });
+    assert.equal(asked.length, 2);
+    assert.equal(acted.length, 0);
+  }
+});
+
 // act() with ops.perform answering from `answers` (by the item's path), the editor's moves in
 // `moved`, the toasts in `toasts`.
 function acting(answers = {}) {
@@ -379,7 +411,7 @@ test("the menu of several selected acts on all of them, and nothing for one alon
   const clipboard = [], requests = [], asked = [], toasts = [];
   const make = share => {
     const ops = functionsFrom(source("ops"), { notify: t => toasts.push(t) }, ["copyPath", "copyPaths", "under", "base", "parent", "within"]);
-    Object.assign(ops, { canShare: () => share, canTrash: () => share, trashName: () => "Trash", request: r => requests.push(r), openPane() {} });
+    Object.assign(ops, { canShare: () => share, canTrash: () => share, canShiftDelete: () => false, trashName: () => "Trash", request: r => requests.push(r), openPane() {} });
     return functionsFrom(source("menu"), { ops, external: { choices: () => [{ id: "code", label: "VS Code" }], isReveal: () => false }, askToDelete: (...a) => asked.push(a) }, ["rows"]).rows;
   };
   const cx = { write_to_clipboard: text => clipboard.push(text) };

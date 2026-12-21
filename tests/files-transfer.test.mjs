@@ -17,7 +17,7 @@ function panel({ on = null, wsl = distro, read, copy, pickFiles } = {}) {
     copyInto(source, to) { calls.push(["copy", source, to]); return copy ? copy(source) : { name: source.split("/").at(-1) }; },
     exec(name, args) { calls.push([name, ...args]); return { code: 0, stdout: "true" }; },
     sh(args) { calls.push(["shell", ...args.slice(3)]); return { code: 0, stdout: args[5] }; },
-  }, ["perform", "base", "parent", "under", "slashes", "within", "canShare", "canTrash", "wsl",
+  }, ["perform", "base", "parent", "under", "slashes", "within", "canShare", "canTrash", "canShiftDelete", "wsl",
       "clipboardFiles", "filesApp", "trashName", "importSources"]);
   const selection = functionsFrom(src("selection"), ops, ["ordered", "outermost", "steps"]);
   const p = view(src("main"), { window, ops, ...selection, pickFiles, notify: n => toasts.push(n) });

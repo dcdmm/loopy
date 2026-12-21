@@ -10,11 +10,14 @@ const labels = popup => Array.from(popup.choices, r => r.label);
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 // Share the module across a persistent Files view and successive popups.
-function fixture() {
-  let menu, now = 1000, key, paints = 0;
+function fixture(localWindows = false, ready = true) {
+  let menu, now = 1000, key, modifiers, paints = 0;
   const reads = [], apps = [], dialogs = [], closed = [], clicks = new Map(), timers = [];
+  const requests = [], asked = [], visuals = new Map();
   const host = {
-    props: () => ({ menu, overlay: "test" }), theme: () => ({}), Date: { now: () => now },
+    window: () => ready ? { platform: localWindows ? "windows" : "linux" } : null,
+    props: () => ({ menu, overlay: "test" }), theme: () => ({ ansi1: "red", foreground: "normal" }), Date: { now: () => now },
+    askToDelete: (...args) => asked.push(args),
     ScrollHandle: { new() {} }, appHome: () => "/app",
     readTextFile: () => new Promise(resolve => reads.push(resolve)),
     external: {
@@ -25,13 +28,20 @@ function fixture() {
     openOverlay: spec => dialogs.push(spec.props.naming), closeOverlay: id => closed.push(id),
   };
   const ops = functionsFrom(source("ops"), {}, ["under", "base", "parent"]);
-  host.ops = { ...ops, canShare: () => false, canTrash: () => false };
+  host.ops = { ...ops, canShare: () => false, canTrash: on => localWindows && !on,
+    canShiftDelete: on => localWindows && !on, request: r => requests.push(r), trashName: () => "Trash" };
   host.div = host.svg = host.v_flex = host.h_flex = () => {
     let id;
+    const visual = { text: [] };
     const el = new Proxy({}, { get: (_, k) => (a, b) => {
-      if (k === "id") id = a;
+      if (k === "visual") return visual;
+      if (k === "id") { id = a; visuals.set(id, visual); }
+      if (k === "child") visual.text.push(...(typeof a === "string" ? [a] : a.visual().text));
+      if (k === "tooltip") visual.tip = a;
+      if (k === "text_color") visual.color = a;
       if (k === "on_click") clicks.set(id, a);
       if (k === "on_key_down") key = a;
+      if (k === "on_modifiers_changed") modifiers = a;
       if (k === "when" && a) b(el);
       return el;
     } });
@@ -39,7 +49,7 @@ function fixture() {
   };
   const { Menu } = functionsFrom(source("menu"), host, ["Menu"]);
   const cx = {
-    focus_handle: () => ({ focus() {} }), notify: () => paints++,
+    focus_handle: () => ({ focus() {} }), notify: () => paints++, stop_propagation() {},
     spawn(fn) {
       let done = false;
       fn(cx).then(() => { done = true; });
@@ -63,9 +73,88 @@ function fixture() {
     popup.render();
     return popup;
   }
-  return { open, advance, reads, apps, dialogs, closed, clicks, paints: () => paints,
-    warm: () => Menu.preload(cx, null), press: name => key({ key: name }, cx) };
+  return { open, advance, reads, apps, dialogs, closed, clicks, requests, asked, visuals, paints: () => paints,
+    attach: () => { ready = true; },
+    shift: shift => modifiers({ modifiers: { shift } }, cx),
+    warm: () => Menu.preload(cx, null), press: (name, extra) => key({ key: name, ...extra }, cx) };
 }
+
+test("a multi-select popup opened before its window never defaults to permanent deletion", async () => {
+  for (const attach of [true, false]) {
+    const f = fixture(true, false);
+    const popup = f.open({ ...file, paths: ["a", "b"] });
+    assert.equal(popup.list, undefined);
+    assert.equal(f.clicks.size, 0);
+    if (attach) f.attach();
+    await f.advance(attach ? 16 : 420);
+    if (attach) assert.equal(labels(popup).at(-1), "Delete");
+    else {
+      assert.deepEqual(f.closed, ["test"]);
+      assert.equal(popup.list, undefined);
+    }
+    assert.deepEqual(f.asked, []);
+    assert.deepEqual(f.requests, []);
+  }
+});
+
+test("Shift changes one Delete row in place and releasing it before a click uses the trash", () => {
+  const f = fixture(true);
+  const popup = f.open({ ...file, paths: ["a", "a/x", "b"], selection: [{ path: "a", dir: true }, { path: "b" }] });
+  const index = popup.list.findIndex(row => row.label === "Delete"), id = "mi-" + index;
+  const choices = popup.choices;
+  assert.equal(choices.filter(row => row.icon === "trash").length, 1);
+  assert.deepEqual(f.visuals.get(id).text, ["Delete", "Del"]);
+  assert.match(f.visuals.get(id).tip, /Move to Trash\nShift \+ Delete/);
+  f.shift(true);
+  popup.render();
+  assert.equal(popup.choices, choices);
+  assert.deepEqual(f.visuals.get(id).text, ["Delete Permanently"]);
+  assert.equal(f.visuals.get(id).color, "red");
+  const oldFrameClick = f.clicks.get(id);
+  f.shift(false);
+  popup.render();
+  assert.equal(f.visuals.get(id).color, "normal");
+  assert.deepEqual(f.visuals.get(id).text, ["Delete", "Del"]);
+  oldFrameClick({ modifiers: { shift: false } });
+  assert.equal(f.asked.length, 0);
+  assert.equal(f.requests[0].op, "trash");
+  assert.deepEqual(Array.from(f.requests[0].paths), ["a", "b"]);
+});
+
+test("Shift-click, Shift+Enter and Shift+Delete all confirm the same outer selection", () => {
+  for (const action of ["click", "enter", "delete"]) {
+    const f = fixture(true);
+    const selection = [{ path: "a", dir: true }, { path: "b", dir: false }];
+    const popup = f.open({ ...file, paths: ["a", "a/x", "b"], selection, shift: true });
+    const row = popup.choices.find(r => r.label === "Delete");
+    const id = "mi-" + popup.list.indexOf(row);
+    assert.equal(f.visuals.get(id).color, "red");
+    const event = { modifiers: { shift: true } };
+    if (action === "click") f.clicks.get(id)(event);
+    else {
+      if (action === "enter") popup.at = popup.choices.indexOf(row);
+      if (action === "delete") f.press(action, { ...event, is_held: true });
+      f.press(action, event);
+    }
+    assert.deepEqual(f.closed, ["test"]);
+    assert.deepEqual(f.asked, [["/repo", undefined, selection]]);
+    assert.deepEqual(f.requests, []);
+  }
+});
+
+test("Shift held during menu loading updates the first frame for a single file", async () => {
+  const f = fixture(true), popup = f.open(file);
+  f.shift(true);
+  f.reads[0]("{}");
+  f.apps[0]("VS Code");
+  await f.advance(32);
+  popup.render();
+  const id = "mi-" + popup.list.findIndex(r => r.icon === "trash");
+  assert.equal(f.visuals.get(id).color, "red");
+  f.clicks.get(id)({ modifiers: { shift: true } });
+  assert.equal(f.asked[0][2][0].path, "LICENSE");
+  assert.equal(f.requests.length, 0);
+});
 
 test("a cold file popup publishes its clickable rows once, in either probe order", async () => {
   for (const gitFirst of [true, false]) {

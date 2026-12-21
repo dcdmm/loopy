@@ -33,7 +33,9 @@ Loopy 默认使用 [Loopy Monokai](themes/loopy-monokai.json) 深色主题和 **
 - **原生 Windows** 安装 Git for Windows，再运行 `winget install BurntSushi.ripgrep.MSVC`。
 - **WSL Ubuntu** 运行 `sudo apt install git ripgrep python3`。
 
-WSL 的 Files 默认把 Linux 文件移到当前用户的回收站，`/mnt/c` 等固定盘上的文件交给 Windows 回收站。5 分钟内按 `Alt+Shift+Z` 可撤销最近一次可恢复的操作。跨文件系统或无法验证路径时会停止。右键 **Delete Permanently…** 需确认且无法撤销。
+在 Windows 或 WSL 的本地文件树中，右键 **Delete** 或按 `Delete` 移入回收站，5 分钟内可按 `Alt+Shift+Z` 撤销最近一次可恢复的操作。悬停可查看快捷键。按住 Shift 时，同一项变为红色的 **Delete Permanently**，也可直接按 `Shift+Delete`。永久删除需确认，无法撤销。
+
+WSL 的 Linux 文件进入当前用户的回收站，`/mnt/c` 等固定盘上的文件交给 Windows 回收站。跨文件系统或无法验证路径时会停止。原生 Windows 的永久删除仅支持本地固定盘，遇到链接、目录联接或只读文件会停止。
 
 左下角齿轮 → **WSL Trash** 可查看、恢复或清空 Loopy 回收的 Linux 文件。默认每天最多检查一次，保留 30 天，超过 5 GB 时优先清理最早删除的内容。最近 5 分钟内的项目受保护。关闭 **Automatic cleanup** 可一直保留。设置点 **Save** 生效。
 

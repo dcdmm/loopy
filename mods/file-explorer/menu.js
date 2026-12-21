@@ -8,7 +8,7 @@
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { appHome, props, closeOverlay, openOverlay, readTextFile, theme, setShared, run } from "herdr";
+import { appHome, props, closeOverlay, openOverlay, readTextFile, theme, setShared, run, window } from "herdr";
 import * as ops from "./ops.js";
 import * as external from "./external-apps.js";
 import { askToDelete } from "./confirm.js";
@@ -57,14 +57,18 @@ function rows(m, apps, diffInstalled, localCopy) {
     act: (cx) => ops.copyPath(cx, m.root, path, relative),
   });
   const share = ops.canShare(m.on);
-  // In WSL the permanent action stays separate and always needs confirmation.
+  // Keep the same row and keyboard position when Shift changes its action.
   const remove = items => {
-    const trash = ops.canTrash(m.on), rows = [];
-    if (trash) rows.push({ label: `Move to ${ops.trashName(ops.under(m.root, items[0].path))}`, icon: "trash", rule: true, act: () => ops.request(items.length === 1
+    const permanent = () => askToDelete(m.root, m.on, items);
+    const row = { icon: "trash", rule: true };
+    if (!ops.canTrash(m.on)) return { ...row, label: "Delete Permanently…", act: permanent };
+    const destination = "Move to " + ops.trashName(ops.under(m.root, items[0].path));
+    const act = () => ops.request(items.length === 1
       ? { op: "trash", root: m.root, on: m.on, from: items[0].path }
-      : { op: "trash", root: m.root, on: m.on, paths: items.map(i => i.path) }) });
-    if (!trash || ops.wsl?.(m.on)) rows.push({ label: "Delete Permanently…", icon: "trash", rule: !trash, act: () => askToDelete(m.root, m.on, items) });
-    return rows;
+      : { op: "trash", root: m.root, on: m.on, paths: items.map(i => i.path) });
+    if (!ops.canShiftDelete(m.on)) return { ...row, label: destination, act };
+    return { ...row, label: "Delete", act, permanent,
+      tip: destination + "\nShift + Delete to permanently delete" };
   };
   // Several rows selected (`paths`, two or more, in the order drawn): what can be done to all of
   // them at once. Nothing that takes one item (Rename, Open Diff, the apps). Their paths are
@@ -79,7 +83,7 @@ function rows(m, apps, diffInstalled, localCopy) {
     out.push(
       { label: "Copy Path", icon: "copy", rule: share, act: (cx) => ops.copyPaths(cx, m.root, paths, false) },
       { label: "Copy Relative Path", icon: "copy", act: (cx) => ops.copyPaths(cx, m.root, paths, true) },
-      ...remove(outer),
+      remove(outer),
     );
     return out;
   }
@@ -111,7 +115,7 @@ function rows(m, apps, diffInstalled, localCopy) {
       out.push(paste(into), add(into));
     }
     out.push(copyPath(m.path, false, true), copyPath(m.path, true));
-    out.push(...remove([{ path: m.path, dir: m.dir }]));
+    out.push(remove([{ path: m.path, dir: m.dir }]));
     if (m.on && !m.dir && localCopy === abs) {
       const open = app => ops.request({ op: "open", app, path: abs, dir: false, on: null, localCopy: true });
       out.push(
@@ -176,6 +180,7 @@ export default class Menu {
     this.handle = cx.focus_handle();
     this.handle.focus();
     const menu = props()?.menu ?? {};
+    this.shift = Boolean(menu.shift);
     const multi = menu.paths?.length > 1;
     const checkGit = !multi && menu.tab && (menu.diff || menu.history || menu.repo);
     const local = !multi && !menu.on;
@@ -192,11 +197,19 @@ export default class Menu {
     // A warm menu is synchronous. On the first click only, wait briefly for
     // the full list. Late probes can never move an action under the pointer.
     const cold = cache => cache.pending && cache.value === undefined;
-    const waiting = () => (local && cold(desktop)) || (checkGit && cold(git)) || cold(copy);
+    // A new window may not have a platform in init. Never publish a
+    // permanent-only local menu while its trash capability is unknown.
+    const noPlatform = () => !menu.on && !window()?.platform;
+    const waiting = () => noPlatform() || (local && cold(desktop)) || (checkGit && cold(git)) || cold(copy);
     if (!waiting()) return publish();
     cx.spawn(async cx => {
       const deadline = Date.now() + 400;
       while (waiting() && Date.now() < deadline) await cx.sleep(16);
+      if (noPlatform()) {
+        const overlay = props()?.overlay;
+        if (overlay) closeOverlay(overlay);
+        return;
+      }
       publish();
       cx.notify();
     });
@@ -204,17 +217,27 @@ export default class Menu {
 
   render() {
     const p = props() ?? {};
+    const updateShift = (e, cx) => {
+      const shift = Boolean(e.modifiers.shift);
+      if (this.shift === shift) return;
+      this.shift = shift;
+      cx.notify();
+    };
     if (!this.list) return div().id("menu").track_focus(this.handle)
+      .on_modifiers_changed(updateShift)
       .on_key_down(e => { if (e.key === "escape") closeOverlay(p.overlay); });
     const t = theme();
     const { list, choices } = this;
     // `cx`: the click's or the key's, for what is done at once (the clipboard's text).
-    const choose = (r, cx) => {
+    const choose = (r, e, cx) => {
+      // The modifier on the actual click/key wins over a stale painted frame.
+      const act = r.permanent && e?.modifiers?.shift ? r.permanent : r.act;
       closeOverlay(p.overlay);
-      r.act(cx);
+      act(cx);
     };
-    const draw = (r, i) =>
-      v_flex()
+    const draw = (r, i) => {
+      const danger = r.permanent && this.shift;
+      return v_flex()
         .flex_none()
         .when(Boolean(r.rule), (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
         .child(r.section
@@ -226,17 +249,21 @@ export default class Menu {
             .gap(9)
             .rounded(7)
             .items_center()
-            .text_color(t.foreground)
+            .text_color(danger ? t.ansi1 : t.foreground)
             .when(choices[this.at] === r, (el) => el.bg(t.selected))
             .hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => choose(r, cx))
-            .child(svg(ICON[r.icon]).size(14).flex_none().text_color(t.muted))
-            .child(div().flex_1().min_w(0).truncate().child(r.label)));
+            .when(Boolean(r.tip), el => el.tooltip(danger ? "Permanently delete after confirmation" : r.tip))
+            .on_click((e, cx) => choose(r, e, cx))
+            .child(svg(ICON[r.icon]).size(14).flex_none().text_color(danger ? t.ansi1 : t.muted))
+            .child(div().flex_1().min_w(0).truncate().child(danger ? "Delete Permanently" : r.label))
+            .when(Boolean(r.permanent && !danger), el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child("Del"))));
+    };
     const long = list.reduce((h, r) => h + (r.rule ? 9 : 0) + (r.section ? 24 : ROW), 10) > 620;
     const items = list.map(draw);
     return v_flex()
       .id("menu")
       .track_focus(this.handle)
+      .on_modifiers_changed(updateShift)
       .w_full()
       .min_h(0)
       .p(5)
@@ -245,7 +272,14 @@ export default class Menu {
       .on_key_down((e, cx) => {
         if (e.key === "down") this.at = (this.at + 1) % choices.length;
         else if (e.key === "up") this.at = (this.at + choices.length - 1) % choices.length;
-        else if (e.key === "enter") { if (choices[this.at]) choose(choices[this.at], cx); }
+        else if (e.key === "enter") { if (choices[this.at]) choose(choices[this.at], e, cx); }
+        else if (e.key === "delete" && !e.modifiers?.alt && !e.modifiers?.control && !e.modifiers?.platform) {
+          const remove = choices.find(r => r.permanent);
+          if (!remove) return;
+          cx.stop_propagation();
+          if (!e.is_held) choose(remove, e, cx);
+          return;
+        }
         else if (e.key === "escape") closeOverlay(p.overlay);
         else return;
         if (long && (e.key === "up" || e.key === "down")) this.scroll.scroll_to_item(list.indexOf(choices[this.at]));

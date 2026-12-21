@@ -880,12 +880,12 @@ export default class Files extends View {
   }
 
   // The menu is this mod again, as a popup (menu.js). No entry means the project alone.
-  menu(entry) {
+  menu(entry, shift = false) {
     this.pendingPreview = null;
     if (!this.root) return;
     const project = this.top ?? this.root;
     const m = {
-      root: this.root, on: this.on, path: entry?.path ?? null, dir: Boolean(entry?.dir),
+      root: this.root, on: this.on, path: entry?.path ?? null, dir: Boolean(entry?.dir), shift,
       project, repo: this.top, tab: focused()?.tab ?? null, diff: entry?.diff ?? null, history: entry?.history ?? null,
       // Several selected: all of them (Copy Path), and the outermost (the Trash, Copy).
       ...(entry?.paths ? { paths: entry.paths, selection: entry.selection } : {}),
@@ -1091,15 +1091,14 @@ export default class Files extends View {
     if (paths.length) ops.copyPaths(cx, this.root, paths, relative);
   }
 
-  // The key `file-explorer.delete`: the rows selected, else the keyboard's row, go to the Trash
-  // at once, as in Finder (undo brings them back); where there is none (Linux, another
-  // machine) they are deleted for good, after a question. Only while the tree has the keyboard.
-  removeSelected(cx) {
-    if (!this.root || !this.handle.is_focused()) return;
+  // Plain Delete uses the Trash when available. Every permanent removal
+  // goes through the selection check and confirmation dialog.
+  removeSelected(cx, permanent = false) {
+    if (!this.root || !this.handle.is_focused() || (!this.on && !window()?.platform)) return;
     this.pendingPreview = null;
     const paths = this.chosen(true);
     if (!paths.length) return;
-    if (ops.canTrash(this.on)) this.act(paths.length === 1
+    if (!permanent && ops.canTrash(this.on)) this.act(paths.length === 1
       ? { op: "trash", root: this.root, on: this.on, from: paths[0] }
       : { op: "trash", root: this.root, on: this.on, paths }, cx);
     else askToDelete(this.root, this.on, paths.map(path => ({ path, dir: Boolean(this.entry(path)?.dir) })));
@@ -1398,6 +1397,11 @@ export default class Files extends View {
     this.pendingPreview = null;
     const m = e.modifiers ?? {};
     const at = this.tree.indexOf(this.cursor), path = this.tree[at];
+    if (e.key === "delete" && m.shift && !m.control && !m.alt && !m.platform && ops.canShiftDelete(this.on)) {
+      cx.stop_propagation();
+      if (!e.is_held) this.removeSelected(cx, true);
+      return;
+    }
     // Keep Ctrl+C and Ctrl+V local to the focused Windows file tree. Do
     // not rebind terminal interrupts or editor shortcuts at the app level.
     if (m.control && !m.alt && !m.shift && !m.platform && (e.key === "c" || e.key === "v") &&
@@ -1543,12 +1547,12 @@ export default class Files extends View {
         // The drop is on this row, wherever the last move was seen. A drop from Finder never
         // gets here: on_drop runs first, and stops the release.
         .on_mouse_up("left", (e, cx) => { this.aim(into, cx); this.release(cx, path, e.click_count, Boolean(e.modifiers?.alt)); })
-        .on_mouse_down("right", (_e, cx) => {
+        .on_mouse_down("right", (e, cx) => {
           // One of several selected: the menu is for all of them.
           if (sel.size > 1 && sel.has(path)) {
             const paths = ordered(this.tree, sel);
             const selection = outermost(paths).map(p => ({ path: p, dir: Boolean(this.entry(p)?.dir) }));
-            return this.menu({ paths, selection });
+            return this.menu({ paths, selection }, e?.modifiers?.shift);
           }
           // Any other row is selected alone, and has its own menu.
           if (this.selection?.size) this.selection = new Set();
@@ -1558,7 +1562,7 @@ export default class Files extends View {
           // A new file still has no history after another edit changes its badge to M.
           const tracked = !entry.dir && git.root && !ignored && !change?.newFile && absolute.startsWith(`${git.root}/`);
           const history = tracked ? { root: git.checkout, path: absolute.slice(git.root.length + 1) } : null;
-          this.menu({ path, dir: entry.dir, diff, history });
+          this.menu({ path, dir: entry.dir, diff, history }, e?.modifiers?.shift);
         })
         .on_drop((e, cx) => this.dropped(e.paths, into, cx))
         .child(entry.dir ? svg(`mods/file-explorer/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())

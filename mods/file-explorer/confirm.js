@@ -12,9 +12,8 @@ import { formatShortcut } from "./shortcut.js";
 
 const MOD = "file-explorer";
 
-// The question before a permanent delete of `items` ({ path, dir }, under `root`): from the menu
-// and from the delete key, where `ops.canTrash()` says there is no Trash. Nothing is deleted
-// until the person says yes, and nothing can be put back after.
+// The same question for Shift+Delete, Shift-click and machines without a trash.
+// Confirm only after checking the exact selection.
 export function deleteQuestion(root, on, items) {
   const paths = items.map(i => i.path), one = paths.length === 1;
   const folders = items.some(i => i.dir);
@@ -44,8 +43,17 @@ export default class Confirm {
     this.checked = this.error = null;
     cx.spawn(async cx => {
       let checked, error;
-      try { checked = await ops.prepareDelete(dialog.confirm.request); }
-      catch (e) { error = String(e?.message ?? e); }
+      try {
+        const request = dialog.confirm.request;
+        // init and the start of a spawned task can precede the window.
+        // Choose the native Windows or WSL verifier only once it is known.
+        const deadline = Date.now() + 400;
+        while (!request.on && !window()?.platform && Date.now() < deadline) {
+          await cx.sleep(16);
+          if (this.dialog !== dialog) return;
+        }
+        checked = await ops.prepareDelete(request);
+      } catch (e) { error = String(e?.message ?? e); }
       if (this.dialog !== dialog) return;
       this.checked = checked;
       this.error = error;

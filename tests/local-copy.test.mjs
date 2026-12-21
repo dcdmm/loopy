@@ -21,9 +21,9 @@ async function setup(menu = file, platform = "macos", probe = () => ({ code: 0 }
   };
   const external = functionsFrom(source("external-apps"), { ...host }, ["choices", "open", "load", "isReveal"]);
   const ops = functionsFrom(source("ops"), { ...host, external }, [
-    "under", "base", "parent", "canTrash", "canShare", "trashName", "request", "take", "perform", "hasLocalCopy",
+    "under", "base", "parent", "canTrash", "canShiftDelete", "canShare", "trashName", "request", "take", "perform", "hasLocalCopy",
   ]);
-  const services = { ops, external, props: () => ({ menu }), ScrollHandle: { new() {} } };
+  const services = { ops, external, window: host.window, props: () => ({ menu }), ScrollHandle: { new() {} } };
   const popup = view(source("menu"), services);
   const { cx, settle } = events();
   popup.init({ ...cx, focus_handle: () => ({ focus() {} }) });

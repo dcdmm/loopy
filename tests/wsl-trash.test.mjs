@@ -17,7 +17,7 @@ function fixture(exec, distro = "Ubuntu") {
     appHome: () => fileURLToPath(new URL("..", import.meta.url)),
     readTextFile: file => readFileSync(file, "utf8"),
     exec: (name, args) => { calls.push([name, ...args]); return exec(name, args); },
-  }, ["perform", "canTrash", "canShare", "trashName", "wsl", "request", "under", "base", "parent"]);
+  }, ["perform", "canTrash", "canShiftDelete", "canShare", "trashName", "wsl", "request", "under", "base", "parent"]);
   const { rows } = functionsFrom(src("menu"), {
     ops, external: { choices: () => [] }, askToDelete: (...args) => asked.push(args),
   }, ["rows"]);
@@ -27,15 +27,24 @@ function fixture(exec, distro = "Ubuntu") {
 test("WSL menus distinguish recoverable and confirmed permanent actions, including selections", () => {
   const h = fixture(), root = "/home/user", paths = ["a", "b"];
   const rows = h.rows({ root, paths });
-  rows.find(r => r.label === "Move to Trash").act();
+  const actions = rows.filter(r => r.icon === "trash");
+  assert.equal(actions.length, 1);
+  assert.equal(actions[0].label, "Delete");
+  assert.equal(actions[0].tip, "Move to Trash\nShift + Delete to permanently delete");
+  actions[0].act();
   assert.equal(h.requests[0].op, "trash");
   assert.deepEqual(Array.from(h.requests[0].paths), paths);
-  rows.find(r => r.label === "Delete Permanently…").act();
+  actions[0].permanent();
   assert.equal(h.asked.length, 1);
   assert.equal(h.requests.length, 1);
-  assert.ok(h.rows({ root: "/mnt/c/src", path: "f" }).some(r => r.label === "Move to Recycle Bin"));
-  assert.ok(!h.rows({ root, paths, on: "ssh" }).some(r => r.label?.startsWith("Move to")));
-  assert.ok(!fixture(null, null).rows({ root: "C:/src", paths }).some(r => r.label === "Delete Permanently…"));
+  assert.match(h.rows({ root: "/mnt/c/src", path: "f" }).find(r => r.label === "Delete").tip, /Move to Recycle Bin/);
+  assert.ok(h.rows({ root, paths, on: "ssh" }).some(r => r.label === "Delete Permanently…" && !r.permanent));
+  const win = fixture(null, null);
+  const row = win.rows({ root: "C:/src", path: "f" }).find(r => r.label === "Delete");
+  assert.match(row.tip, /Move to Recycle Bin/);
+  row.permanent();
+  assert.equal(win.asked.length, 1);
+  assert.equal(win.requests.length, 0);
 });
 
 test("WSL panel passes an isolated receipt to Python and preserves a newer file", { skip: process.platform !== "linux" }, async t => {

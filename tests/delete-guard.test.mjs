@@ -14,7 +14,7 @@ const unix = { skip: process.platform === "win32" && "Unix shell required" };
 const source = name => new URL(`../mods/file-explorer/${name}.js`, import.meta.url);
 const plain = value => JSON.parse(JSON.stringify(value));
 const entry = (path, dir = false) => ({ path, dir });
-function fixture(t, { wsl = "Ubuntu", run } = {}) {
+function fixture(t, { wsl = "Ubuntu", run, window = () => ({ platform: "windows" }) } = {}) {
   const root = mkdtempSync(join(tmpdir(), "loopy delete "));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const path = p => join(root, p);
@@ -23,9 +23,11 @@ function fixture(t, { wsl = "Ubuntu", run } = {}) {
     return { code: r.status, stdout: r.stdout, stderr: r.stderr };
   };
   const requests = [], closed = [];
+  const { windowsDelete } = functionsFrom(source("windows-delete"), {}, ["windowsDelete"]);
   const ops = functionsFrom(source("ops"), {
+    windowsDelete,
     sh: run ? args => run(args, sh) : sh,
-    window: () => ({ platform: "windows" }), settings: () => ({ wsl }),
+    window, settings: () => ({ wsl }),
     setShared: (key, r) => requests.push(plain(r)),
   }, ["base", "request", "canTrash", "prepareDelete", "perform"]);
   const { names } = functionsFrom(source("selection"), ops, ["names"]);
@@ -50,7 +52,7 @@ function fixture(t, { wsl = "Ubuntu", run } = {}) {
     }
     const dialog = view(source("confirm"), {
       ops, names, props: () => ({ overlay: "delete", confirm: plain(confirm) }),
-      h_flex: element, v_flex: element, div: element, window: () => ({}), formatShortcut: () => "Esc",
+      h_flex: element, v_flex: element, div: element, window, formatShortcut: () => "Esc",
       theme: () => ({ ansi1: "red", background: "dark", raised: "gray", muted: "muted" }),
       closeOverlay: id => closed.push(id),
     });
@@ -59,6 +61,23 @@ function fixture(t, { wsl = "Ubuntu", run } = {}) {
   }
   return { path, ops, open, closed, requests };
 }
+
+test("the first dialog waits for a window before selecting a local verifier", unix, async t => {
+  let platform = null, calls = 0;
+  const { open, path, ops } = fixture(t, {
+    window: () => platform,
+    run: (args, sh) => { calls++; return sh(args); },
+  });
+  writeFileSync(path("test"), "keep");
+  const { dialog, settle, render } = open(entry("test"));
+  assert.deepEqual(render().disabled, ["yes-disabled"]);
+  await assert.rejects(ops.prepareDelete(dialog.dialog.confirm.request));
+  assert.equal(calls, 0);
+  platform = { platform: "windows" };
+  await settle();
+  assert.equal(calls, 1);
+  assert.deepEqual(render().disabled, []);
+});
 
 test("the first frame shows the whole question but only a verified frame can confirm", unix, async t => {
   let release;
@@ -223,12 +242,13 @@ test("a stale tree row or a failed identity check never enables confirmation", u
   }
 });
 
-test("native Windows still uses the Recycle Bin and refuses a permanent delete request", async t => {
+test("native Windows keeps the Recycle Bin and refuses permanent deletion outside a local drive", async t => {
   let calls = 0;
   const { open, ops, requests } = fixture(t, { wsl: null, run: () => { calls++; } });
   assert.equal(ops.canTrash(null), true);
-  const { dialog, settle } = open(entry("build"));
+  const { dialog, settle } = open(entry("bad:stream"));
   await settle();
+  assert.match(dialog.error, /local Windows drive/);
   dialog.yes();
   assert.equal(calls, 0);
   assert.equal(requests.length, 0);

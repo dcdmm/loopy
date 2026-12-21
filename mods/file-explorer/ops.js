@@ -30,6 +30,7 @@ import * as external from "./external-apps.js";
 import { sh } from "./sh.js";
 import * as wslFiles from "./wsl-files.js";
 import { copyInto } from "./wsl-copy.js";
+import { windowsDelete } from "./windows-delete.js";
 
 const KEY = "file-explorer.request";
 // A request older than this was left by a window that closed before taking it.
@@ -141,10 +142,13 @@ else
 fi
 `;
 const STALE_DELETE = "The selection changed or could not be verified. Review it and try again.";
+const WINDOWS_DELETE_ERROR = "The selection changed, is in use, or could not be verified. Use File Explorer for links or non-local drives.";
 
 function deleteTargets({ root, on, paths }) {
-  return typeof root === "string" && root.startsWith("/") && !root.includes("\0") &&
-    Array.isArray(paths) && paths.length > 0 && paths.every(plainPath) && (!canTrash(on) || wsl(on));
+  if (!on && !window()?.platform) return false;
+  if (typeof root !== "string" || root.includes("\0") || !Array.isArray(paths) ||
+      !paths.length || !paths.every(plainPath)) return false;
+  return (!on && windows()) || (root.startsWith("/") && (!canTrash(on) || wsl(on)));
 }
 
 function verifiedTypes({ paths, dirs, stamps }) {
@@ -160,9 +164,11 @@ function verifiedTypes({ paths, dirs, stamps }) {
 // Run once before enabling confirmation. Keep this off the directory listing path.
 export async function prepareDelete(r) {
   if (!deleteTargets(r)) throw new Error("Nothing to delete");
-  const done = await sh(["-c", DELETE_STAT + 'stamp "$@"', "file-explorer", ...r.paths.map(p => under(r.root, p))], { on: r.on });
+  const done = !r.on && windows()
+    ? await powershell(windowsDelete(r, false, psQuote))
+    : await sh(["-c", DELETE_STAT + 'stamp "$@"', "file-explorer", ...r.paths.map(p => under(r.root, p))], { on: r.on });
   const checked = { ...r, stamps: done.stdout.trimEnd().split(/\r?\n/) };
-  if (done.code !== 0 || !verifiedTypes(checked)) throw new Error(STALE_DELETE);
+  if (done.code !== 0 || !verifiedTypes(checked)) throw new Error(!r.on && windows() ? WINDOWS_DELETE_ERROR : STALE_DELETE);
   return checked;
 }
 
@@ -210,6 +216,7 @@ const macos = () => window()?.platform === "macos";
 
 // Only the local machine may use its trash or system file clipboard.
 export const canTrash = (on) => !on && (macos() || window()?.platform === "windows");
+export const canShiftDelete = on => !on && window()?.platform === "windows";
 export const canShare = canTrash;
 
 // What the system calls them, for the menu and the toasts.
@@ -231,8 +238,8 @@ export async function hasLocalCopy(path) {
 
 // PowerShell: a literal string, and a script run with errors stopping it and UTF-8 out.
 const psQuote = (s) => `'${s.replace(/['‘’‚‛]/g, "$&$&")}'`;
-const powershell = (script) => exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-  `$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; ${script}`], { timeout: 60000 });
+const powershell = (script, timeout = 60000) => exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+  `$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; ${script}`], { timeout });
 
 // Verify the mount using the parent only. wslpath -w on the item itself
 // can dereference a link and send its target to the Windows Recycle Bin.
@@ -489,6 +496,10 @@ export async function perform(r) {
     if (r.op === "delete") {
       if (!deleteTargets(r)) return { error: "Nothing to delete" };
       if (!verifiedTypes(r)) return { error: STALE_DELETE };
+      if (!r.on && windows()) {
+        const done = await powershell(windowsDelete(r, true, psQuote), COPY_TIMEOUT);
+        return done.code === 0 ? {} : { error: WINDOWS_DELETE_ERROR };
+      }
       const targets = r.paths.flatMap((path, i) => [abs(path), r.stamps[i]]);
       const done = await sh(["-c", ERASE, "file-explorer", ...targets], { on: r.on, timeout: COPY_TIMEOUT });
       if (done.code === 17) return { error: STALE_DELETE };

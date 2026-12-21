@@ -10,7 +10,7 @@ const source = name => new URL(`../mods/file-explorer/${name}.js`, import.meta.u
 function setup({ share = true } = {}) {
   const clipboard = [], toasts = [];
   const host = { notify: toast => toasts.push(toast), window: () => ({ platform: "macos" }), settings: () => ({}) };
-  const ops = functionsFrom(source("ops"), host, ["copyPath", "copyPaths", "under", "base", "parent", "within", "trashName", "filesApp"]);
+  const ops = functionsFrom(source("ops"), host, ["copyPath", "copyPaths", "under", "base", "parent", "within", "trashName", "filesApp", "canShiftDelete"]);
   Object.assign(ops, { canShare: () => share, canTrash: () => share, request() {}, openPane() {} });
   const { rows } = functionsFrom(source("menu"), { ops, external: { choices: () => [], isReveal: () => false } }, ["rows"]);
   const cx = { write_to_clipboard: text => clipboard.push(text) };
