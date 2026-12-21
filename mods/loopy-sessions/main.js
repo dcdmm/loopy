@@ -1,7 +1,9 @@
-// Local history only. Do not start a reader until the Sessions stack child is visible.
+// History loads only in the visible stack child. Rename events use the
+// separate identity check in names.js without loading the conversation list.
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
-import { checking, theme } from "herdr";
+import { checking, props, theme } from "herdr";
+import { NameObserver, savedNames } from "./names.js";
 import { agents, identities, launch, liveRows, localTerminals, location, read, reference } from "./reader.js";
 
 const icon = (name, size = 14) => svg("mods/workspace-chrome/" + name + ".svg").size(size).flex_none();
@@ -66,6 +68,10 @@ function indicator(t, status) {
 
 export default class Sessions extends View {
   init(_props, cx) {
+    if (props()?.observeNames) {
+      this.names = new NameObserver();
+      return;
+    }
     this.items = [];
     this.rows = [];
     this.mode = "recent";
@@ -84,6 +90,7 @@ export default class Sessions extends View {
 
   close() {
     this.closed = true;
+    if (this.names) { this.names.closed = true; return; }
     this.invalidate();
     this.input.release();
     this.scroll.release();
@@ -131,9 +138,10 @@ export default class Sessions extends View {
 
   observe(cx) {
     const terminals = localTerminals(), refs = identities(terminals);
+    this.aliases = savedNames(this.where);
     const signature = JSON.stringify(refs);
+    const statuses = JSON.stringify(terminals.map(t => [t.status, t.name]));
     if (this.watch?.signature === signature) {
-      const statuses = terminals.map(t => t.status).join();
       if (this.watch.statuses !== statuses) {
         this.watch.statuses = statuses;
         this.watch.terminals = terminals;
@@ -142,7 +150,7 @@ export default class Sessions extends View {
       return;
     }
     const where = this.where;
-    const watch = this.watch = { signature, terminals, statuses: terminals.map(t => t.status).join(), running: {} };
+    const watch = this.watch = { signature, terminals, statuses, running: {} };
     this.rebuild();
     if (!refs.length) return;
     cx.spawn(async cx => {
@@ -234,6 +242,11 @@ export default class Sessions extends View {
     const ticket = this.generation, where = this.where;
     const scope = this.mode === "history" && where.cwd ? this.scope : "all";
     const args = { op: "list", cwd: where.cwd, scope, agent: this.agent, query: this.query };
+    if (this.query) {
+      const q = this.query.toLowerCase();
+      args.nameMatches = Object.entries(savedNames(where))
+        .filter(([, name]) => typeof name === "string" && name.toLowerCase().includes(q)).map(([id]) => id);
+    }
     const keys = new Set(this.items.map(row => row.key));
     const target = this.items.length + 100;
     this.loading = true;
@@ -422,7 +435,8 @@ export default class Sessions extends View {
       .child(logo(row.agent, t))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(h_flex().gap(5).items_center()
-          .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(row.title))
+          .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground)
+            .child(live?.name || this.aliases[sessionId(row)] || row.title))
           .when((this.mode === "history" || !!this.query) && this.done.has(sessionId(row)),
             el => el.child(icon("check", 12).text_color(t.dim)))
           .child(div().flex_none().text_size(11).text_color(t.dim).child(row.when || elapsed(row.updated)))
@@ -503,6 +517,10 @@ export default class Sessions extends View {
   }
 
   render(cx) {
+    if (this.names) {
+      if (!checking()) this.names.observe(cx);
+      return div();
+    }
     this.sync(cx);
     const t = theme();
     if (!this.where) return div();

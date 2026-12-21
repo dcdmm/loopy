@@ -99,6 +99,8 @@ class SessionsInstallTests(HerdrProfile):
         sidebar = next(n for n in old["children"] if n["id"] == "sidebar")
         body = next(n for n in sidebar["children"] if n["id"] == "panel-body")
         body["children"] = [n for n in body["children"] if n["id"] != "sessions"]
+        work = next(n for n in old["children"] if n["id"] == "work")
+        work["children"] = [n for n in work["children"] if n["id"] != "session-names"]
         original = json.dumps(old).encode()
         bundle = installer.bundle
 

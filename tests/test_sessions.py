@@ -96,6 +96,15 @@ class SessionRequests(unittest.TestCase):
         self.assertEqual(self.request(query=sid(1))["rows"][0]["id"], sid(1))
         self.assertEqual(self.request(query="  SRC ")["rows"][0]["id"], sid(2))
 
+    def test_custom_title_match_keeps_agent_and_project_boundaries(self):
+        self.pi()
+        self.claude()
+        self.pi(3, self.other)
+        args = dict(query="custom name", nameMatches=["pi/" + sid(1), "pi/" + sid(2), "pi/" + sid(3)])
+        rows = self.request(scope="project", cwd=str(self.sub), **args)["rows"]
+        self.assertEqual([r["id"] for r in rows], [sid(1)])
+        self.assertEqual(self.request(agent="claude", **args)["rows"], [])
+
     def test_cursor_stable_at_equal_mtimes_and_across_filtered_matches(self):
         for i in range(1, 8):
             path = self.pi(i, texts=(f"📁 问题 {i}", "only odd" if i % 2 else "other"))

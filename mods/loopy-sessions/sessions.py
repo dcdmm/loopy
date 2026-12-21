@@ -127,6 +127,7 @@ def scan(req, home):
         return {"error": "Search up to 256 characters."}
     agent = req.get("agent")
     stores = (agent,) if agent in AGENTS else AGENTS
+    names = set(req.get("nameMatches", []))
     before = req.get("before")
     rows = []
     more = None
@@ -156,7 +157,7 @@ def scan(req, home):
             if not title:
                 continue
             match = ""
-            if query and query not in (title + "\n" + cwd + "\n" + sid).casefold():
+            if query and agent + "/" + sid not in names and query not in (title + "\n" + cwd + "\n" + sid).casefold():
                 match = snippet(agent, path, sql, query)
                 if not match:
                     continue
@@ -197,7 +198,14 @@ def request(req, home):
         return scan(req, home)
     if mode == "running":
         from live_sessions import running
-        return {"running": running(req.get("terminals", []), home=home)}
+        matches = running(req.get("terminals", []), home=home)
+        if req.get("verifyFolders") and any("cwd" in m for m in matches.values()):
+            # A saved custom name outlives its pane. Check inferred Codex
+            # matches against the index even while the history view is closed.
+            indexed = {r["id"]: local(r["cwd"]) for r in codex_store.records(home)}
+            matches = {address: m for address, m in matches.items() if "cwd" not in m or
+                       (indexed.get(m["id"]) and Path(indexed[m["id"]]) == Path(m["cwd"]))}
+        return {"running": matches}
     agent = req.get("agent")
     if mode not in ("preview", "resume") or agent not in AGENTS:
         return {"error": "Unknown session request."}

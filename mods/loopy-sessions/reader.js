@@ -68,6 +68,10 @@ function resumeArgs(argv) {
 export function localTerminals() {
   const visible = new Map(panes().filter(p => p.terminal).map(p => [p.terminal, p]));
   const reports = new Map(reportedAgents().map(r => [r.address, r]));
+  const named = new Map(spaces().filter(s => !s.machine).flatMap(s => s.tabs)
+    .filter(tab => tab.named).map(tab => [tab.id, tab.name]));
+  const counts = new Map();
+  for (const pane of visible.values()) counts.set(pane.tab, (counts.get(pane.tab) || 0) + 1);
   return terminals().filter(t => t.state === "live" && /^t[0-9a-z]+$/i.test(t.address)).map(t => {
     const pane = visible.get(t.address), fg = t.foreground ?? {}, report = reports.get(t.address);
     const agent = [report?.app, pane?.app, t.report?.app, t.program?.key, fg.name, pane?.program?.key]
@@ -79,14 +83,19 @@ export function localTerminals() {
     const state = report?.status ?? pane?.status ?? t.status;
     const status = ["blocked", "waiting", "error"].includes(state) ? "blocked"
       : ["working", "done"].includes(state) ? state : "idle";
-    return { address: t.address, pid: t.pid, created: t.created_ms, agent, title, status, cwd: fg.cwd || pane?.cwd || t.cwd,
+    // A tab renamed above an editor split still names its only terminal.
+    // A multi-terminal tab name cannot identify any one of its conversations.
+    const single = pane && counts.get(pane.tab) === 1;
+    const manual = pane?.name || report?.pane_name || (single && named.get(pane.tab));
+    const name = manual ? manual.trim().slice(0, 160) : single ? "" : null;
+    return { address: t.address, pid: t.pid, created: t.created_ms, agent, title, status, name, cwd: fg.cwd || pane?.cwd || t.cwd,
       argv: resumeArgs(t.argv), foreground: { pid: fg.pid, name: fg.name, cwd: fg.cwd, argv: resumeArgs(fg.argv) } };
   }).filter(t => t.agent || t.argv.length || t.foreground.argv.length);
 }
 
 // Activity is live Herdr state. Don't run Python again for a badge change.
 export function identities(terminals) {
-  return terminals.map(({ status, ...ref }) => ref);
+  return terminals.map(({ status, name, ...ref }) => ref);
 }
 
 export function liveRows(items, terminals, running, windows) {

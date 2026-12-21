@@ -42,6 +42,7 @@ function fixture(read, storage = new Map()) {
   const scroll = { height: 150, offset: () => ({ y: 0 }), viewport_size: () => ({ height: scroll.height }),
     scroll_to_item() {}, release() {} };
   const mod = view(main, {
+    props: () => ({}), savedNames: () => ({}),
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     ...functionsFrom(reader, {}, ["agents", "reference", "liveRows", "identities"]), checking: () => false,
     location: () => where, localTerminals: () => terminals.slice(),

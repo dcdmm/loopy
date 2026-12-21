@@ -68,6 +68,9 @@ class UpgradeTests(HerdrProfile):
         start = current.index('            {\n              "id": "sessions",')
         end = current.index('            {\n              "id": "files",', start)
         current = current[:start] + current[end:]
+        start = current.index('        {\n          "id": "session-names",')
+        end = current.index('        {\n          "id": "search-keys",', start)
+        current = current[:start] + current[end:]
         start = current.index('    "loopy_scroll":')
         end = current.index('    "pane_gaps":', start)
         layout.write_text(current[:start] + current[end:], encoding="utf-8")

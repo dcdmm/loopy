@@ -518,6 +518,19 @@
           }
         },
         {
+          "id": "session-names",
+          "type": "block",
+          "size": {
+            "px": 0
+          },
+          "content": {
+            "mod": "loopy-sessions",
+            "props": {
+              "observeNames": true
+            }
+          }
+        },
+        {
           "id": "search-keys",
           "type": "block",
           "size": {
