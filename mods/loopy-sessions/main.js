@@ -7,12 +7,23 @@ import { agents, launch, localTerminals, location, read, reference } from "./rea
 const icon = (name, size = 14) => svg("mods/workspace-chrome/" + name + ".svg").size(size).flex_none();
 const logo = (agent, t) => {
   const path = "icons/" + agents[agent].icon + ".svg";
-  return (agent === "pi" || agent === "codex" ? svg(path).text_color(t.foreground) : image(path)).size(16).flex_none();
+  // Codex includes a white background. Tinting the whole SVG hides its logo.
+  return (agent === "pi" ? svg(path).text_color(t.foreground) : image(path)).size(agent === "pi" ? 19 : 15).flex_none();
 };
 const pad = value => String(value).padStart(2, "0");
-const GROUP_HEIGHT = 30, ROW_HEIGHT = 44;
+const GROUP_HEIGHT = 30, ROW_HEIGHT = 44, RECENT_LIMIT = 12;
 const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const day = date => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000;
+
+function elapsed(updated, now = Date.now()) {
+  const minutes = Math.floor((now - updated) / 60000);
+  if (minutes < 1) return "now";
+  if (minutes < 60) return minutes + "m";
+  if (minutes < 1440) return Math.floor(minutes / 60) + "h";
+  if (minutes < 10080) return Math.floor(minutes / 1440) + "d";
+  const date = new Date(updated);
+  return months[date.getMonth()] + " " + date.getDate();
+}
 
 function grouped(items, now = new Date()) {
   const rows = [], today = day(now);
@@ -44,6 +55,7 @@ export default class Sessions extends View {
   init(_props, cx) {
     this.items = [];
     this.rows = [];
+    this.mode = "recent";
     this.scope = "project";
     this.agent = null;
     this.generation = 0;
@@ -89,8 +101,13 @@ export default class Sessions extends View {
     this.items = this.rows = [];
     this.root = null;
     if (!where || where.remote) return;
-    if (!where.cwd) this.scope = "all";
     this.search(cx);
+  }
+
+  rebuild() {
+    this.rows = this.mode === "history" ? grouped(this.items)
+      : this.query ? this.items : this.items.slice(0, RECENT_LIMIT);
+    this.heights = this.rows.map(r => r.group ? GROUP_HEIGHT : ROW_HEIGHT);
   }
 
   search(cx, delay = 0) {
@@ -110,7 +127,8 @@ export default class Sessions extends View {
 
   load(cx) {
     const ticket = this.generation, where = this.where;
-    const args = { op: "list", cwd: where.cwd, scope: this.scope, agent: this.agent, query: this.query };
+    const scope = this.mode === "history" && where.cwd ? this.scope : "all";
+    const args = { op: "list", cwd: where.cwd, scope, agent: this.agent, query: this.query };
     const keys = new Set(this.items.map(row => row.key));
     const target = this.items.length + 100;
     this.loading = true;
@@ -128,8 +146,7 @@ export default class Sessions extends View {
             this.items.push(row);
             keys.add(row.key);
           }
-          this.rows = grouped(this.items);
-          this.heights = this.rows.map(r => r.group ? GROUP_HEIGHT : ROW_HEIGHT);
+          this.rebuild();
           this.more = result.before;
           cx.notify();
         } while (this.more && this.items.length < target);
@@ -201,14 +218,38 @@ export default class Sessions extends View {
     cx.notify();
   }
 
-  filters(t) {
+  header(t) {
     const scope = (value, label) => button(t, "sessions-" + value, label, cx => {
       if (value === this.scope) return;
       this.scope = value;
       this.search(cx);
       cx.notify();
     }, value === this.scope);
-    return v_flex().flex_none().px(10).gap(7).pb(4)
+    return h_flex().pl(12).pr(6).h(35).flex_none().items_center().gap(2)
+      .child(div().font_semibold().text_size(13).child("Sessions"))
+      .child(div().flex_1())
+      .when(this.mode === "history" && !!this.where.cwd && !this.expanded, el =>
+        el.child(scope("project", "Project")).child(scope("all", "All")))
+      .child(button(t, "refresh-sessions", svg("frame/settings/refresh.svg").size(14), cx => {
+        this.search(cx); cx.notify();
+      }).tooltip("Refresh sessions"));
+  }
+
+  filters(t) {
+    const tab = (mode, label) => {
+      const selected = this.mode === mode;
+      return h_flex().id("sessions-" + mode).h(31).px(3).items_center().cursor_pointer()
+        .text_size(12.5).text_color(selected ? t.foreground : t.dim)
+        .hover(s => s.text_color(t.foreground))
+        .when(selected, el => el.font_semibold().border_b(2).border_color(t.accent))
+        .on_click((_e, cx) => {
+          if (selected) return;
+          this.mode = mode;
+          this.search(cx);
+          cx.notify();
+        }).child(label);
+    };
+    return v_flex().flex_none().px(10).gap(5).pb(4)
       .child(h_flex().h(30).items_center().px(8).gap(7).rounded(5).bg(t.background)
         .border_1().border_color(t.input)
         .child(icon("search", 16).text_color(t.dim))
@@ -216,8 +257,8 @@ export default class Sessions extends View {
         .when(!!this.input.value(), el => el.child(button(t, "sessions-clear", icon("x", 12), cx => {
           this.input.set_value(""); this.input.focus(); this.search(cx); cx.notify();
         }))))
-      .child(h_flex().items_center().gap(2)
-        .child(scope("project", "Project")).child(scope("all", "All")).child(div().flex_1())
+      .child(h_flex().items_center().gap(7).border_b(1).border_color(t.border)
+        .child(tab("recent", "Recent")).child(tab("history", "History")).child(div().flex_1())
         .child(button(t, "sessions-filter", this.agent ? agents[this.agent].label : "All agents",
           cx => { this.picker = !this.picker; cx.notify(); }, this.picker).child(icon("chevron-down", 11))))
       .when(this.picker, el => el.child(v_flex().gap(1).bg(t.popover).p(4).rounded(6)
@@ -241,9 +282,9 @@ export default class Sessions extends View {
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(h_flex().gap(5).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(row.title))
-          .child(div().flex_none().text_size(11).text_color(t.dim).child(row.when)))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(row.when || elapsed(row.updated))))
         .child(div().truncate().text_size(11.5).text_color(t.muted)
-          .child(row.match || agents[row.agent].label + " · " + folder)));
+          .child(row.match || (this.mode === "recent" ? folder : agents[row.agent].label + " · " + folder))));
   }
 
   list(t) {
@@ -258,7 +299,7 @@ export default class Sessions extends View {
             range => rows.slice(range.start, range.end).map(row => this.row(t, row)))
             .size_full().track_scroll(this.scroll).on_item_click((key, cx) => this.pick(key, cx))))
           .child(Scrollbar.vertical("session-list").viewport_from_layout().absolute().inset_0())))
-      .when(!!this.more && !this.loading, el => el.child(button(t, "session-more", "Show more", cx => {
+      .when(!!this.more && !this.loading && (this.mode === "history" || !!this.query), el => el.child(button(t, "session-more", "Show more", cx => {
         if (!this.loading) { this.load(cx); cx.notify(); }
       })));
   }
@@ -296,12 +337,7 @@ export default class Sessions extends View {
     if (!this.where) return div();
     if (this.where.remote) return div().p(14).text_size(12).text_color(t.muted).child("Select a local project to browse sessions.");
     return v_flex().id("loopy-sessions").size_full().min_h(0).min_w(0).text_size(12.5).text_color(t.foreground)
-      .child(h_flex().px(12).h(35).flex_none().items_center().gap(6)
-        .child(div().font_semibold().text_size(13).child("Sessions"))
-        .child(div().flex_1().text_size(11.5).text_color(t.dim).child(this.loading ? "…" : String(this.items.length) + (this.more ? "+" : "")))
-        .child(button(t, "refresh-sessions", svg("frame/settings/refresh.svg").size(14), cx => {
-          this.search(cx); cx.notify();
-        }).tooltip("Refresh sessions")))
+      .child(this.header(t))
       .when(!this.expanded, el => el.child(this.filters(t)))
       .when(!!this.error, el => el.child(div().px(12).py(5).text_size(12).text_color(t.blocked).child(this.error)))
       .when(!this.expanded, el => el.child(this.list(t)))

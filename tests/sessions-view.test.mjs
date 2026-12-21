@@ -69,6 +69,32 @@ test("date buckets use local calendar boundaries across a year change", () => {
   assert.equal(rows[1].when, "23:59");
 });
 
+test("Recent is short, spans projects and searches past its visible limit, History preserves its scope", async () => {
+  const rows = Array.from({length: 16}, (_, i) => ({ ...first, key: String(i), cwd: "/project" + i }));
+  const f = fixture(() => ({ rows }));
+  f.paint(); await f.settle(); f.paint();
+  assert.equal(f.mod.mode, "recent");
+  assert.equal(f.mod.rows.length, 12);
+  assert.equal(f.requests[0].scope, "all");
+  assert.ok(!f.nodes.has("sessions-project"));
+  f.input.set_value("project"); f.expire(); await f.settle();
+  assert.equal(f.mod.rows.length, 16);
+  f.click("sessions-history"); await f.settle(); f.paint();
+  assert.equal(f.mod.rows[0].group, "Today");
+  assert.equal(f.requests.at(-1).scope, "project");
+  f.click("sessions-all"); f.click("sessions-recent"); f.click("sessions-history");
+  await f.settle();
+  assert.equal(f.requests.at(-1).scope, "all");
+  assert.equal(f.requests.at(-1).query, "project");
+  f.mod.close();
+});
+
+test("compact timestamps stay short and tolerate clock skew", () => {
+  const { elapsed } = functionsFrom(main, { View: class {} }, ["elapsed"]);
+  const now = Date.now();
+  assert.deepEqual([-1, 5, 83, 1441].map(n => elapsed(now - 60000 * n, now)), ["now", "5m", "1h", "1d"]);
+});
+
 test("a hidden panel stays idle, reopens after a cancelled load and does not rescan every render", async () => {
   const f = fixture();
   f.move(null); f.paint();
@@ -87,12 +113,12 @@ test("a hidden panel stays idle, reopens after a cancelled load and does not res
 test("project and agent filters, debounced query, and a late response from the previous project", async () => {
   const old = pending();
   const f = fixture(req => req.cwd === first.cwd ? old.promise : undefined);
-  f.paint();
+  f.paint(); f.click("sessions-history");
   f.move({ cwd: "/work", key: "work" }); f.paint();
   old.resolve({ rows: [] });
   await f.settle(); f.paint();
   assert.equal(f.mod.items.length, 2);
-  assert.equal(f.requests[0].scope, "project");
+  assert.equal(f.requests[1].scope, "project");
   f.click("sessions-all");
   f.click("sessions-filter"); f.click("filter-pi");
   f.input.set_value("du"); f.input.set_value("对话");
@@ -111,6 +137,7 @@ test("project and agent filters, debounced query, and a late response from the p
 test("one click previews without launching, handles a stale preview, expands and closes", async () => {
   const old = pending();
   const f = fixture(req => req.op === "preview" && req.id === first.id ? old.promise : undefined);
+  f.mod.scroll.height = 120;
   f.paint(); await f.settle(); f.paint();
   f.pick(first.key); f.pick(second.key);
   assert.equal(f.mod.preview.visible, false);
@@ -167,7 +194,7 @@ test("partial scans advance their cursor and Show more adds distinct rows", asyn
   const rows = Array.from({ length: 100 }, (_, i) => ({ ...first, key: String(i) }));
   const f = fixture(req => !req.before ? { rows: [], before: ["3", "cursor"] }
     : req.before[0] === "3" ? { rows, before: ["2", "last"] } : { rows: [rows[0], second] });
-  f.paint(); await f.settle(); f.paint();
+  f.paint(); f.click("sessions-history"); await f.settle(); f.paint();
   assert.equal(f.mod.items.length, 100);
   f.click("session-more");
   await f.settle(); f.paint();
