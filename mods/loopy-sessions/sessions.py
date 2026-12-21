@@ -1,0 +1,229 @@
+"""One local, read-only request. No daemon, history database or transcript cache."""
+import hashlib
+import json
+import os
+import re
+import stat
+import sys
+import time
+from pathlib import Path
+
+# Herdr invokes this file with -I -B -S, on the selected machine. Load only
+# bundled adapters, never modules from the workspace or PYTHONPATH.
+if __name__ == "__main__":
+    sys.path.append(str(Path(__file__).resolve().parent))
+
+import agy_store
+import codex_store
+import json_store
+
+AGENTS = ("codex", "claude", "pi", "agy")
+PAGE = 100
+TURNS = 10
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
+INVALID = (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError)
+
+
+def clean(text):
+    return CONTROL.sub("", text).strip()
+
+
+def local(path):
+    if not isinstance(path, str) or not path or len(path) > 4096 or any(c in path for c in "\n\r\0"):
+        return None
+    if os.name == "nt":
+        path = path.replace("/", "\\")
+        if path.startswith("\\\\?\\"):
+            path = path[4:]
+        # Never access network shares, devices or alternate data streams.
+        if not re.match(r"^[a-zA-Z]:\\", path) or ":" in path[2:]:
+            return None
+    if not os.path.isabs(path):
+        return None
+    return os.path.normpath(path)
+
+
+def project(cwd):
+    """Use the nearest Git worktree, including a worktree's .git file."""
+    folder = local(cwd)
+    if not folder:
+        return None
+    root = Path(folder)
+    for parent in (root, *root.parents):
+        if (parent / ".git").exists():
+            return parent
+    return root
+
+
+def inventory(home, agents):
+    for agent in agents:
+        try:
+            # New Codex releases can store an entire conversation in
+            # SQLite. Prefer that projection, with one row per thread even
+            # if there is also a legacy JSONL rollout.
+            threads = {r["id"]: r for r in codex_store.records(home)} if agent == "codex" else {}
+            paired = set()
+            paths = agy_store.candidates(home) if agent == "agy" else json_store.candidates(agent, home)
+            for path in paths:
+                try:
+                    info = path.lstat()
+                    if (not stat.S_ISREG(info.st_mode) or not info.st_size or
+                            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                        continue
+                    # UI requests use an opaque key. The path is always looked
+                    # up again inside the selected agent's own session store.
+                    suffix = path.stem[-36:]
+                    if suffix in paired:
+                        continue
+                    sql = threads.pop(suffix, None) if threads else None
+                    if sql:
+                        paired.add(suffix)
+                    modified = sql["updated"] * 1000000 if sql else info.st_mtime_ns
+                    token = "codex:" + sql["id"] if sql else str(path)
+                    key = hashlib.sha256(os.fsencode(token)).hexdigest()[:32]
+                    yield (modified, key, agent, path, sql)
+                except INVALID:
+                    continue
+            for sid, sql in threads.items():
+                key = hashlib.sha256(os.fsencode("codex:" + sid)).hexdigest()[:32]
+                yield (sql["updated"] * 1000000, key, agent, None, sql)
+        except INVALID:
+            continue
+
+
+def read(agent, path, sql, full=False):
+    if sql:
+        if not full:
+            return sql
+        item = codex_store.read(sql, full=True)
+        if item and item.get("messages"):
+            return item
+        legacy = json_store.read(agent, path, full=True) if path else None
+        if legacy and legacy["id"] == sql["id"]:
+            return {**sql, "messages": legacy["messages"]}
+        return codex_store.read(sql)
+    if agent == "agy":
+        return agy_store.read(path, full=full)
+    return json_store.read(agent, path, full=full)
+
+
+def snippet(agent, path, sql, needle):
+    if agent != "agy" and not sql:
+        return json_store.search(agent, path, needle)
+    for msg in (read(agent, path, sql, True) or {}).get("messages", []):
+        text = msg["text"]
+        i = text.casefold().find(needle)
+        if i >= 0:
+            return text[max(i - 42, 0):i + 158]
+    return None
+
+
+def scan(req, home):
+    root = project(req.get("cwd")) if req.get("scope") == "project" else None
+    if req.get("scope") == "project" and root is None:
+        return {"error": "Select a local project first."}
+    query = req.get("query", "").strip().casefold()
+    if len(query) > 256:
+        return {"error": "Search up to 256 characters."}
+    agent = req.get("agent")
+    stores = (agent,) if agent in AGENTS else AGENTS
+    before = req.get("before")
+    rows = []
+    more = None
+    # A large inventory is rebuilt once per request. Budget the actual
+    # message reads separately so a slow directory cannot force one row per process.
+    entries = sorted(inventory(home, stores), key=lambda it: it[:2], reverse=True)
+    end = time.monotonic() + (1.3 if query else 0.55)
+    last = None
+    for modified, key, agent, path, sql in entries:
+        if before and (modified, key) >= (int(before[0]), before[1]):
+            continue
+        if last and (len(rows) >= PAGE or time.monotonic() >= end):
+            more = last
+            break
+        last = [str(modified), key]
+        try:
+            item = read(agent, path, sql)
+            if not item:
+                continue
+            cwd = local(item.get("cwd"))
+            if not cwd or (root and root != Path(cwd) and root not in Path(cwd).parents):
+                continue
+            sid = item["id"]
+            if not isinstance(sid, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}", sid):
+                continue
+            title = " ".join(clean(item["title"]).split())[:240]
+            if not title:
+                continue
+            match = ""
+            if query and query not in (title + "\n" + cwd + "\n" + sid).casefold():
+                match = snippet(agent, path, sql, query)
+                if not match:
+                    continue
+                match = " ".join(clean(match).split())[:210]
+            rows.append(dict(key=key, id=sid, agent=agent, title=title, match=match, cwd=cwd,
+                             updated=modified // 1000000))
+        except INVALID:
+            continue
+    return {"rows": rows, "before": more, "root": str(root) if root else None}
+
+
+def preview(item, req):
+    messages = [m for m in item.get("messages", []) if m.get("role") in ("assistant", "user")
+                and isinstance(m.get("text"), str) and m["text"].strip()]
+    total = len(messages)
+    first = req.get("start")
+    query = req.get("query", "").casefold()
+    if first is None:
+        hit = next((i for i, m in enumerate(messages) if query and query in m["text"].casefold()), None)
+        first = max(0, total - TURNS) if hit is None else max(0, hit - 1)
+    first = min(max(0, int(first)), max(total - 1, 0))
+    turns = []
+    for msg in messages[first:first + TURNS]:
+        text = clean(msg["text"].replace("\r\n", "\n"))
+        if len(text) > 3200:
+            match = text.casefold().find(query) if query else 0
+            pos = max(0, match - 240)
+            text = ("…" if pos else "") + text[pos:pos + 3200] + ("…" if len(text) > pos + 3200 else "")
+        turns.append({"role": msg["role"], "text": text})
+    return {"messages": turns, "start": first, "total": total,
+            "earlier": max(0, first - TURNS) if first else None,
+            "later": first + TURNS if first + TURNS < total else None}
+
+
+def request(req, home):
+    mode = req.get("op")
+    if mode == "list":
+        return scan(req, home)
+    agent = req.get("agent")
+    if mode not in ("preview", "resume") or agent not in AGENTS:
+        return {"error": "Unknown session request."}
+    for _, key, _, path, sql in inventory(home, (agent,)):
+        if key != req.get("key"):
+            continue
+        item = read(agent, path, sql, mode == "preview")
+        if not item or item.get("id") != req.get("id") or local(item.get("cwd")) != req.get("cwd"):
+            break
+        if mode == "preview":
+            return preview(item, req)
+        from live_sessions import locate
+        cwd, sid = local(item["cwd"]), item["id"]
+        if not cwd or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}", sid):
+            break
+        live = locate(agent, sid, path, cwd, req.get("terminals", []), home=home)
+        if live:
+            return live
+        if not os.path.isdir(cwd):
+            return {"error": "The original folder is no longer available."}
+        # The Javascript caller constructs fixed argv, never a command from
+        # the transcript. Pi requires the actual file, even after a rename.
+        return {"ready": True, "file": str(path) if agent == "pi" else None}
+    return {"error": "Session changed or was removed. Refresh the list."}
+
+
+if __name__ == "__main__":
+    try:
+        result = request(json.loads(sys.argv[1]), Path.home())
+    except INVALID:
+        result = {"error": "Could not read this session."}
+    print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))

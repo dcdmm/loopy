@@ -1,0 +1,187 @@
+"""End-to-end request routing against private, synthetic session stores."""
+
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+MOD = Path(__file__).resolve().parents[1] / "mods/loopy-sessions"
+with patch.object(sys, "path", [str(MOD), *sys.path]):
+    import live_sessions
+    import sessions
+
+
+def sid(n):
+    return f"00112233-4455-6677-8899-{n:012d}"
+
+
+def write(path, *rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(row, ensure_ascii=False) for row in rows), encoding="utf-8")
+    return path
+
+
+def ref(row):
+    return {k: row[k] for k in ("key", "agent", "id", "cwd")}
+
+
+class SessionRequests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve() / "测试 Home"
+        self.repo = self.home / "my project"
+        self.sub = self.repo / "src"
+        self.sub.mkdir(parents=True)
+        (self.repo / ".git").write_text("gitdir: ../linked-worktree")
+        self.other = self.home / "my project backup"
+        self.other.mkdir()
+        isolate = patch.dict(os.environ, {k: "" for k in (
+            "CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR")})
+        isolate.start()
+        self.addCleanup(isolate.stop)
+        proc = patch.object(live_sessions, "_PROC", self.home / "fake-proc")
+        proc.start()
+        self.addCleanup(proc.stop)
+
+    def pi(self, n=1, cwd=None, texts=("你好", "答复")):
+        path = self.home / ".pi/agent/sessions/p folder" / f"2026-01-02_{sid(n)}.jsonl"
+        return write(path, {"type": "session", "id": sid(n), "cwd": str(cwd or self.repo)},
+                     *({"type": "message", "message": {"role": "assistant" if i % 2 else "user", "content": text}}
+                       for i, text in enumerate(texts)))
+
+    def claude(self):
+        path = self.home / ".claude/projects/example" / f"{sid(2)}.jsonl"
+        meta = {"sessionId": sid(2), "cwd": str(self.sub)}
+        return write(path, {**meta, "type": "user", "message": {"role": "user", "content": "  修复\n  界面  "}},
+                     {**meta, "type": "assistant", "message": {"role": "assistant", "content": [
+                         {"type": "thinking", "text": "private-thought"},
+                         {"type": "text", "text": "Answer Straße 标签"},
+                         {"type": "tool_use", "name": "hidden-tool"}]}},
+                     {**meta, "type": "user", "message": {"role": "user", "content": [
+                         {"type": "tool_result", "content": "secret result"}]}})
+
+    def request(self, op="list", **kw):
+        return sessions.request({"op": op, **kw}, self.home)
+
+    def test_current_worktree_not_sibling_project_or_unrelated_agent(self):
+        self.pi()
+        self.claude()
+        self.pi(3, self.other)
+        result = self.request(scope="project", cwd=str(self.sub))
+        self.assertEqual(result["root"], str(self.repo))
+        self.assertEqual({r["id"] for r in result["rows"]}, {sid(1), sid(2)})
+        self.assertEqual(len(self.request(scope="all", agent="pi")["rows"]), 2)
+        self.assertEqual(self.request(agent="claude")["rows"][0]["title"], "修复 界面")
+        self.assertIn("error", self.request(scope="project", cwd=""))
+        self.assertIn("error", self.request(scope="project", cwd="relative"))
+        self.assertIn("error", self.request(query="x" * 257))
+
+    def test_search_visible_conversation_only_no_tools_logs_or_identifiers_leak(self):
+        self.claude()
+        self.pi()
+        for query in ("STRASSE", "标签"):
+            rows = self.request(query=query)["rows"]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["match"], "Answer Straße 标签")
+            self.assertNotIn(".jsonl", json.dumps(rows))
+            self.assertNotIn("messages", rows[0])
+        for query in ("private-thought", "hidden-tool", "secret result"):
+            self.assertEqual(self.request(query=query)["rows"], [])
+        self.assertEqual(self.request(query=sid(1))["rows"][0]["id"], sid(1))
+        self.assertEqual(self.request(query="  SRC ")["rows"][0]["id"], sid(2))
+
+    def test_cursor_stable_at_equal_mtimes_and_across_filtered_matches(self):
+        for i in range(1, 8):
+            path = self.pi(i, texts=(f"📁 问题 {i}", "only odd" if i % 2 else "other"))
+            os.utime(path, (1720000000, 1720000000))
+        with patch.object(sessions, "PAGE", 2):
+            for query, expected in (("", range(1, 8)), ("ONLY Odd", range(1, 8, 2))):
+                before, ids = None, []
+                for _ in range(8):
+                    page = self.request(query=query, before=before)
+                    self.assertLessEqual(len(page["rows"]), 2)
+                    ids.extend(r["id"] for r in page["rows"])
+                    if not page["before"]:
+                        break
+                    self.assertNotEqual(page["before"], before)
+                    before = json.loads(json.dumps(page["before"]))
+                self.assertCountEqual(ids, [sid(n) for n in expected])
+
+    def test_preview_navigation_and_long_unicode_match(self):
+        texts = [f"message {i}" for i in range(sessions.TURNS * 3)]
+        texts[5] = "x" * 4000 + "匹配字符" + "y" * 4000
+        self.pi(texts=texts)
+        session = ref(self.request()["rows"][0])
+        last = self.request("preview", **session)
+        self.assertEqual(last["total"], len(texts))
+        self.assertEqual(last["messages"][-1]["text"], texts[-1])
+        self.assertIsNone(last["later"])
+        prev = self.request("preview", **session, start=last["earlier"])
+        self.assertEqual(prev["later"], last["start"])
+        self.assertEqual(self.request("preview", **session, start=prev["later"]), last)
+        hit = self.request("preview", **session, query="匹配字符")
+        self.assertIn("匹配字符", hit["messages"][1]["text"])
+        self.assertLessEqual(len(hit["messages"][1]["text"]), 3202)
+        self.assertEqual(hit["messages"][1]["role"], "assistant")
+
+    def test_resume_uses_only_verified_file_and_rechecks_live_ownership(self):
+        path = self.pi()
+        session = ref(self.request()["rows"][0])
+        reply = self.request("resume", **session, file="untrusted.jsonl", argv=["ignored"])
+        self.assertEqual(reply, {"ready": True, "file": str(path)})
+        one = {"address": "t1", "argv": ["pi", "--session", str(path)]}
+        self.assertEqual(self.request("resume", **session, terminals=[one]), {"address": "t1"})
+        self.assertEqual(self.request("resume", **session, terminals=[one, dict(one, address="t2")]), {"ambiguous": True})
+        self.assertTrue(self.request("resume", **session, terminals=[])["ready"])
+
+    def test_stale_keys_changed_metadata_or_missing_files_cannot_resume_or_preview(self):
+        path = self.pi()
+        session = ref(self.request()["rows"][0])
+        with patch.object(live_sessions, "locate", side_effect=AssertionError("stale request")):
+            for op in ("resume", "preview"):
+                for invalid in ({"key": str(path)}, {"id": sid(2)}, {"cwd": str(self.other)}, {"agent": "claude"}):
+                    self.assertIn("error", self.request(op, **{**session, **invalid}))
+            self.pi(cwd=self.other)
+            self.assertIn("error", self.request("resume", **session))
+            self.assertIn("error", self.request("preview", **session))
+            path.unlink()
+            self.assertIn("error", self.request("resume", **session))
+
+    def test_deleted_working_folder_leaves_history_readable(self):
+        self.pi(cwd=self.other)
+        session = ref(self.request()["rows"][0])
+        self.other.rmdir()
+        self.assertEqual(self.request("preview", **session)["total"], 2)
+        self.assertIn("error", self.request("resume", **session))
+
+    def test_codex_sql_and_jsonl_share_one_row_and_fallback_keeps_visible_messages(self):
+        codex = self.home / ".codex"
+        path = codex / "sessions/2026/01/01" / f"rollout-{sid(1)}.jsonl"
+        write(path, {"type": "session_meta", "payload": {"id": sid(1), "cwd": str(self.repo)}},
+              {"type": "event_msg", "payload": {"type": "user_message", "message": "from rollout"}},
+              {"type": "event_msg", "payload": {"type": "agent_message", "message": "answer from file"}})
+        with closing(sqlite3.connect(codex / "state_5.sqlite")) as db:
+            db.execute("CREATE TABLE threads(id TEXT, cwd TEXT, name TEXT, first_user_message TEXT, updated_at INTEGER)")
+            db.executemany("INSERT INTO threads VALUES (?,?,?,?,?)", [
+                (sid(1), str(self.repo), "SQLite title", "first", 1720000010),
+                (sid(2), str(self.repo), "SQLite only", "second", 1720000000),
+            ])
+            db.commit()
+        rows = self.request()["rows"]
+        self.assertEqual([r["title"] for r in rows], ["SQLite title", "SQLite only"])
+        self.assertEqual(self.request(query="answer from file")["rows"][0]["key"], rows[0]["key"])
+        self.assertEqual(self.request("preview", **ref(rows[0]))["messages"][-1]["text"], "answer from file")
+        path.unlink()
+        self.assertEqual(self.request()["rows"][0]["key"], rows[0]["key"])
+        self.assertEqual(self.request("preview", **ref(rows[1]))["messages"][0]["text"], "second")
+        self.assertFalse((codex / "thread_history_1.sqlite").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
