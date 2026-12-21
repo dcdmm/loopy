@@ -29,7 +29,7 @@ import { appHome, exec, focused, notify, panes, readTextFile, run, settings, sha
 import * as external from "./external-apps.js";
 import { sh } from "./sh.js";
 import * as wslFiles from "./wsl-files.js";
-import { copyInto } from "./wsl-copy.js";
+import { copyInto, copyManyInto } from "./wsl-copy.js";
 import { windowsDelete } from "./windows-delete.js";
 
 const KEY = "file-explorer.request";
@@ -423,6 +423,20 @@ export async function importSources(paths, on) {
   if (wsl()) return wslFiles.guestPaths(paths, settings().wsl, true);
   if (!paths.every(absolute)) return { error: "Invalid file selection." };
   return { paths };
+}
+
+// File drops, picker imports and clipboard file lists have already passed
+// importSources or clipboardFiles. Cuts and single items have their own paths.
+export async function addBatch({ root, on, to }, sources, current) {
+  const native = windows();
+  if (on || (!native && !wsl()) || !absolute(root) || root.includes("\0") ||
+      (to !== "" && !plainPath(to)) || (native && /[\\:]/.test(to)))
+    return sources.map(() => ({ error: "Invalid paste destination." }));
+  const into = to ? under(root, to) : root;
+  if (!native) return copyManyInto(sources, into, current);
+  if (!sources.every(path => absolute(path) && !path.includes("\0") && plainPath(base(slashes(path)))))
+    return sources.map(() => ({ error: "Invalid file selection." }));
+  return copyManyInto(sources.map(slashes), slashes(into), current, COPY);
 }
 
 // Only a paste from the local Files panel may authorize saving an image.

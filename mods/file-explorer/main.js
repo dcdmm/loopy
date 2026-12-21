@@ -1184,11 +1184,18 @@ export default class Files extends View {
     // As in act(): nothing to take back while this runs, nor after it unless it all failed.
     const before = this.last, turn = ++this.turn;
     this.last = null;
-    for (const source of sources) {
-      if (!current()) break;
-      const done = await ops.perform({ op: "add", root: r.root, on: r.on, to: r.to, source });
+    const record = (done, source) => {
       // A file from File Explorer has `\` between its parts: `base` looks for `/`.
       if (done.error) missed.push({ name: ops.base(ops.slashes(source)), error: done.error }); else made.push(done.name);
+    };
+    if (sources.length > 1 && !r.on && window()?.platform === "windows") {
+      const copied = await ops.addBatch(r, sources, current);
+      copied.forEach((done, i) => record(done, sources[i]));
+    } else {
+      for (const source of sources) {
+        if (!current()) break;
+        record(await ops.perform({ op: "add", root: r.root, on: r.on, to: r.to, source }), source);
+      }
     }
     if (!current()) return;
     if (made.length) {

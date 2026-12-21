@@ -12,13 +12,22 @@ function panel({ on = null, wsl = distro, read, copy, pickFiles } = {}) {
     readClipboard(name, target, current) { calls.push(["read", name]); return read ? read(target, current) : { paths: ["/mnt/c/in/A", "/home/u/B"] }; },
   };
   const root = wsl ? "/home/u/project" : "C:/src";
+  const batches = [];
+  function copyInto(source, to) {
+    calls.push(["copy", source, to]);
+    return copy ? copy(source) : { name: source.split("/").at(-1) };
+  }
   const ops = functionsFrom(src("ops"), {
     window, settings: () => ({ wsl }), wslFiles,
-    copyInto(source, to) { calls.push(["copy", source, to]); return copy ? copy(source) : { name: source.split("/").at(-1) }; },
+    copyInto,
+    copyManyInto(sources, to) {
+      batches.push(sources.length);
+      return sources.map(source => copyInto(source, to));
+    },
     exec(name, args) { calls.push([name, ...args]); return { code: 0, stdout: "true" }; },
     sh(args) { calls.push(["shell", ...args.slice(3)]); return { code: 0, stdout: args[5] }; },
   }, ["perform", "base", "parent", "under", "slashes", "within", "canShare", "canTrash", "canShiftDelete", "wsl",
-      "clipboardFiles", "filesApp", "trashName", "importSources", "join"]);
+      "clipboardFiles", "filesApp", "trashName", "importSources", "addBatch", "join"]);
   const selection = functionsFrom(src("selection"), ops, ["ordered", "outermost", "steps"]);
   const p = view(src("main"), { window, ops, ...selection, pickFiles, notify: n => toasts.push(n),
     spaces: () => [{ active: true, folder: root, machine: on }], focused: () => null, panes: () => [] });
@@ -35,8 +44,19 @@ function panel({ on = null, wsl = distro, read, copy, pickFiles } = {}) {
     p.treeKey({ key, modifiers: { control: true, ...modifiers } }, { ...cx, stop_propagation() { stopped = true; } });
     return stopped;
   };
-  return { p, root, ops, wslFiles, calls, toasts, cx, settle, key, menu };
+  return { p, root, ops, wslFiles, calls, toasts, batches, cx, settle, key, menu };
 }
+
+test("multi-file clipboard imports use a batch on native Windows and WSL", async () => {
+  for (const wsl of [null, distro]) {
+    const from = wsl ? "/mnt/c/src/" : "C:\\src\\";
+    const f = panel({ wsl, read: () => ({ paths: [from + "a", from + "b"] }) });
+    f.key("v");
+    await f.settle();
+    assert.deepEqual(f.batches, [2]);
+    assert.equal(f.toasts.at(-1).title, "Copied 2 items");
+  }
+});
 
 test("WSL file clipboard shortcut sends only outer items in tree order, then pastes into the focused folder", async () => {
   const { p, root, calls, settle, key, toasts } = panel();
