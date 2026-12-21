@@ -425,15 +425,15 @@ export async function importSources(paths, on) {
   return { paths };
 }
 
-// File lists have priority. A Windows screenshot without files yields an
-// imageToken instead. Never read the local clipboard for a remote project.
-export async function clipboardFiles(on) {
+// Only a paste from the local Files panel may authorize saving an image.
+export async function clipboardFiles({ root, on, to }, current, cx) {
   if (!canShare(on)) return { error: "Only folders on this computer can take files from it" };
   try {
-    if (wsl()) return await wslFiles.readClipboard(settings().wsl);
-    if (windows()) {
-      const data = await wslFiles.readWindowsClipboard();
-      if (data.error) return data;
+    if (wsl() || windows()) {
+      if (!absolute(root) || (to !== "" && !plainPath(to))) return { error: "Invalid paste destination." };
+      const distro = settings()?.wsl;
+      const data = await wslFiles.readClipboard(distro, to ? under(root, to) : root, current, cx);
+      if (data.error || distro) return data;
       if (data.cutToken && !data.paths.every(absolute)) return { error: "Invalid clipboard selection." };
       return { ...data, paths: data.paths.filter(absolute) };
     }
@@ -444,13 +444,6 @@ export async function clipboardFiles(on) {
   } catch (e) {
     return { error: String(e?.message ?? e) };
   }
-}
-
-// Only called by the paste handler, never from a shared-state command.
-export async function pasteImage({ root, on, to }, token, current) {
-  if (on || (!windows() && !wsl()) || !absolute(root) || (to !== "" && !plainPath(to)))
-    return { error: "Invalid image destination." };
-  return wslFiles.saveClipboardImage(token, to ? under(root, to) : root, settings()?.wsl, current);
 }
 
 // Runs a request. Resolves with { error }, or with what it made: { name } for a copy,

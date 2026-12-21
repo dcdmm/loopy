@@ -15,7 +15,13 @@ function host(...results) {
     calls.push([cmd, ...args]);
     return results.shift();
   };
-  return { calls, ...functionsFrom(source, { exec }, ["guestPaths", "readClipboard", "writeClipboard"]) };
+  const paste = async () => {
+    calls.push(["paste"]);
+    const result = results.shift();
+    if (result.code !== 0) throw Error("clipboard unavailable");
+    return JSON.parse(result.stdout);
+  };
+  return { calls, ...functionsFrom(source, { exec, paste }, ["guestPaths", "readClipboard", "writeClipboard"]) };
 }
 
 const name = "张’s file 👋 $(echo 'hello') & `x`.txt";
@@ -26,8 +32,7 @@ test("WSL paste translates the entire file-drop list as one selection", async ()
   const h = host(success(JSON.stringify(windows)), fields(linux));
   assert.deepEqual(Array.from((await h.readClipboard(distro)).paths), linux);
   const [read, translate] = h.calls;
-  assert.deepEqual(read.slice(0, -1), ["powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-Command"]);
-  assert.match(read.at(-1), /GetFileDropList/);
+  assert.deepEqual(read, ["paste"]);
   assert.deepEqual(translate.slice(0, 2), ["sh", "-c"]);
   assert.deepEqual(translate.slice(3), ["loopy-paths", "-u", ...windows]);
   assert.ok(!translate[2].includes(name));

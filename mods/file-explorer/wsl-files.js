@@ -1,6 +1,7 @@
 // Windows clipboard files and images, shared by native Windows and WSL. Keep Linux
 // paths inside Files and translate a complete selection before copying.
 import { exec } from "herdr";
+import { paste } from "./paste.js";
 
 const INVALID = "Choose files on a local Windows drive or in the current WSL distribution.";
 // WSL decodes U+F000..U+F01F on its UNC shares, including embedded NUL and LF.
@@ -84,27 +85,6 @@ $data.SetData('${MARK}', $false, [IO.MemoryStream]::new([byte[]]@(1)))
 [System.Windows.Forms.Clipboard]::SetDataObject($data, $true)
 [Console]::Out.Write([Loopy.Clipboard]::GetClipboardSequenceNumber())`;
 
-const READ = CLIPBOARD + `$data = [System.Windows.Forms.Clipboard]::GetDataObject()
-$cut = $null -ne $data -and $data.GetDataPresent('${MARK}', $false)
-$paths = @()
-if (!$cut -and $null -ne $data) { $paths = @($data.GetFileDropList()) }
-if ($cut -or (!$paths.Count -and $null -ne $data -and $data.ContainsImage())) {
-  ${SEQUENCE}
-  $revision = [Loopy.Clipboard]::GetClipboardSequenceNumber()
-  $data = [System.Windows.Forms.Clipboard]::GetDataObject()
-  if (!$revision -or $null -eq $data -or $cut -ne $data.GetDataPresent('${MARK}', $false)) { exit 1 }
-  $paths = @($data.GetFileDropList())
-  if ($cut -and $paths.Count) {
-    $result = @{paths=$paths;cutToken=[string]$revision}
-  } elseif (!$cut -and !$paths.Count -and $data.ContainsImage()) {
-    $result = @{imageToken=[string]$revision}
-  } else { exit 1 }
-  if ($revision -ne [Loopy.Clipboard]::GetClipboardSequenceNumber()) { exit 1 }
-  [Console]::Out.Write((ConvertTo-Json -Compress -InputObject $result))
-} else {
-  [Console]::Out.Write((ConvertTo-Json -Compress -InputObject $paths))
-}`;
-
 // No filenames in PowerShell code or its command line. A counted UTF-8 stream
 // keeps long selections and quotes intact and rejects a truncated pipe.
 const WRITE = CLIPBOARD + `$reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.UTF8Encoding]::new($false,$true))
@@ -121,74 +101,27 @@ export function cutResult(result) {
   return result.code === 0 && revision(cutToken) ? { cutToken } : { error: "The Windows clipboard did not accept the cut." };
 }
 
-export async function readWindowsClipboard() {
+// Only the selected folder is passed to the helper. It must ask again just
+// before saving. Files and cuts use the same read but never request a write.
+export async function readClipboard(distro, directory, current, cx) {
   try {
-    const result = await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", READ], { timeout: 10000 });
-    if (result.code !== 0) throw Error("The Windows clipboard could not be read.");
-    const value = JSON.parse(result.stdout);
-    if (Array.isArray(value)) return { paths: value };
-    if (revision(value?.imageToken) && Object.keys(value).length === 1)
-      return { paths: [], imageToken: value.imageToken };
-    if (!Array.isArray(value?.paths) || !value.paths.length || !revision(value.cutToken)) throw Error(INVALID);
-    return { paths: value.paths, cutToken: value.cutToken };
-  } catch (e) { return { error: String(e.message ?? e) }; }
-}
-
-export async function readClipboard(distro) {
-  const data = await readWindowsClipboard();
-  if (data.error || data.imageToken) return data;
-  const result = await guestPaths(data.paths, distro);
-  if (data.cutToken && result.paths) result.cutToken = data.cutToken;
-  return result;
-}
-
-// Save only after the panel rechecks the active project. The revision binds
-// this read to the original paste. Only the filename crosses Herdr's stdout
-// limit, even when the PNG is larger than 8 MiB.
-const SAVE_IMAGE = CLIPBOARD + `${SEQUENCE}
-if ($revision -ne [Loopy.Clipboard]::GetClipboardSequenceNumber()) { exit 19 }
-$data = [System.Windows.Forms.Clipboard]::GetDataObject()
-if ($null -eq $data -or $data.GetDataPresent('${MARK}', $false) -or $data.GetFileDropList().Count -or !$data.ContainsImage()) { exit 19 }
-$image = $data.GetImage()
-if ($null -eq $image) { exit 18 }
-try {
-  if ($revision -ne [Loopy.Clipboard]::GetClipboardSequenceNumber()) { exit 19 }
-  $temp = [IO.Path]::Combine($folder, '.loopy-paste-' + [guid]::NewGuid().ToString('N') + '.tmp')
-  $stream = [IO.File]::Open($temp, 'CreateNew', 'Write', 'None')
-  try {
-    try { $image.Save($stream, [Drawing.Imaging.ImageFormat]::Png) }
-    finally { $stream.Dispose() }
-    for ($i = 0; $i -lt 10000; $i++) {
-      $name = if ($i) { "image-$i.png" } else { 'image.png' }
-      $target = [IO.Path]::Combine($folder, $name)
-      try { [IO.File]::Move($temp, $target) }
-      catch [IO.IOException] {
-        if ([IO.File]::Exists($target) -or [IO.Directory]::Exists($target)) { continue }
-        throw
-      }
-      $temp = $null
-      [Console]::Out.Write($name)
-      return
-    }
-    exit 17
-  } finally { if ($temp) { [IO.File]::Delete($temp) } }
-} finally { $image.Dispose() }`;
-
-export async function saveClipboardImage(token, directory, distro, current) {
-  if (!revision(token)) return { error: "Invalid image revision." };
-  try {
-    // Translate the existing parent only. No screenshot is staged outside it.
-    const folder = distro ? (await translate([directory], distro, true))[0] : windowsPath(directory, "");
-    if (current && !current()) return { error: "The destination changed." };
-    const literal = folder.replace(/['‘’‚‛]/g, "$&$&");
-    const script = `$folder = '${literal}'; $revision = [uint32]${token}\n${SAVE_IMAGE}`;
-    const result = await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", script], { timeout: 30000 });
-    if (result.code === 19) return { error: "The clipboard changed. Copy the screenshot again." };
-    if (result.code === 17) return { error: "No free image name was found." };
-    const name = result.stdout.trim();
-    if (result.code !== 0 || !/^image(?:-[1-9]\d{0,3})?\.png$/.test(name))
-      return { error: "Could not save the clipboard image as PNG." };
-    return { name };
+    let target = "";
+    try { target = distro ? linuxPath(directory) : windowsPath(directory, ""); }
+    catch { /* File lists can still be pasted into a drive root. */ }
+    const value = await paste(target, distro, current, cx, folder => {
+      if (!target || !folder || (!distro && folder !== target)) return false;
+      try { return windowsPath(folder, distro || "") === folder; }
+      catch { return false; }
+    });
+    if (typeof value?.imageName === "string" && Object.keys(value).length === 1 &&
+        /^image(?:-[1-9]\d{0,3})?\.png$/.test(value.imageName)) return { paths: [], imageName: value.imageName };
+    const paths = Array.isArray(value) ? value : value?.paths;
+    if (!Array.isArray(paths) || !paths.every(p => typeof p === "string" && p && !p.includes("\0"))) throw Error(INVALID);
+    const cut = !Array.isArray(value);
+    if (cut && (!paths.length || !revision(value.cutToken) || Object.keys(value).length !== 2)) throw Error(INVALID);
+    const result = distro ? await guestPaths(paths, distro) : { paths };
+    if (cut && result.paths) result.cutToken = value.cutToken;
+    return result;
   } catch (e) { return { error: String(e.message ?? e) }; }
 }
 

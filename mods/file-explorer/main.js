@@ -1134,17 +1134,14 @@ export default class Files extends View {
     let sources = r.sources ?? [];
     if (r.op === "paste") {
       const cut = this.cut;
-      const got = await ops.clipboardFiles(r.on);
+      const got = await ops.clipboardFiles(r, () => current() && cut === this.cut, cx);
       if (!current() || cut !== this.cut) return;
       if (got.error) return notify({ title: "Couldn't paste", body: got.error, level: "error" });
       if (cut?.token && got.cutToken === cut.token) return this.pasteCut(cut, r, got, context, cx);
       this.cut = null;
-      if (!got.paths.length && got.imageToken) {
-        const saved = await ops.pasteImage(r, got.imageToken, current);
-        if (!current()) return;
-        if (saved.error) return notify({ title: "Couldn't paste image", body: saved.error, level: "error" });
+      if (got.imageName) {
         this.last = null;
-        this.made(ops.join(r.to, saved.name), false);
+        this.made(ops.join(r.to, got.imageName), false);
         this.refresh(cx, true);
         cx.notify();
         return;

@@ -1,0 +1,92 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFile, execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, win32 } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
+
+const wsl = process.platform === "linux" && process.env.WSL_DISTRO_NAME;
+const enabled = process.env.LOOPY_TEST_WSL_INTEROP === "1" && (wsl || process.platform === "win32");
+const source = new URL("../mods/file-explorer/clipboard.cs", import.meta.url);
+
+// Replace the entire native clipboard boundary before compiling. Each invocation
+// uses a separate gate whose name selects an in-memory WinForms data object.
+const fixture = String.raw`
+    static string Gate = Environment.GetCommandLineArgs()[1];
+    static string Mode = Path.GetFileName(Gate);
+    static uint Revision() {
+        return Mode == "changed" && File.Exists(Path.Combine(Gate, "go")) ? 518u : 517u;
+    }
+    static DataObject Snapshot() {
+        var data = new DataObject();
+        var bitmap = new Bitmap(7, 5);
+        bitmap.SetPixel(3, 2, Color.Red);
+        data.SetImage(bitmap);
+        if (Mode == "files" || Mode == "cut")
+            data.SetFileDropList(new System.Collections.Specialized.StringCollection { @"C:\图 'a'.png" });
+        if (Mode == "cut" || Mode == "incomplete")
+            data.SetData("Loopy.Files.Cut", false, new MemoryStream());
+        return data;
+    }
+`;
+
+test("compiled clipboard reader prioritizes files and only publishes approved, unchanged screenshots",
+  { skip: !enabled }, async t => {
+    const simulated = readFileSync(source, "utf8").replace(/\/\/ Begin clipboard access[\s\S]*?\/\/ End clipboard access/, fixture);
+    assert.ok(simulated.includes(fixture));
+    assert.doesNotMatch(simulated, /\bClipboard\b|DllImport|user32|GetClipboardSequenceNumber|Process\.Start/);
+
+    const root = mkdtempSync(join(tmpdir(), "loopy-clipboard-"));
+    t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+    const windows = wsl ? execFileSync("wslpath", ["-w", root], { encoding: "utf8" }).trim() : root;
+    const framework = wsl ? "/mnt/c/Windows" : process.env.SystemRoot;
+    const compiler = ["Framework64", "Framework"].map(name =>
+      join(framework, "Microsoft.NET", name, "v4.0.30319", "csc.exe")).find(existsSync);
+    assert.ok(compiler, "Missing .NET Framework compiler");
+    const options = { cwd: root, timeout: 20000, encoding: "utf8", windowsHide: true };
+    writeFileSync(join(root, "mock.cs"), "\ufeff" + simulated);
+    execFileSync(compiler, ["/nologo", "/reference:System.Drawing.dll", "/reference:System.Windows.Forms.dll",
+      "/reference:System.Web.Extensions.dll", "/out:" + win32.join(windows, "mock.exe"), win32.join(windows, "mock.cs")], options);
+    if (wsl) chmodSync(join(root, "mock.exe"), 0o700);
+
+    const folder = "图 'paste' $", dest = join(root, folder);
+    mkdirSync(dest);
+    async function run(mode, code = 0) {
+      const gate = join(root, mode), ready = join(gate, "ready"), before = readdirSync(dest);
+      mkdirSync(gate);
+      const result = promisify(execFile)(join(root, "mock.exe"),
+        [win32.join(windows, mode), win32.join(windows, folder)], options)
+        .then(output => ({ ...output, code: 0 }), error => error);
+      while (!existsSync(ready)) {
+        if (await Promise.race([sleep(10), result])) break;
+      }
+      if (existsSync(ready)) {
+        assert.equal(readFileSync(ready, "utf8"), win32.join(windows, folder));
+        assert.deepEqual(readdirSync(dest), before);
+        writeFileSync(join(gate, mode === "deny" ? "stop" : "go"), "");
+      }
+      const reply = await result;
+      assert.equal(reply.code, code, reply.message || reply.stderr);
+      assert.equal(existsSync(ready), !["files", "cut", "incomplete"].includes(mode));
+      if (code) assert.deepEqual(readdirSync(dest), before);
+      else return JSON.parse(reply.stdout);
+    }
+    const paths = ["C:\\图 'a'.png"];
+    assert.deepEqual(await run("files"), paths);
+    assert.deepEqual(await run("cut"), { paths, cutToken: "517" });
+    await run("incomplete", 1);
+    await run("deny", 20);
+    await run("changed", 19);
+    assert.deepEqual(await run("first"), { imageName: "image.png" });
+    const png = readFileSync(join(dest, "image.png"));
+    assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [7, 5]);
+    writeFileSync(join(dest, "image-1.png"), "keep");
+    mkdirSync(join(dest, "image-2.png"));
+    assert.deepEqual(await run("next"), { imageName: "image-3.png" });
+    assert.deepEqual(readFileSync(join(dest, "image.png")), png);
+    assert.equal(readFileSync(join(dest, "image-1.png"), "utf8"), "keep");
+    assert.deepEqual(readdirSync(dest).sort(), ["image-1.png", "image-2.png", "image-3.png", "image.png"]);
+  });
