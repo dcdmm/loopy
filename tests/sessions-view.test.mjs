@@ -19,7 +19,8 @@ function fixture(read, storage = new Map(), prepareJump) {
   cx.stop_propagation = () => {};
   const timers = new Set(), nodes = new Map(), inputEvents = {}, requests = [], launches = [], jumps = [], terminals = [];
   const down = new Map();
-  let hover;
+  const labels = [];
+  let hover, over;
   let where = { key: "wsl", wsl: "Ubuntu", cwd: first.cwd }, query = "", pick, right, wheel;
   cx.timer.after = (delay, action) => {
     const task = { delay, action, cancel: () => timers.delete(task) };
@@ -39,6 +40,8 @@ function fixture(read, storage = new Map(), prepareJump) {
       if (method === "on_item_secondary_click") right = args[0];
       if (method === "on_scroll_wheel" && id === "sessions-viewport") wheel = args[0];
       if (method === "on_mouse_move" && id === "sessions-viewport") hover = args[0];
+      if (method === "on_hover" && id === "sessions-viewport") over = args[0];
+      if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
       if (method === "on_mouse_down" && args[0] === "left") down.set(id, args[1]);
       return el;
     } });
@@ -55,7 +58,7 @@ function fixture(read, storage = new Map(), prepareJump) {
     read: (_, req) => { requests.push(req); return read?.(req) ?? (req.op === "list" ? result : req.op === "resume" ?
       { ready: true } : { total: 1, messages: [{ role: "user", text: req.id }] }); },
     InputState: { new: () => input }, Input: { new: element }, theme: () => ({}),
-    VirtualListScrollHandle: { new: () => scroll }, Scrollbar: { vertical: element },
+    VirtualListScrollHandle: { new: () => scroll }, Scrollbar: { vertical: element }, Popup: { new: element },
     v_virtual_list: (_, n, keyHeight, key, render) => {
       assert.equal(keyHeight.length, n);
       assert.equal(render({ start: 0, end: n }).length, n);
@@ -65,12 +68,17 @@ function fixture(read, storage = new Map(), prepareJump) {
     v_flex: element, h_flex: element, div: element, image: element, svg: element,
   });
   mod.init({}, cx);
-  const paint = () => { nodes.clear(); mod.render(cx); };
+  const paint = () => { labels.length = 0; nodes.clear(); mod.render(cx); };
   const click = (id, count = 1) => { nodes.get(id)({ click_count: count }, cx); paint(); };
   const pointer = y => ({ bounds: { height: scroll.height * 2, width: 500 }, local_position: { x: 70, y: y * 2 } });
   return { mod, paint, click, pick: key => pick(key, cx), expire, settle, input, requests, jumps, launches, nodes, timers, terminals,
     move(to) { where = to; }, right(key) { right(key, {}, cx); paint(); },
-    hover(y) { hover(pointer(y), cx); },
+    labels, hover(y) { hover(pointer(y), cx); }, leave() { over(false, cx); },
+    wheel(y, offset, deferred = false) {
+      if (deferred) wheel(pointer(y), cx);
+      scroll.offset = () => ({ y: offset });
+      if (!deferred) wheel(pointer(y), cx);
+    },
     press(y) { down.get("sessions-viewport")(pointer(y), cx); },
     pressDetails(count) { down.get("session-details")({ click_count: count }, cx); },
     scrollTo(y) { scroll.offset = () => ({ y }); wheel({}, cx); } };
@@ -426,6 +434,74 @@ test("a double-click over the new split resumes the clicked row without activati
   assert.equal(f.mod.done.size, 0);
   f.pressDetails(1); f.click("session-mark");
   assert.equal(f.mod.done.size, 1);
+  f.mod.close();
+});
+
+test("sliding across rows changes the visible card without clicks or waiting for a previous read", async () => {
+  const rows = [first, second, { ...first, id: "third", key: "three", title: "third" }];
+  const page = pending(), batch = pending();
+  const f = fixture(req => req.op === "list" ? { rows } : req.op === "latest" ? batch.promise :
+    req.op === "preview" && req.key === first.key ? page.promise : undefined);
+  f.paint(); await f.settle(); f.paint();
+  f.hover(15); f.paint(); f.expire();
+  f.hover(60); f.paint(); f.expire();
+  f.hover(103); f.paint(); f.expire();
+  assert.equal(f.mod.hoverKey, "three");
+  assert.equal(f.labels.filter(s => s === "third").length, 2);
+  assert.equal(f.mod.preview, null);
+  assert.deepEqual(f.requests.filter(r => r.op === "preview").map(r => r.key), ["one"]);
+  assert.equal(f.requests.filter(r => r.op === "latest").length, 1);
+  page.resolve({ total: 1, messages: [{ role: "assistant", text: "old message" }] });
+  batch.resolve({ latest: { one: { role: "assistant", text: "old message" },
+    three: { role: "assistant", text: "newest message" } } });
+  await f.settle(); f.paint();
+  assert.deepEqual(f.requests.filter(r => r.op === "preview").map(r => r.key), ["one", "three"]);
+  assert.ok(f.labels.includes("newest message"));
+  assert.ok(!f.labels.includes("old message"));
+  f.leave(); f.paint();
+  assert.equal(f.mod.hoverKey, null);
+  assert.ok(!f.labels.includes("newest message"));
+  assert.deepEqual(f.jumps, []);
+  assert.deepEqual(f.launches, []);
+  f.mod.close();
+});
+
+test("wheel follows a fixed pointer immediately and corrects deferred layout without warming skipped rows", async () => {
+  const rows = Array.from({ length: 12 }, (_, i) => ({ ...first, key: String(i), id: String(i) }));
+  const f = fixture(req => req.op === "list" ? { rows } : { latest: {} });
+  f.paint(); await f.settle(); f.paint();
+  f.hover(16);
+  for (const i of [1, 2, 3, 8, 5, 4, 0]) {
+    f.wheel(16, i * 44);
+    assert.equal(f.mod.hoverKey, String(i));
+    f.expire(); await f.settle(); f.paint();
+    assert.equal(f.mod.hoverKey, String(i));
+  }
+  f.wheel(16, 44, true); f.wheel(16, 88, true); f.expire();
+  assert.equal(f.mod.hoverKey, "2");
+  f.wheel(16, 132, true); f.hover(60); f.expire();
+  assert.equal(f.mod.hoverKey, "4");
+  f.wheel(16, 44); f.leave(); f.expire();
+  assert.equal(f.mod.hoverKey, null);
+  assert.equal(f.mod.preview, null);
+  assert.ok(f.requests.every(req => ["list", "latest"].includes(req.op)));
+  assert.deepEqual(f.launches, []);
+  assert.deepEqual(f.jumps, []);
+  f.mod.close();
+});
+
+test("hovering a new row uses the open preview area, then restores the clicked conversation", async () => {
+  const f = fixture(req => req.op === "latest" ? { latest: { two: { role: "assistant", text: "next answer" } } } : undefined);
+  f.paint(); await f.settle(); f.paint();
+  f.pick(first.key); await f.settle(); f.paint();
+  const clicked = f.mod.preview;
+  f.hover(60); f.expire(); await f.settle(); f.paint();
+  assert.ok(f.labels.includes("next answer"));
+  assert.ok(!f.nodes.has("session-resume"));
+  f.leave(); f.paint();
+  assert.equal(f.mod.preview, clicked);
+  assert.ok(f.nodes.has("session-resume"));
+  assert.deepEqual(f.launches, []);
   f.mod.close();
 });
 

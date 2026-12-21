@@ -1,7 +1,7 @@
 // History loads only in the visible stack child. Rename events use the
 // separate identity check in names.js without loading the conversation list.
 import { View, div, image, svg } from "gpui-kit";
-import { h_flex, v_flex, Input, InputState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
+import { h_flex, v_flex, Input, InputState, Popup, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { checking, props, theme } from "herdr";
 import { NameObserver, savedNames } from "./names.js";
 import { agents, identities, launch, liveRows, localTerminals, location, prepareJump, read, reference } from "./reader.js";
@@ -334,12 +334,13 @@ export default class Sessions extends View {
   }
 
   queueMessages(cx, delay = 15) {
-    if (this.mode !== "history" || this.closed || this.expanded || !this.rows.length) return;
+    if (this.closed || this.reading || this.expanded || !this.rows.length) return;
+    if (this.mode === "recent" && (!this.hoverKey || this.snippetTimer)) return;
     this.snippetTimer?.cancel();
     const ticket = this.generation;
     this.snippetTimer = cx.timer.after(delay, cx => {
       this.snippetTimer = null;
-      if (!this.current(ticket) || this.reading || this.expanded) return;
+      if (!this.current(ticket) || this.reading || this.expanded || (this.mode === "recent" && !this.hoverKey)) return;
       const rows = visibleMessages(this.rows, this.heights, this.scroll, this.snippets);
       if (!rows.length) return;
       this.reading = true;
@@ -373,36 +374,76 @@ export default class Sessions extends View {
     }
   }
 
-  cancelHover() {
+  cancelHover(cx) {
     this.hoverTimer?.cancel();
+    this.wheelTimer?.cancel();
+    this.wheelTimer = this.wheelEvent = this.waitingRow = null;
+    if (this.hoverKey && cx) cx.notify();
     this.hoverTimer = this.hoverKey = null;
   }
 
-  hoverRow(event, cx) {
-    if (this.mode !== "recent" || this.query || this.starting || event.pressed_button) return;
+  wheel(event, cx) {
+    if (this.mode !== "recent") return this.queueMessages(cx, 90);
+    if (this.query) return;
+    if (!event.local_position) return this.cancelHover(cx);
+    // Herdr normally updates the offset before we receive the event.
+    // Follow it immediately, then recheck once after any deferred layout.
+    this.hoverRow(event, cx, true);
+    this.wheelEvent = event;
+    if (this.wheelTimer) return;
+    this.wheelTimer = cx.timer.after(16, cx => {
+      const latest = this.wheelEvent;
+      this.wheelTimer = this.wheelEvent = null;
+      this.hoverRow(latest, cx);
+    });
+  }
+
+  hoverRow(event, cx, scrolling = false) {
+    if (this.mode !== "recent" || this.query || event.pressed_button) return;
+    if (this.wheelTimer) this.wheelEvent = event;
     const row = this.pointerRow(event);
-    if (row?.key === this.hoverKey) return;
-    this.cancelHover();
-    if (!row || row.key === this.preview?.row.key) return;
-    this.hoverKey = row.key;
+    if (!row || row.key === this.preview?.row.key) return this.cancelHover(cx);
+    const offset = this.scroll.offset().y;
+    const changed = row.key !== this.hoverKey || offset !== this.hoverOffset;
+    if (!changed && !scrolling && this.hoverTimer) return;
+    this.hoverTimer?.cancel();
+    this.hoverTimer = this.waitingRow = null;
+    // Drawing a row never waits on a subprocess. Read nearby summaries in
+    // one batch and keep the full page read for a stationary pointer.
+    if (changed) {
+      this.hoverKey = row.key;
+      this.hoverOffset = offset;
+      cx.notify();
+      if (!this.snippets.has(row.key)) this.queueMessages(cx, 0);
+    }
+    if (scrolling || this.wheelTimer) return;
     const ticket = this.generation;
-    this.hoverTimer = cx.timer.after(100, cx => {
-      if (!this.current(ticket) || this.hoverKey !== row.key ||
-          this.prefetch || this.menu || this.starting) return;
-      if (this.live.has(row.key)) {
-        if (this.warmJump) return;
-        const check = this.warmJump = prepareJump(this.where, identities(localTerminals()));
-        cx.spawn(async () => {
-          await check.task;
-          if (this.warmJump === check) this.warmJump = null;
-        });
-        return;
-      }
-      const task = this.prefetch = this.page(row);
+    this.hoverTimer = cx.timer.after(160, cx => this.warmRow(row, ticket, cx));
+  }
+
+  warmRow(row, ticket, cx) {
+    if (!this.current(ticket) || this.hoverKey !== row.key || this.menu || this.starting) return;
+    if (this.live.has(row.key)) {
+      if (this.warmJump) return;
+      const check = this.warmJump = prepareJump(this.where, identities(localTerminals()));
       cx.spawn(async () => {
-        try { await task; } catch { /* Retry on click. */ }
-        finally { if (this.prefetch === task) this.prefetch = null; }
+        await check.task;
+        if (this.warmJump === check) this.warmJump = null;
       });
+      return;
+    }
+    if (this.prefetch) {
+      this.waitingRow = row;
+      return;
+    }
+    const task = this.prefetch = this.page(row);
+    cx.spawn(async cx => {
+      try { await task; } catch { /* Retry on click. */ }
+      if (this.prefetch !== task) return;
+      this.prefetch = null;
+      const next = this.waitingRow;
+      this.waitingRow = null;
+      if (next && next !== row) this.warmRow(next, ticket, cx);
     });
   }
 
@@ -425,7 +466,7 @@ export default class Sessions extends View {
   }
 
   pressRow(event, cx) {
-    this.cancelHover();
+    this.cancelHover(cx);
     this.pressed = null;
     if (this.starting) return;
     const row = this.pointerRow(event);
@@ -597,7 +638,7 @@ export default class Sessions extends View {
     if (row.group) return h_flex().h(GROUP_HEIGHT).items_center().px(10).gap(9)
       .child(div().text_size(12).text_color(t.muted).font_semibold().child(row.group))
       .child(div().flex_1().h(1).bg(t.border));
-    const active = (this.menu?.row.key || this.starting || this.preview?.row.key) === row.key;
+    const active = (this.menu?.row.key || this.hoverKey || this.starting || this.preview?.row.key) === row.key;
     const live = this.live.get(row.key);
     const folder = row.cwd.split(/[\\/]/).filter(Boolean).pop() || row.cwd;
     const history = this.mode === "history";
@@ -636,17 +677,34 @@ export default class Sessions extends View {
         cx => this.mark(row, cx)));
   }
 
-  list(t) {
+  // Keep the list geometry fixed while browsing. If a full preview is
+  // already open, borrow its space until the pointer leaves the list.
+  glance(t, row, docked) {
+    const last = this.snippets.get(row.key);
+    const name = this.live.get(row.key)?.name || this.aliases[sessionId(row)] || row.title;
+    const text = last && last.text !== name ? (last.role === "user" ? "You · " : "") + last.text : "";
+    return v_flex().id("session-glance").gap(6).p(12).border_color(t.border)
+      .when(docked, el => el.flex_1().min_h(0).border_t(1).overflow_hidden())
+      .when(!docked, el => el.w(316).rounded(8).border_1().bg(t.popover).shadow_md())
+      .child(h_flex().gap(6).items_center().flex_none()
+        .child(logo(row.agent, t))
+        .child(div().min_w(0).flex_1().truncate().text_color(t.foreground).font_semibold().text_size(13).child(name)))
+      .when(!!text, el => el.child(div().max_h(docked ? 180 : 72).overflow_hidden()
+        .whitespace_normal().text_size(12.5).line_height("18px").text_color(t.muted).child(text)))
+      .child(div().truncate().text_size(11.5).text_color(t.dim).child(row.cwd));
+  }
+
+  list(t, glance) {
     const rows = this.rows;
     const empty = this.loading ? (this.query ? "Searching…" : "Loading…")
       : this.error ? "" : this.query ? "No matching sessions" : "No sessions";
     return v_flex().flex_1().min_h(0).px(5)
       .child(div().id("sessions-viewport").relative().flex_1().min_h(0)
         .on_size_change((_size, cx) => this.queueMessages(cx))
-        .on_hover(inside => { if (!inside) this.cancelHover(); })
+        .on_hover((inside, cx) => { if (!inside) this.cancelHover(cx); })
         .on_mouse_move((e, cx) => this.hoverRow(e, cx))
         .on_mouse_down("left", (e, cx) => this.pressRow(e, cx))
-        .on_scroll_wheel((_e, cx) => { this.cancelHover(); this.queueMessages(cx, 90); })
+        .on_scroll_wheel((e, cx) => this.wheel(e, cx))
         .on_mouse_up("left", (_e, cx) => this.queueMessages(cx))
         .when(!rows.length, el => el.child(div().px(10).pt(14).text_size(12).text_color(t.dim).child(empty)))
         .when(rows.length > 0, el => el.child(div().absolute().inset_0()
@@ -656,11 +714,19 @@ export default class Sessions extends View {
             .on_item_secondary_click((key, _e, cx) => {
               const index = rows.findIndex(r => r.key === key);
               if (index < 0 || rows[index].group || this.starting) return;
+              this.cancelHover();
               const y = this.heights.slice(0, index + 1).reduce((n, h) => n + h, 0) - this.scroll.offset().y;
               this.menu = { row: rows[index], top: Math.max(0, Math.min(y - 5, this.scroll.viewport_size().height - 66)) };
               cx.notify();
             })))
           .child(Scrollbar.vertical("session-list").viewport_from_layout().absolute().inset_0()))
+        .when(!!glance && !this.preview, el => {
+          const index = rows.indexOf(glance);
+          const middle = this.heights.slice(0, index).reduce((n, h) => n + h, 0) + ROW_HEIGHT / 2;
+          return el.child(div().absolute().right(-12).top(middle - this.scroll.offset().y)
+            .child(Popup.new("sessions-glance", div().size(1)).anchor("left_center")
+              .content(this.glance(t, glance, false))));
+        })
         .when(!!this.menu, el => el.child(this.contextMenu(t))))
       .when(!!this.more && !this.loading && (this.mode === "history" || !!this.query), el => el.child(button(t, "session-more", "Show more", cx => {
         if (!this.loading) { this.load(cx); cx.notify(); }
@@ -725,11 +791,12 @@ export default class Sessions extends View {
     if (!this.where) return div();
     if (this.where.remote) return div().p(14).text_size(12).text_color(t.muted).child("Select a local project to browse sessions.");
     this.observe(cx);
+    const glance = !this.menu && !this.expanded && this.hoverKey && this.rows.find(r => r.key === this.hoverKey);
     return v_flex().id("loopy-sessions").size_full().min_h(0).min_w(0).text_size(12.5).text_color(t.foreground)
       .child(this.header(t))
       .when(!this.expanded, el => el.child(this.filters(t)))
       .when(!!this.error, el => el.child(div().px(12).py(5).text_size(12).text_color(t.blocked).child(this.error)))
-      .when(!this.expanded, el => el.child(this.list(t)))
-      .when(!!this.preview?.visible, el => el.child(this.details(t)));
+      .when(!this.expanded, el => el.child(this.list(t, glance)))
+      .when(!!this.preview?.visible, el => el.child(glance ? this.glance(t, glance, true) : this.details(t)));
   }
 }
