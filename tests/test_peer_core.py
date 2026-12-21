@@ -1,0 +1,182 @@
+"""Opt in with LOOPY_TEST_HC=1. Only Python stand-ins run inside the test core."""
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import uuid
+
+
+HERE = Path(__file__).resolve()
+TOOL = HERE.parents[1] / "mods/loopy-sessions/peers.py"
+PYTHON_FLAGS = ("-I", "-B", "-S", "-X", "utf8")
+
+
+def publish(name, data):
+    pending = name.with_suffix(".tmp")
+    pending.write_text(json.dumps(data), encoding="utf-8")
+    pending.replace(name)
+
+
+def wait_for(check, timeout=10):
+    until = time.monotonic() + timeout
+    while time.monotonic() < until:
+        value = check()
+        if value:
+            return value
+        time.sleep(0.05)
+    raise TimeoutError(f"Timed out waiting for {check}")
+
+
+def report(agent, state):
+    print(f"\033]7501;state={state}:app={agent}\007", end="", flush=True)
+
+
+def receive():
+    # Enter submits a paste. Embedded newlines in the instructions and
+    # request must reach the same user message, even across PTY reads.
+    data = bytearray()
+    while True:
+        char = os.read(0, 1)
+        if not char:
+            raise EOFError()
+        if char in (b"\r", b"\n") and data.endswith(b"\033[201~"):
+            return data.removeprefix(b"\033[200~").removesuffix(b"\033[201~").decode()
+        data.extend(char)
+
+
+def fixture(agent, session):
+    import tty
+
+    home = Path.cwd()
+    if (not session.startswith("loopy-test-") or session != os.environ.get("HC_SESSION")
+            or home != Path.home() or home.name != session or not os.environ.get("HC_TERMINAL_ID")):
+        raise RuntimeError("Refusing to run outside the disposable core")
+    tty.setraw(0)
+    print("\033[?2004h", end="", flush=True)
+    report(agent, "idle")
+    publish(home / f"{agent}.json", os.environ["HC_TERMINAL_ID"])
+    if agent == "codex":
+        for action in ("list", "send", "ask"):
+            request = home / f"{action}.request"
+            wait_for(request.exists, 60)
+            args = json.loads(request.read_text())
+            # Inherit the caller's actual terminal identity. Never inject it
+            # into the environment of a tool running outside the terminal.
+            run = subprocess.run([Path(sys.executable).resolve(), *PYTHON_FLAGS, TOOL, *args],
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=45)
+            publish(home / f"{action}.result", [run.returncode, run.stdout, run.stderr])
+    else:
+        sid = str(uuid.uuid4())
+        log = home / ".pi/agent/sessions/project" / f"day_{sid}.jsonl"
+        log.parent.mkdir(parents=True)
+        with log.open("x", encoding="utf-8") as stream:
+            print(json.dumps({"type": "session", "id": sid, "cwd": str(home)}), file=stream)
+            for state in ("idle", "done"):
+                message = receive()
+                report("pi", "working")
+                time.sleep(0.15)
+                for role, content in (("user", message), ("assistant", "公开答复 " + uuid.uuid4().hex)):
+                    print(json.dumps({"type": "message", "message": {"role": role, "content": content}}),
+                          file=stream, flush=True)
+                report("pi", state)
+    signal.pause()
+
+
+@unittest.skipUnless(sys.platform.startswith("linux") and os.environ.get("LOOPY_TEST_HC") == "1",
+                     "requires Linux and LOOPY_TEST_HC=1")
+class PeerCoreTest(unittest.TestCase):
+    def cli(self, *args):
+        run = subprocess.run([self.hc, *args], cwd=self.home, env=self.env, stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=15)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return json.loads(run.stdout)
+
+    def verify_core(self):
+        self.assertTrue(self.core_id and any(
+            self.core_id in path.read_text() for path in (self.home / "state").rglob("core.json")
+        ), "Refusing to control an unverified core")
+
+    def stop(self):
+        self.verify_core()
+        self.cli("server", "stop", "--json")
+
+    def setUp(self):
+        binary = shutil.which("hc")
+        self.assertIsNotNone(binary, "Install hc to run this optional test")
+        self.hc = Path(binary).absolute()
+        scratch = tempfile.TemporaryDirectory(prefix="loopy-test-", dir="/tmp")
+        self.addCleanup(scratch.cleanup)
+        self.home = Path(scratch.name)
+        # No inherited HC_SOCKET, login environment or agent store overrides.
+        self.env = {"HOME": str(self.home), "HC_SESSION": self.home.name,
+                    "PATH": f"{self.hc.parent}:/usr/bin:/bin", "LANG": "C.UTF-8", "SHELL": "/bin/sh"}
+        for field in ("STATE", "CONFIG", "DATA", "CACHE", "RUNTIME"):
+            path = self.home / field.lower()
+            path.mkdir(mode=0o700)
+            self.env[f"XDG_{field}_" + ("DIR" if field == "RUNTIME" else "HOME")] = str(path)
+        state = self.cli("server", "start", "--json")
+        self.core_id = state["core"]["id"]
+        self.verify_core()
+        self.assertEqual(state["live"], 0)
+        self.addCleanup(self.stop)
+
+    def launch(self, agent):
+        fake = self.home / agent
+        fake.symlink_to(sys.executable)
+        self.cli("run", "--bg", "--no-parent", "--cwd", self.home, "--json", "--",
+                 fake, *PYTHON_FLAGS, HERE, "--fixture", agent, self.home.name)
+        ready = self.home / f"{agent}.json"
+        wait_for(ready.exists)
+        address = json.loads(ready.read_text())
+        term = self.idle(address)
+        self.assertFalse(term.get("parent"))
+        fg_pid = (term.get("foreground") or {}).get("pid") or term["pid"]
+        return f"{address}.{agent}.{term['pid']}.{term['created_ms']}.{fg_pid}"
+
+    def idle(self, address):
+        def check():
+            term = self.cli("get", "--json", address)
+            return term if (term.get("status") or {}).get("state") == "idle" else None
+        return wait_for(check)
+
+    def call(self, source, action, *args):
+        publish(self.home / f"{action}.request", [source, action, *args])
+        result = self.home / f"{action}.result"
+        wait_for(result.exists, 50)
+        code, stdout, stderr = json.loads(result.read_text())
+        self.assertEqual(code, 0, stderr)
+        return json.loads(stdout)
+
+    def test_list_send_and_ask_independent_agents(self):
+        source, target = self.launch("codex"), self.launch("pi")
+        listing = self.call(source, "list")
+        self.assertEqual(listing["self"]["ref"], source)
+        self.assertEqual([p["ref"] for p in listing["peers"]], [target])
+
+        sent = self.call(source, "send", target, "--", "仅通知，不用回复")
+        self.assertTrue(sent["delivered"])
+        log, = (self.home / ".pi/agent/sessions/project").glob("*.jsonl")
+        wait_for(lambda: len(log.read_text().splitlines()) == 3)
+        self.idle(target.split(".")[0])
+        reply = self.call(source, "ask", target, "--", "请给出检查结果")
+        first, old, question, final = [json.loads(s)["message"] for s in log.read_text().splitlines()[1:]]
+        self.assertIn("仅通知，不用回复", first["content"])
+        self.assertIn("请给出检查结果", question["content"])
+        self.assertRegex(reply["request"], r"^[0-9a-f]{32}$")
+        self.assertIn(f"[Loopy request {reply['request']}]", question["content"])
+        self.assertEqual((reply["from"], reply["to"]), (sent["to"], sent["from"]))
+        self.assertNotEqual(reply["answer"], old["content"])
+        self.assertEqual(reply["answer"], final["content"])
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--fixture"]:
+        fixture(*sys.argv[2:])
+    else:
+        unittest.main()

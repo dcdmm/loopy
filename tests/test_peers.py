@@ -10,6 +10,7 @@ from unittest.mock import patch
 MOD = Path(__file__).resolve().parents[1] / "mods/loopy-sessions"
 with patch.object(sys, "path", [str(MOD), *sys.path]):
     import peers
+    import peer_result
 
 
 def terminal(address, agent, state="idle"):
@@ -27,6 +28,7 @@ class PeerTests(unittest.TestCase):
         self.source = "t1.codex.135.1002.146"
         self.target = "t2.pi.135.1002.146"
         self.calls = []
+        self.wait = dict(status="done", terminal="t2", turn=8, reason="status", ended=True)
         for change in (patch.dict(os.environ, HC_TERMINAL_ID="t1"), patch.object(peers, "core", self.core)):
             change.start()
             self.addCleanup(change.stop)
@@ -39,6 +41,9 @@ class PeerTests(unittest.TestCase):
             return {"terminals": [dict(address=t["address"], agent=t["status"]["app"],
                                        state=t["state"], status=t["status"]["state"]) for t in self.terms.values()]}
         if args[0] == "send":
+            if "--wait" in args:
+                self.terms["t2"]["turn"] = self.wait["turn"]
+                return {"turn": 7, "started": True, "wait": dict(self.wait)}
             return {"turn": 7, "status": "idle", "started": True}
         self.fail(args)
 
@@ -109,3 +114,42 @@ class PeerTests(unittest.TestCase):
             with self.assertRaisesRegex(peers.PeerError, "unconfirmed"):
                 peers.send(self.source, self.target, "check")
         self.assertEqual(fake.call_count, 3)
+
+    def test_ask_returns_one_recorded_answer_without_a_second_terminal_send(self):
+        with patch.object(peer_result, "answer", side_effect=[None, "result"]) as answer, \
+                patch.object(peers.time, "sleep"):
+            reply = peers.ask(self.source, self.target, "question")
+        self.assertEqual((reply["from"], reply["to"], reply["answer"]), ("t2", "t1", "result"))
+        self.assertEqual(answer.call_args.args[1:3], ("pi", reply["request"]))
+        packet, = [a for a in self.calls if a[0] == "send"]
+        self.assertIn("--wait", packet)
+        self.assertIn("--if", packet)
+        self.assertIn(f"[Loopy request {reply['request']}]", packet[-1])
+        self.assertTrue(packet[-1].endswith("question"))
+
+    def test_blocked_early_or_wrong_turn_does_not_expose_history(self):
+        for field, value in (("terminal", "t9"), ("turn", 9), ("reason", "timeout"),
+                             ("reason", "message"), ("status", "blocked"), ("status", "working")):
+            self.terms["t2"]["turn"] = 7
+            with patch.dict(self.wait, {field: value}), patch.object(peer_result, "answer") as answer:
+                with self.assertRaises(peers.PeerError):
+                    peers.ask(self.source, self.target, "question")
+                answer.assert_not_called()
+
+    def test_cannot_return_results_to_a_different_source_or_reuse_a_done_turn(self):
+        self.terms["t2"]["status"]["state"] = "done"
+        with self.assertRaises(peers.PeerError):
+            peers.ask(self.source, self.target, "question", completed_turn=6)
+        def race(*args):
+            self.terms["t1"]["foreground"]["pid"] += 1
+            return "private"
+        with patch.object(peer_result, "answer", race), self.assertRaisesRegex(peers.PeerError, "changed"):
+            peers.ask(self.source, self.target, "question", completed_turn=7)
+        packet, = [a for a in self.calls if a[0] == "send"]
+        self.assertNotIn("--force", packet)
+
+    def test_missing_log_never_falls_back_to_terminal_screen_or_retries(self):
+        with patch.object(peer_result, "answer", return_value=None), patch.object(peers.time, "sleep"), \
+                self.assertRaisesRegex(peers.PeerError, "recorded"):
+            peers.ask(self.source, self.target, "question")
+        self.assertEqual([a[0] for a in self.calls if a[0] != "get"], ["send"])

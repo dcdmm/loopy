@@ -9,6 +9,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 
 if __name__ == "__main__":
     sys.path.append(os.path.dirname(os.path.abspath(__file__)))
@@ -129,21 +130,30 @@ def validate_text(text):
         raise PeerError("Use 1 to 8,000 characters without terminal control codes.")
 
 
-def pair(source, target, text):
+def pair(source, target, text, completed_turn=None):
     validate_text(text)
     _, me = caller(source)
     if target.partition(".")[0] == me["address"]:
         raise PeerError("Choose a different terminal.")
     term, peer = resolve(target)
-    if peer["state"] != "idle":
+    if completed_turn is not None:
+        # A viewed "done" can persist until the next user message. Never
+        # infer consent from a status badge. Only accept the exact finished
+        # turn selected in the delegate dialog.
+        if completed_turn < 0 or peer["state"] != "done" or term.get("turn") != completed_turn:
+            raise PeerError("The selected completed turn changed. Nothing sent.")
+    elif peer["state"] != "idle":
         raise PeerError("The recipient is not idle. Nothing sent.")
     return me, term, peer
 
 
-def deliver(peer, body):
-    # The core checks readiness again after any draft hold. A timeout can
-    # mean delivered, so do not fall back to keys or retry a failed call.
-    reply = core("send", "--json", "--if", "idle", "--", peer["address"], body, timeout=80)
+def deliver(peer, body, *, wait=False):
+    # hc has an atomic idle guard but no --if done. A completed turn
+    # requires the separate, explicit check in pair. Never force a prompt,
+    # fall back to keys, or retry a failed call.
+    guard = ["--if", "idle"] if peer["state"] == "idle" else []
+    options = ["--wait", "--timeout", "180"] if wait else []
+    reply = core("send", "--json", *guard, *options, "--", peer["address"], body, timeout=270 if wait else 80)
     if type(reply.get("turn")) is not int:
         raise PeerError("Delivery unconfirmed. Check the terminal before resending.")
     return reply
@@ -164,16 +174,57 @@ def send(source, target, text, *, reply=False):
     return {"from": me["address"], "to": peer["address"], "delivered": True, "turn": receipt["turn"]}
 
 
+def ask(source, target, text, *, completed_turn=None):
+    import peer_result
+    token = secrets.token_hex(16)
+    body = (f"[Loopy request {token}]\n"
+            "One delegated task. Answer here in your final response. Loopy returns only this answer to "
+            "the caller. Do not send messages, delegate further, or expose secrets. Read only unless the "
+            "user explicitly authorized changes.\n\n" + text)
+    me, term, peer = pair(source, target, text, completed_turn)
+    turn = term.get("turn")
+    if type(turn) is not int or turn < 0:
+        raise PeerError("Cannot verify the recipient's turn. Nothing sent.")
+    since = time.time_ns() // 1_000_000
+    receipt = deliver(peer, body, wait=True)
+    end = receipt.get("wait") or {}
+    if (receipt["turn"] != turn or receipt.get("started") is not True or
+            end.get("terminal") != peer["address"] or end.get("reason") != "status" or
+            end.get("status") not in ("idle", "done") or end.get("turn") != turn + 1):
+        raise PeerError("No confirmed completion. Check the target terminal. Do not resubmit.")
+
+    # Status alone carries no answer. Wait briefly for a delayed transcript
+    # flush, and never use the terminal screen or an unrelated latest reply.
+    for pause in (0, .25, .75, 1.5):
+        if pause:
+            time.sleep(pause)
+        answer = peer_result.answer(Path.home(), peer["agent"], token, since)
+        if answer:
+            break
+    if not answer:
+        raise PeerError("No unique recorded answer for this request. Check the target. Do not resubmit.")
+    caller(source)
+    current, now = resolve(target)
+    if current.get("turn") != turn + 1 or now["state"] not in ("idle", "done"):
+        raise PeerError("The recipient moved to another turn. Check its terminal.")
+    return {"from": peer["address"], "to": me["address"], "turn": turn + 1,
+            "request": token, "answer": answer[:24000], "truncated": len(answer) > 24000}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source")
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("list", help="Discover local live agent terminals")
-    for verb in ("send", "reply"):
+    for verb in ("send", "reply", "ask"):
         command = commands.add_parser(verb)
+        if verb == "ask":
+            command.add_argument("--completed-turn", type=int, help="Exact finished turn confirmed in the dialog")
         command.add_argument("target")
         command.add_argument("text")
     args = parser.parse_args()
+    if args.action == "ask":
+        return ask(args.source, args.target, args.text, completed_turn=args.completed_turn)
     if args.action in ("send", "reply"):
         return send(args.source, args.target, args.text, reply=args.action == "reply")
     return discover(args.source)
