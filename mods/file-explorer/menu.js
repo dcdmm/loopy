@@ -107,7 +107,9 @@ function rows(m, apps, diffInstalled, localCopy) {
     if (share) {
       out.push({ label: "Copy", icon: "copy", rule: true, act: () => ops.request({ op: "clip", root: m.root, on: m.on, from: m.path }) });
       // Into the folder clicked, or next to the file clicked.
-      out.push(paste(m.dir ? m.path : ops.parent(m.path)), add(m.dir ? m.path : ops.parent(m.path)));
+      const into = m.dir ? m.path : ops.parent(m.path);
+      out.push(paste(into));
+      if (!ops.wsl?.(m.on)) out.push(add(into));
     }
     out.push(copyPath(m.path, false, true), copyPath(m.path, true));
     out.push(...remove([{ path: m.path, dir: m.dir }]));
@@ -131,7 +133,10 @@ function rows(m, apps, diffInstalled, localCopy) {
   // and the paste. Its path can be copied; a relative one would be empty.
   if (!m.path && m.root) {
     out.push({ section: ops.base(m.root), rule: out.length > 0 }, ...create(""), find(""));
-    if (share) out.push(paste(""), add(""));
+    if (share) {
+      out.push(paste(""));
+      if (!ops.wsl?.(m.on)) out.push(add(""));
+    }
     out.push(copyPath("", false, true));
   }
   if (apps?.settingsInstalled) out.push({ label: "Configure external apps…", icon: "settings", rule: true,

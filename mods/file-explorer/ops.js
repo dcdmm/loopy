@@ -28,6 +28,8 @@
 import { appHome, exec, focused, notify, panes, readTextFile, run, settings, shared, setShared, window } from "herdr";
 import * as external from "./external-apps.js";
 import { sh } from "./sh.js";
+import * as wslFiles from "./wsl-files.js";
+import { copyInto } from "./wsl-copy.js";
 
 const KEY = "file-explorer.request";
 // A request older than this was left by a window that closed before taking it.
@@ -208,7 +210,7 @@ const macos = () => window()?.platform === "macos";
 
 // Only the local machine may use its trash or system file clipboard.
 export const canTrash = (on) => !on && (macos() || window()?.platform === "windows");
-export const canShare = (on) => !on && (macos() || windows());
+export const canShare = canTrash;
 
 // What the system calls them, for the menu and the toasts.
 export const trashName = (path) => (windows() || (wsl() && mounted(path)) ? "Recycle Bin" : "Trash");
@@ -370,8 +372,10 @@ const clip = (...args) => windows()
   : exec("osascript", ["-l", "JavaScript", "-e", CLIP, ...args]);
 
 // The files on the clipboard: { paths } (absolute), or { error }.
-export async function clipboardFiles() {
+export async function clipboardFiles(on) {
+  if (!canShare(on)) return { error: "Only folders on this computer can take files from it" };
   try {
+    if (wsl()) return await wslFiles.readClipboard(settings().wsl);
     const done = await clip("read");
     if (done.code !== 0) return { error: done.stderr.trim() || "The clipboard could not be read" };
     const paths = JSON.parse(done.stdout || "[]");
@@ -409,6 +413,10 @@ export async function perform(r) {
       if (add && !canShare(r.on)) return { error: "Only folders on this computer can take files from it" };
       const { stem, ext, n } = add ? { stem: name, ext: "", n: 0 } : copyName(name, r.dir);
       const into = add ? (r.to ? abs(r.to) : r.root) : parent(from);
+      if (add && wsl()) {
+        if (r.to !== "" && !plainPath(r.to)) return { error: "Invalid paste destination." };
+        return await copyInto(r.source, into);
+      }
       const done = await sh(["-c", COPY, "file-explorer", from, into, stem, ext, String(n)], { on: r.on, timeout: COPY_TIMEOUT });
       if (done.code === 17) return taken(join(r.to, name));
       if (done.code === 18) return { error: `“${name}” is no longer there` };
@@ -426,7 +434,12 @@ export async function perform(r) {
     if (r.op === "clip") {
       if (!canShare(r.on)) return { error: "Only files on this computer can go on its clipboard" };
       // Several at once: Finder's and File Explorer's clipboards both hold a list of files.
-      const done = await clip("write", ...(Array.isArray(r.paths) ? r.paths : [r.from]).map(abs));
+      const paths = Array.isArray(r.paths) ? r.paths : [r.from];
+      if (wsl()) {
+        if (!paths.every(plainPath)) return { error: "Invalid clipboard selection." };
+        return await wslFiles.writeClipboard(paths.map(abs), settings().wsl);
+      }
+      const done = await clip("write", ...paths.map(abs));
       return done.code === 0 && done.stdout.trim() === "true" ? {} : { error: done.stderr.trim() || "The clipboard didn't take it" };
     }
     if (r.op === "trash") {

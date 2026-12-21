@@ -896,13 +896,13 @@ export default class Files extends View {
   // it. A request for several items (several moves, several to the Trash, a batch to take back)
   // is run one item at a time (selection.js `steps()`), and undo takes all of it back at once.
   act(r, cx) {
-    if (r.op === "add" || r.op === "paste" || r.op === "pick") return this.bring(r, cx);
     // These change no file: the tree, and what undo takes back, stay as they are.
     const quiet = r.op === "open" || r.op === "clip";
     // One change at a time: one begun while another runs could act on a name the first is
     // about to change, and the editor would hear of the two out of order (tellEditor() tells it
     // of a batch's moves once they are all done).
     if (!quiet && this.changing) return notify({ title: "Still busy", body: "Wait for the last change in Files to finish" });
+    if (r.op === "add" || r.op === "paste" || r.op === "pick") return this.bring(r, cx);
     // While a change runs there is nothing to take back: not the one before it either, which
     // is no longer the last. If it fails, and nothing else began meanwhile, that one is again.
     const before = this.last, turn = quiet ? this.turn : ++this.turn;
@@ -1004,43 +1004,58 @@ export default class Files extends View {
   // Finder or File Explorer (`r.sources`), the ones on the clipboard ("paste"), or the ones picked
   // in the system's file picker ("pick"). Each keeps its name, and is refused if taken.
   bring(r, cx) {
+    if (!ops.canShare(r.on)) return notify({ title: "Only local folders can receive files" });
+    if (r.root !== this.root || (r.on ?? null) !== (this.on ?? null)) return;
+    this.changing = true;
+    const context = this.context;
     cx.spawn(async cx => {
-      let sources = r.sources ?? [];
-      if (r.op === "paste") {
-        const got = await ops.clipboardFiles();
-        if (got.error) return notify({ title: "Couldn't paste", body: got.error, level: "error" });
-        if (!got.paths.length) return notify({ title: "Nothing to paste", body: `The clipboard holds no files: copy some in ${ops.filesApp()} first` });
-        sources = got.paths;
-      }
-      if (r.op === "pick") {
-        // A request is taken while the panel draws: the picker opens once that is over.
-        await cx.sleep(0);
-        let got;
-        try { got = await pickFiles({ prompt: "Add", multiple: true }); }
-        catch (e) { return notify({ title: "Couldn't add files", body: String(e?.message ?? e), level: "error" }); }
-        // Cancelled.
-        if (!got?.length) return;
-        sources = got;
-      }
-      const made = [], missed = [];
-      // As in act(): nothing to take back while this runs, nor after it unless it all failed.
-      const before = this.last, turn = ++this.turn;
-      this.last = null;
-      for (const source of sources) {
-        const done = await ops.perform({ op: "add", root: r.root, on: r.on, to: r.to, source });
-        // A file from File Explorer has `\` between its parts: `base` looks for `/`.
-        if (done.error) missed.push({ name: ops.base(ops.slashes(source)), error: done.error }); else made.push(done.name);
-      }
-      if (made.length) {
-        // The folder that took them opens, so they are seen.
-        if (r.to && r.root === this.root && (r.on ?? null) === (this.on ?? null)) this.folders.add(r.to);
-        notify({ title: made.length === 1 ? `Copied “${made[0]}”` : `Copied ${made.length} items`, body: `to ${r.to || ops.base(r.root)}` });
-      }
-      else if (turn === this.turn) this.last = before;
-      if (missed.length) notify({ title: missed.length === 1 ? `Couldn't copy “${missed[0].name}”` : `Couldn't copy ${missed.length} items`, body: missed[0].error, level: "error" });
-      this.refresh(cx, true);
-      cx.notify();
+      try { await this.importFiles(r, context, cx); }
+      catch (e) { notify({ title: "Couldn't copy files", body: String(e?.message ?? e), level: "error" }); }
+      finally { this.changing = false; }
     });
+  }
+
+  async importFiles(r, context, cx) {
+    let sources = r.sources ?? [];
+    if (r.op === "paste") {
+      const got = await ops.clipboardFiles(r.on);
+      if (got.error) return notify({ title: "Couldn't paste", body: got.error, level: "error" });
+      if (!got.paths.length) return notify({ title: "Nothing to paste", body: `The clipboard holds no files: copy some in ${ops.filesApp()} first` });
+      sources = got.paths;
+    }
+    if (r.op === "pick") {
+      // A request is taken while the panel draws: the picker opens once that is over.
+      await cx.sleep(0);
+      let got;
+      try { got = await pickFiles({ prompt: "Add", multiple: true }); }
+      catch (e) { return notify({ title: "Couldn't add files", body: String(e?.message ?? e), level: "error" }); }
+      // Cancelled.
+      if (!got?.length) return;
+      sources = got;
+    }
+    // A picker or clipboard request can finish after the project changed.
+    if (this.closed || this.context !== context || r.root !== this.root ||
+        (r.on ?? null) !== (this.on ?? null)) return;
+    const made = [], missed = [];
+    // As in act(): nothing to take back while this runs, nor after it unless it all failed.
+    const before = this.last, turn = ++this.turn;
+    this.last = null;
+    for (const source of sources) {
+      if (this.closed || this.context !== context) break;
+      const done = await ops.perform({ op: "add", root: r.root, on: r.on, to: r.to, source });
+      // A file from File Explorer has `\` between its parts: `base` looks for `/`.
+      if (done.error) missed.push({ name: ops.base(ops.slashes(source)), error: done.error }); else made.push(done.name);
+    }
+    if (made.length) {
+      // The folder that took them opens, so they are seen.
+      if (r.to && r.root === this.root && (r.on ?? null) === (this.on ?? null)) this.folders.add(r.to);
+      notify({ title: made.length === 1 ? `Copied “${made[0]}”` : `Copied ${made.length} items`, body: `to ${r.to || ops.base(r.root)}` });
+    }
+    else if (turn === this.turn) this.last = before;
+    if (missed.length) notify({ title: missed.length === 1 ? `Couldn't copy “${missed[0].name}”` : `Couldn't copy ${missed.length} items`, body: missed[0].error, level: "error" });
+    if (this.closed || this.context !== context) return;
+    this.refresh(cx, true);
+    cx.notify();
   }
 
   // Files dragged in from outside the app were let go over the folder `to`.
@@ -1375,6 +1390,20 @@ export default class Files extends View {
     this.pendingPreview = null;
     const m = e.modifiers ?? {};
     const at = this.tree.indexOf(this.cursor), path = this.tree[at];
+    // Keep Ctrl+C and Ctrl+V local to the focused Windows file tree. Do
+    // not rebind terminal interrupts or editor shortcuts at the app level.
+    if (m.control && !m.alt && !m.shift && !m.platform && (e.key === "c" || e.key === "v") &&
+        this.root && window()?.platform === "windows" && ops.canShare(this.on)) {
+      cx.stop_propagation();
+      if (e.key === "c") {
+        const paths = this.chosen(true);
+        if (paths.length) this.act({ op: "clip", root: this.root, on: this.on, paths }, cx);
+      } else {
+        const to = path ? (this.entry(path)?.dir ? path : ops.parent(path)) : "";
+        this.act({ op: "paste", root: this.root, on: this.on, to }, cx);
+      }
+      return;
+    }
     // Shift+↑/↓: the selection grows or shrinks from the anchor to the row the keyboard moves to.
     if (m.shift && !m.control && !m.alt && !m.platform && (e.key === "up" || e.key === "down")) {
       if (!this.tree.length) return;
