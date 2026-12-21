@@ -1,0 +1,122 @@
+import { appHome, exec, focused, layout, panes, run, settings, spaces, terminals, window } from "herdr";
+
+export const agents = {
+  codex: { label: "Codex", icon: "codex" },
+  claude: { label: "Claude Code", icon: "claude" },
+  agy: { label: "Antigravity", icon: "antigravity" },
+  pi: { label: "Pi", icon: "pi" },
+};
+
+export function location() {
+  const side = layout()?.children?.find(n => n.id === "sidebar");
+  if (!side || side.hidden || side.children?.find(n => n.id === "panel-body")?.active !== "sessions") return null;
+  const space = spaces().find(s => s.active);
+  const focus = focused();
+  if (space?.machine || focus?.terminal?.includes("/")) return { remote: true, key: "remote" };
+  const all = panes(), tabs = new Set(space?.tabs.map(t => t.id));
+  const here = all.find(p => p.pane === focus?.pane && tabs.has(p.tab));
+  const cwd = here?.cwd || (focus?.space === space?.id && focus?.cwd) ||
+    all.find(p => p.terminal && p.cwd && p.tab === here?.tab)?.cwd ||
+    all.find(p => p.terminal && p.cwd && tabs.has(p.tab))?.cwd || space?.folder || "";
+  const wsl = settings()?.wsl || null;
+  const windows = window()?.platform === "windows" && !wsl;
+  return { wsl, windows, cwd, space: space?.id, key: JSON.stringify([wsl, windows, space?.id, cwd]) };
+}
+
+// The reader and its sibling modules live in the installed mod. Avoid
+// copying Python source through a command line or resolving it in a project.
+const wslRun = 'path=$(wslpath -u "$1") || exit 2; exec python3 -I -B -S -X utf8 "$path" "$2"';
+export async function read(where, request) {
+  const source = (appHome() + "/mods/loopy-sessions/sessions.py").replace(/^\\\\\?\\(?=[a-z]:)/i, "");
+  const data = JSON.stringify(request);
+  if (data.length > 24000) throw Error("Too many open terminals to verify this session.");
+  const args = ["-I", "-B", "-S", "-X", "utf8", source, data];
+  const candidates = where.wsl ? [["/bin/sh", "-c", wslRun, "sessions", source, data]]
+    : where.windows ? [["py", "-3", ...args], ["python", ...args]] : [["python3", ...args]];
+  for (const [exe, ...argv] of candidates) {
+    let result;
+    try { result = await exec(exe, argv, { timeout: 20000, on: null }); }
+    catch { continue; }
+    if (result.code === 127 || result.code === 9009) continue;
+    if (result.code) throw Error("Could not run the session reader. Check Python 3.9+ in this environment.");
+    const reply = JSON.parse(result.stdout);
+    if (reply.error) throw Error(reply.error);
+    return reply;
+  }
+  throw Error("Sessions needs Python 3.9+ in this environment.");
+}
+
+function resumeArgs(argv) {
+  if (!Array.isArray(argv) || argv.length < 2 || argv.length > 6 || !argv.every(arg => typeof arg === "string")) return [];
+  const basename = path => path.split(/[\\/]/).pop().toLowerCase().replace(/\.(exe|cmd|[mc]?js|ps1|sh)$/, "");
+  if (basename(argv[0]) === "node") argv = argv.slice(1);
+  const name = basename(argv[0]);
+  let args = argv.slice(1);
+  if (name === "codex") args = args.filter(s => s !== "--no-daemon" && s !== "--no-alt-screen");
+  if (name === "agy" && args.length === 1 && args[0].startsWith("--conversation=")) args = args[0].split("=");
+  if (args.length !== 2) return [];
+  const [flag, value] = args;
+  if (value.length > 4096 || /[\0\r\n]/.test(value)) return [];
+  if (name === "pi" && flag === "--session" && /^(?:\/|[a-z]:[\\/]).*\.jsonl$/i.test(value)) return [name, flag, value];
+  const flags = { codex: ["resume"], claude: ["--resume", "-r", "--session-id"], agy: ["--conversation", "-r"], pi: ["--session"] };
+  return Object.hasOwn(flags, name) && flags[name].includes(flag) && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(value)
+    ? [name, flag, value] : [];
+}
+
+// Keep arbitrary argv (which may contain prompts) and remote terminals out
+// of the request. The reader confirms identities, never just the folder.
+export function localTerminals() {
+  const visible = new Map(panes().filter(p => p.terminal).map(p => [p.terminal, p]));
+  return terminals().filter(t => t.state === "live" && /^t[0-9a-z]+$/i.test(t.address)).map(t => {
+    const pane = visible.get(t.address), fg = t.foreground ?? {};
+    const agent = [pane?.app, t.report?.app, t.program?.key, fg.name, pane?.program?.key]
+      .map(s => String(s || "").replace(/\.exe$/i, "").toLowerCase().replace(/^claude-code$/, "claude").replace(/^antigravity$/, "agy"))
+      .find(key => Object.hasOwn(agents, key));
+    const title = agent === "codex" ? (pane?.title || t.title || "").trim()
+      .replace(/^(?:\p{S}\ufe0f?|\[ [!.] \])\s+/u, "").replace(/ \| [^|]+$/, "").slice(0, 240) : undefined;
+    return { address: t.address, pid: t.pid, agent, title, cwd: fg.cwd || pane?.cwd || t.cwd,
+      argv: resumeArgs(t.argv), foreground: { pid: fg.pid, name: fg.name, cwd: fg.cwd, argv: resumeArgs(fg.argv) } };
+  });
+}
+
+export function reference(row) {
+  return { key: row.key, id: row.id, cwd: row.cwd, agent: row.agent };
+}
+
+function pathKey(path, windows) {
+  return windows ? path.replace(/^\\\\\?\\/, "").replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "") : path.replace(/\/+$/, "");
+}
+
+export function launch(where, row, result, before, root) {
+  if (location()?.key !== where.key || where.remote) return;
+  if (result.ambiguous) throw Error("This session may already be running. Check Projects first.");
+  const live = localTerminals();
+  const unchanged = (old, now) => old.address === now.address && old.pid === now.pid &&
+    old.foreground.pid === now.foreground.pid && old.agent === now.agent &&
+    JSON.stringify([old.argv, old.foreground.argv]) === JSON.stringify([now.argv, now.foreground.argv]);
+  if (result.address) {
+    const old = before.find(t => t.address === result.address);
+    if (!old || !live.some(t => unchanged(old, t)))
+      throw Error("The running terminal changed. Try again.");
+    const pane = panes().find(p => p.terminal === old.address);
+    return pane ? run("pane.focus", { pane: pane.pane }) : run("terminal.peek", { terminal: old.address });
+  }
+  if (live.some(t => (t.agent === row.agent || t.argv[0] === row.agent || t.foreground.argv[0] === row.agent) &&
+      !before.some(old => unchanged(old, t)))) throw Error("The running terminals changed. Try again.");
+  if (!result.ready || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(row.id)) throw Error("Invalid session.");
+  const commands = { codex: ["codex", "resume", row.id], claude: ["claude", "--resume", row.id],
+    agy: ["agy", "--conversation", row.id], pi: ["pi", "--session", result.file] };
+  const valid = path => typeof path === "string" && !/[\0\r\n]/.test(path) &&
+    (where.windows ? /^[a-z]:[\\/]/i.test(path) : path.startsWith("/"));
+  if (!valid(row.cwd) || !Object.hasOwn(commands, row.agent) ||
+      (row.agent === "pi" && (!valid(result.file) || !/\.jsonl$/i.test(result.file)))) throw Error("Invalid session location.");
+  const key = path => pathKey(path, where.windows);
+  const cwd = key(row.cwd), folder = root && key(root);
+  const belongs = folder && (folder === cwd || cwd.startsWith(folder + "/"));
+  const all = spaces().filter(s => !s.machine);
+  const space = (belongs || key(where.cwd) === cwd) ? all.find(s => s.id === where.space)
+    : all.find(s => s.folder && key(s.folder) === cwd);
+  const args = { folder: row.cwd, argv: commands[row.agent] };
+  if (space) run("tab.new", { ...args, space: space.id });
+  else run("space.new", { ...args, machine: "" });
+}
