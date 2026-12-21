@@ -276,7 +276,8 @@ public static class LoopyPaste
         try
         {
             using (handle)
-            using (var stream = new FileStream(handle, FileAccess.Write))
+            // Coalesce the encoder's small writes across the WSL share.
+            using (var stream = new FileStream(handle, FileAccess.Write, 256 * 1024))
             {
                 if (png != null) stream.Write(png, 0, png.Length);
                 else image.Save(stream, ImageFormat.Png);
