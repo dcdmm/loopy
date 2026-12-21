@@ -125,6 +125,63 @@ export function collidesWith(incoming, ignoreCase) {
   };
 }
 
+// Git can move additions into a directory renamed on the other side of a
+// merge, even when the merge ends in a conflict. Consider those destinations
+// without changing Git's rename settings or blocking unrelated siblings.
+async function renamedPaths(git, paths, op, sha, incoming) {
+  let base, other = sha;
+  if (op === "cherry-pick" || op === "revert") {
+    const parents = await git(["rev-list", "--parents", "-n1", sha, "--"]);
+    if (parents.code !== 0) throw Error("Could not check the commit's parent.");
+    base = parents.stdout.trim().split(" ")[1];
+    if (!base) return;
+    if (op === "revert") [base, other] = [other, base];
+  } else {
+    const common = await git(["merge-base", "HEAD", sha]);
+    if (common.code !== 0) throw Error("Could not find a common ancestor for the merge.");
+    base = common.stdout.trim();
+    if (base === sha) return;
+  }
+  const changes = async tip => {
+    const entries = await paths(["diff", "--name-status", "-z", "--find-renames", "--diff-filter=AR", base, tip, "--"]);
+    const added = [], moves = new Map();
+    for (let i = 0; i < entries.length;) {
+      const kind = entries[i++], from = entries[i++];
+      if (kind === "A") { added.push(from); continue; }
+      const to = entries[i++];
+      if (!kind.startsWith("R") || !to) throw Error("Could not check Git renames.");
+      added.push(to);
+      let a = from.lastIndexOf("/"), b = to.lastIndexOf("/");
+      while (a >= 0) {
+        const source = from.slice(0, a + 1), dest = to.slice(0, b + 1);
+        if (source === dest) break;
+        if (!moves.has(source)) moves.set(source, new Set());
+        moves.get(source).add(dest);
+        if (b < 0 || from.slice(0, a).split("/").pop() !== to.slice(0, b).split("/").pop()) break;
+        a = from.lastIndexOf("/", a - 1);
+        b = to.lastIndexOf("/", b - 1);
+      }
+    }
+    return { added, moves };
+  };
+  const [local, target] = await Promise.all([changes("HEAD"), changes(other)]);
+  let remaining = 50000;
+  const project = (files, moves) => {
+    if (!moves.size) return;
+    for (const path of files) {
+      for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) {
+        for (const dest of moves.get(path.slice(0, i + 1)) ?? []) {
+          if (--remaining < 0) throw Error("Too many possible rename destinations to check safely.");
+          incoming.push(dest + path.slice(i + 1));
+        }
+      }
+    }
+  };
+  if (op === "rebase") project(incoming.slice(), target.moves);
+  project(target.added, local.moves);
+  project(local.added, target.moves);
+}
+
 // A merge strategy, cherry-pick or rebase can overwrite ignored files even
 // when normal untracked-file protection is enabled. Compare incoming names
 // with the ignored files on disk. Do not stash secrets or touch the index.
@@ -139,13 +196,13 @@ async function incomingConflict(git, op, sha) {
   };
   const names = ["--name-only", "-z", "--no-renames"];
   // Compare with the index, including staged deletions. For a single patch
-  // only its changes matter. Reverting a deletion introduces the old file.
+  // a modification can also restore a path during a modify/delete conflict.
   const incoming = op === "cherry-pick" || op === "revert"
-    ? await paths(["diff-tree", "-r", "--root", "--no-commit-id", ...names, op === "revert" ? "--diff-filter=D" : "--diff-filter=A", sha, "--"])
+    ? await paths(["diff-tree", "-r", "--root", "--no-commit-id", ...names, op === "revert" ? "--diff-filter=DMT" : "--diff-filter=AMT", sha, "--"])
     : await paths(["diff", "--cached", ...names, "--diff-filter=D", sha, "--"]);
   if (op === "rebase") {
     // Local commits can add and then delete a file during replay.
-    for (const path of await paths(["log", "--format=", ...names, "--diff-filter=A", sha + "..HEAD", "--"])) incoming.push(path);
+    for (const path of await paths(["log", "--format=", ...names, "--diff-filter=AMT", sha + "..HEAD", "--"])) incoming.push(path);
   }
   if (!incoming.length) return null;
   const ls = ["--literal-pathspecs", "ls-files", "-z", "--others", "--ignored", "--exclude-standard"];
@@ -154,6 +211,8 @@ async function incomingConflict(git, op, sha) {
     git(["config", "--type=bool", "--default=false", "core.ignoreCase"]),
   ]);
   if (setting.code !== 0) throw Error(unreadable);
+  if (!ignored.length) return null;
+  if (op !== "ff" && incoming.some(path => path.includes("/"))) await renamedPaths(git, paths, op, sha, incoming);
   const collision = collidesWith(incoming, setting.stdout.trim() === "true");
   for (const name of ignored) {
     if (!name.endsWith("/")) {

@@ -517,6 +517,86 @@ test("branch and integration actions leave a colliding ignored file, HEAD and in
   await check("pull-rebase", {}, local);
 });
 
+for (const op of ["cherry-pick", "revert", "rebase", "pull-rebase"]) {
+  test(op + " protects an ignored file from a modify/delete conflict", async t => {
+    const { root, cmd, init, put, status, act } = fixture(t);
+    put(".gitignore", ".env\nremote.git/\n");
+    await init();
+    put(".env", "base");
+    cmd("add", "-f", ".env");
+    cmd("commit", "-qm", "Track settings");
+    const replay = op === "rebase" || op === "pull-rebase";
+    cmd("switch", "-qc", "topic");
+    if (replay) cmd("rm", "-q", ".env");
+    else put(".env", "incoming");
+    cmd("commit", "-qam", "Change settings");
+    const sha = status().oid;
+    cmd("switch", "-q", "main");
+    if (replay) {
+      // Neither tip contains .env, but the first replayed patch writes it.
+      put(".env", "intermediate");
+      cmd("commit", "-qam", "Update settings");
+    }
+    cmd("rm", "-q", ".env");
+    cmd("commit", "-qm", "Stop tracking settings");
+    if (op === "pull-rebase") {
+      cmd("init", "--bare", "-b", "main", "remote.git");
+      cmd("remote", "add", "origin", root + "/remote.git");
+      cmd("push", "-q", "origin", "topic:main");
+      cmd("branch", "--set-upstream-to=origin/main", "main");
+    }
+    put(".env", "private");
+    const result = await act(op, op === "pull-rebase" ? {} : { sha });
+    assert.equal(readFileSync(root + "/.env", "utf8"), "private");
+    assert.match(result.error ?? "", /\.env/);
+    assert.equal(cmd("status", "--porcelain"), "");
+  });
+}
+
+for (const op of ["merge", "cherry-pick", "rebase"]) {
+  test(op + " protects ignored files at a renamed directory's destination", async t => {
+    const { root, cmd, init, put, status, act } = fixture(t);
+    put(".gitignore", ".env\n");
+    mkdirSync(root + "/src");
+    put("src/file", "tracked");
+    await init();
+    const add = () => { put("src/.env", "incoming"); cmd("add", "-f", "src/.env"); };
+    const rename = () => cmd("mv", "src", "lib");
+    cmd("switch", "-qc", "topic");
+    if (op === "rebase") rename(); else add();
+    cmd("commit", "-qm", "Topic change");
+    const sha = status().oid;
+    cmd("switch", "-q", "main");
+    if (op === "rebase") add(); else rename();
+    cmd("commit", "-qm", "Local change");
+    mkdirSync(root + "/lib", { recursive: true });
+    put("lib/.env", "private");
+    const result = await act(op, { sha });
+    assert.equal(readFileSync(root + "/lib/.env", "utf8"), "private");
+    assert.match(result.error ?? "", /\.env/);
+    assert.equal(cmd("status", "--porcelain"), "");
+  });
+}
+
+test("a clean merge follows a renamed file and leaves ignored siblings alone", async t => {
+  const { root, cmd, init, put, status, ok } = fixture(t);
+  put(".gitignore", ".env\n");
+  mkdirSync(root + "/src");
+  put("src/file", "base");
+  await init();
+  cmd("switch", "-qc", "topic");
+  put("src/file", "incoming");
+  cmd("commit", "-qam", "Update file");
+  const sha = status().oid;
+  cmd("switch", "-q", "main");
+  cmd("mv", "src", "lib");
+  cmd("commit", "-qm", "Move directory");
+  put("lib/.env", "private");
+  await ok("merge", { sha });
+  assert.equal(readFileSync(root + "/lib/file", "utf8"), "incoming");
+  assert.equal(readFileSync(root + "/lib/.env", "utf8"), "private");
+});
+
 test("pull allows ignored siblings but stops on overlapping nested paths", async t => {
   const { root, cmd, init, put, status, act, ok } = fixture(t);
   put(".gitignore", "cache/\nremote.git/\n");
