@@ -51,13 +51,14 @@ test("WSL file clipboard shortcut sends only outer items in tree order, then pas
   assert.equal(p.changing, false);
 });
 
-test("WSL context menu sends file objects and pastes beside the clicked file, including partial failures", async () => {
-  const { menu, calls, toasts, root, settle } = panel({ copy: source => source.endsWith("A") ? { error: "exists" } : { name: "B" } });
+test("WSL menu Copy and Ctrl+V paste beside a file, including partial failures", async () => {
+  const { p, key, menu, calls, toasts, root, settle } = panel({ copy: source => source.endsWith("A") ? { error: "exists" } : { name: "B" } });
   const rows = menu({ path: "a/x", dir: false });
   rows.find(r => r.label === "Copy").act();
   await settle();
   assert.deepEqual(calls.shift(), ["write", root + "/a/x", distro]);
-  rows.find(r => r.label === "Paste in “a”").act();
+  p.cursor = "a/x";
+  assert.ok(key("v"));
   await settle();
   assert.equal(calls[1][2], root + "/a");
   assert.equal(toasts.at(-2).title, "Copied “B”");

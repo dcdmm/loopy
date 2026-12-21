@@ -9,7 +9,7 @@
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { appHome, props, closeOverlay, openOverlay, readTextFile, theme, setShared, run, window } from "herdr";
+import { appHome, props, closeOverlay, openOverlay, readTextFile, theme, run, window } from "herdr";
 import * as ops from "./ops.js";
 import * as external from "./external-apps.js";
 import { askToDelete } from "./confirm.js";
@@ -17,17 +17,18 @@ import { openTerminal } from "./open-terminal.js";
 
 const MOD = "file-explorer";
 const DIFF = "git-diff";
-// The Search panel: what it reads in shared state, and the command that shows it (its header).
-const SEARCH = "project-search";
 const ROW = 26;
 const ICON = {
   settings: "mods/workspace-chrome/settings.svg",
-  open: `mods/${MOD}/open.svg`, trash: `mods/${MOD}/trash.svg`, copy: `mods/${MOD}/copy.svg`, paste: `mods/${MOD}/clipboard.svg`,
+  open: `mods/${MOD}/open.svg`, trash: `mods/${MOD}/trash.svg`, copy: `mods/${MOD}/copy.svg`,
   cut: `mods/${MOD}/cut.svg`, file: `mods/${MOD}/file-plus.svg`, folder: "mods/workspace-chrome/folder-plus.svg",
   rename: "mods/workspace-chrome/square-pen.svg", duplicate: "mods/workspace-chrome/layers.svg", reveal: "mods/workspace-chrome/folder.svg",
-  find: "mods/workspace-chrome/search.svg", history: "mods/workspace-chrome/clock.svg", add: "mods/workspace-chrome/files.svg", diff: "mods/workspace-chrome/git-compare.svg",
+  history: "mods/workspace-chrome/clock.svg", add: "mods/workspace-chrome/files.svg", diff: "mods/workspace-chrome/git-compare.svg",
   graph: "mods/workspace-chrome/git-branch.svg", terminal: "mods/workspace-chrome/terminal.svg",
 };
+
+// Both the terminal and Ctrl+V use the clicked directory, or the parent of a file.
+const directoryOf = ({ path, dir }) => !path ? "" : dir ? path : ops.parent(path);
 
 // Rows: { label, icon, act(cx), rule? (a line above) } and { section, rule? } (a heading, not a choice).
 function rows(m, apps, diffInstalled, localCopy) {
@@ -37,10 +38,7 @@ function rows(m, apps, diffInstalled, localCopy) {
     return { label, icon: external.isReveal(id) ? "reveal" : "open",
       ...(checking ? { ready: checking.then(app => app && act) } : { act }) };
   });
-  // `to`: the folder, under root, that takes what is on the clipboard ("": root itself).
-  const paste = (to) => ({ label: `Paste in “${ops.base(to || m.root) || m.root}”`, icon: "paste", key: windows && "Ctrl+V", act: () => ops.request({ op: "paste", root: m.root, on: m.on, to }) });
-  // The same, for files picked in the system's file picker, which the panel opens: this copy is
-  // gone before the person has picked anything.
+  // The panel opens the file picker after the popup closes.
   const add = (to) => ({ label: "Add Files…", icon: "add", act: () => ops.request({ op: "pick", root: m.root, on: m.on, to }) });
   const naming = (n) => openOverlay({ mod: MOD, kind: "dialog", width: 440, height: 214, props: { naming: { root: m.root, on: m.on, ...n } } });
   // `into`: the folder, under root, the new file or folder is made in ("": root itself).
@@ -48,11 +46,6 @@ function rows(m, apps, diffInstalled, localCopy) {
     { label: "New File…", icon: "file", act: () => naming({ into, make: "file" }) },
     { label: "New Folder…", icon: "folder", act: () => naming({ into, make: "folder" }) },
   ];
-  // `folder`: the one, under root, the Search panel is asked to search ("": root itself).
-  const find = (folder) => ({ label: "Find in Folder…", icon: "find", act: () => {
-    setShared(`${SEARCH}.ask`, { folder: folder ? ops.under(m.root, folder) : m.root, on: m.on ?? null, at: Date.now() });
-    run(`${SEARCH}.open`);
-  } });
   // A text copy supersedes Cut. Let the panel serialize it with any
   // pending file write. Otherwise copy synchronously from the popup.
   const copyPath = (paths, relative, rule) => ({
@@ -98,10 +91,9 @@ function rows(m, apps, diffInstalled, localCopy) {
     if (outer.length) out.push(remove(outer));
     return out;
   }
-  // Only directories offer creation. A file uses its parent for paste, search and the terminal.
   const path = m.path || "", folder = !path || Boolean(m.dir);
   const abs = path ? ops.under(m.root, path) : m.root;
-  const into = folder ? path : ops.parent(path);
+  const into = directoryOf(m);
   out.push({ section: ops.base(abs) || abs });
   function group(...items) {
     if (!items.length) return;
@@ -109,11 +101,10 @@ function rows(m, apps, diffInstalled, localCopy) {
     out.push(...items);
   }
 
-  if (folder) group(...create(into));
+  if (folder) group(...create(into), ...(share ? [add(into)] : []));
   const open = opening({ path: abs, dir: folder });
   if (m.tab) open.push({ label: "Open in Integrated Terminal", icon: "terminal",
     act: () => openTerminal(into ? ops.under(m.root, into) : m.root, m.on, m.tab) });
-  open.push(find(into));
   group(...open);
 
   const checkout = m.diff?.root ?? m.history?.root ?? m.repo;
@@ -142,7 +133,7 @@ function rows(m, apps, diffInstalled, localCopy) {
   const items = path ? [{ path, dir: m.dir }] : m.selection ?? [];
   const one = paths.length === 1 ? items[0] : null;
   if (!path && paths.length) group({ section: one ? `Selected · ${one.path}` : `${paths.length} selected` });
-  if (share) group(...transfer(items.map(item => item.path)), paste(into), add(into));
+  if (share) group(...transfer(items.map(item => item.path)));
   const targets = paths.length ? paths : [""];
   group(copyPath(targets, false), copyPath(targets, true));
   if (one) group(
@@ -264,9 +255,25 @@ export default class Menu {
       this.shift = shift;
       cx.notify();
     };
+    // Paste is shortcut-only, even while the desktop actions are loading.
+    const pasteKey = (e, cx) => {
+      const mod = e.modifiers;
+      if (e.key !== "v" || !mod?.control || mod.shift || mod.alt || mod.platform) return false;
+      cx.stop_propagation();
+      const m = p.menu;
+      if (e.is_held || !m?.root || (m.paths?.length && !m.path) ||
+          window()?.platform !== "windows" || !ops.canShare(m.on)) return true;
+      const request = { op: "paste", root: m.root, on: m.on, to: directoryOf(m) };
+      closeOverlay(p.overlay);
+      ops.request(request);
+      return true;
+    };
     if (!this.list) return div().id("menu").track_focus(this.handle)
       .on_modifiers_changed(updateShift)
-      .on_key_down(e => { if (e.key === "escape") closeOverlay(p.overlay); });
+      .on_key_down((e, cx) => {
+        if (e.key === "escape") closeOverlay(p.overlay);
+        else pasteKey(e, cx);
+      });
     const t = theme();
     const { list, choices } = this;
     // `cx`: the click's or the key's, for what is done at once (the clipboard's text).
@@ -311,11 +318,12 @@ export default class Menu {
       .bg(t.popover)
       .text_size(12.8)
       .on_key_down((e, cx) => {
+        if (pasteKey(e, cx)) return;
         if (e.key === "down") this.at = (this.at + 1) % choices.length;
         else if (e.key === "up") this.at = (this.at + choices.length - 1) % choices.length;
         else if (e.key === "enter") { if (choices[this.at]) choose(choices[this.at], e, cx); }
         else if (e.modifiers?.control && !e.modifiers.shift && !e.modifiers.alt && !e.modifiers.platform &&
-            (e.key === "x" || e.key === "c" || e.key === "v")) {
+            (e.key === "x" || e.key === "c")) {
           // Hidden actions must not fall through to the tree or terminal.
           cx.stop_propagation();
           const item = choices.find(r => r.key === "Ctrl+" + e.key.toUpperCase());

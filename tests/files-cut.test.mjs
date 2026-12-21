@@ -91,6 +91,21 @@ test("Cut followed immediately by Paste moves outer selections and updates the e
   assert.equal(readFileSync(file(note), "utf8"), "note");
 });
 
+test("clicking blank space keeps a queued cut and Ctrl+V moves to the displayed folder", supported, async t => {
+  const { panel, key, cx, settle, file, copies } = fixture(t);
+  panel.cursor = "src/child";
+  assert.ok(key("x"));
+  panel.pressBackground(cx);
+  assert.ok(key("v"));
+  await settle();
+  assert.equal(readFileSync(file("child"), "utf8"), "child");
+  assert.ok(!existsSync(file("src/child")));
+  assert.equal(copies.length, 0);
+  panel.undo(cx);
+  await settle();
+  assert.equal(readFileSync(file("src/child"), "utf8"), "child");
+});
+
 test("a quick copy supersedes the cut before the queued paste", supported, async t => {
   const { panel, key, settle, file, moved, copies } = fixture(t);
   key("x");
@@ -126,7 +141,7 @@ test("Escape cancels a queued cut and Copy Path supersedes a pending cut", suppo
 });
 
 test("menu Cut rejects a collision on disk for the whole batch and retains intent for retry", supported, async t => {
-  const { panel, menu, file, settle, toasts } = fixture(t);
+  const { panel, menu, key, file, settle, toasts } = fixture(t);
   const items = menu({ paths: ["src", "src/child", note], selection: [{ path: "src", dir: true }, { path: note }] });
   assert.deepEqual(Array.from(items, r => r.label), ["Cut", "Copy", "Copy Path", "Copy Relative Path", "Delete"]);
   const undo = panel.last = { from: "earlier" };
@@ -134,7 +149,8 @@ test("menu Cut rejects a collision on disk for the whole batch and retains inten
   await settle();
   assert.equal(panel.last, undo);
   writeFileSync(file("dest/" + note), "keep");
-  menu({ path: "dest", dir: true }).find(r => r.icon === "paste").act();
+  panel.cursor = "dest";
+  assert.ok(key("v"));
   await settle();
   assert.match(toasts.at(-1).body, /already exists/);
   assert.ok(existsSync(file("src/child")));

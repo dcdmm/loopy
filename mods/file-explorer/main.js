@@ -4,7 +4,7 @@
 // highlighted, or the closed folder it is in.
 // Each entry has its file type's icon; what its repository ignores is faded, and a folder with
 // changes inside has a dot. Right-click an entry for its diff or external apps, to rename it,
-// duplicate it, move it to the Trash or make a new file or folder by it (menu.js). Right-click
+// duplicate it or move it to the Trash (menu.js). Create and add files in folders. Right-click
 // the header or the room under the list for the project and the folder shown.
 // Drag an entry onto a folder, or under the list for the top folder, to move it, or onto a
 // terminal to paste its path there: its name follows the pointer (Herdr's own file drag).
@@ -12,7 +12,7 @@
 // Shift+↑/↓: a drag, the menu and the delete key then take all of them.
 // Files dropped from the desktop, pasted from the clipboard or picked (the menu's "Add Files…") are
 // copied in.
-// The header's lens, and a folder's "Find in Folder…", go to the Search panel (`project-search`).
+// The header's lens opens the Search panel (`project-search`).
 // The key command `file-explorer.undo` takes back the last move, rename or Trash (all the items
 // of one, when there were several); `file-explorer.copy-path` and
 // `file-explorer.copy-relative-path` copy the selected rows' paths; `file-explorer.delete` moves
@@ -1691,7 +1691,7 @@ export default class Files extends View {
         .on_mouse_down("right", (e, cx) => {
           cx?.stop_propagation?.(); // Do not also open the surrounding tree's menu.
           if (sel.size > 1 && sel.has(path))
-            return this.menu({ paths: ordered(this.tree, sel) }, e?.modifiers?.shift);
+            return this.menu({ path, dir: entry.dir, paths: ordered(this.tree, sel) }, e?.modifiers?.shift);
           // Any other row is selected alone, and has its own menu.
           if (this.selection?.size) this.selection = new Set();
           this.cursor = this.anchor = path;
