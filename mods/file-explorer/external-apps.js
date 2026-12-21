@@ -21,11 +21,15 @@ async function probe(key, check) {
   return ok;
 }
 
-function commandExists(command, platform) {
+async function commandExists(command, platform) {
   // The built-in launcher only needs a PATH lookup. Keep Get-Command for
   // user-configured launchers, which can also be absolute paths.
-  if (platform === "windows" && command === "code")
-    return probe("command:code", () => succeeds(exec("where.exe", ["/q", "$PATH:code"], { timeout: 2000 })));
+  if (platform === "windows" && command === "code") {
+    // Herdr runs the code launcher in WSL for guest paths. Check that
+    // PATH first, without paying for a Windows process on every cold start.
+    if (settings()?.wsl && await commandExists(command, "linux")) return true;
+    return probe("windows:code", () => succeeds(exec("where.exe", ["/q", "$PATH:code"], { timeout: 2000 })));
+  }
   return probe(`command:${command}`, () => platform === "windows"
     ? succeeds(powershell(`Get-Command -CommandType Application -Name ${psQuote(command)} | Out-Null`))
     : succeeds(exec("sh", ["-c", 'p=$(command -v -- "$1") && [ -f "$p" ] && [ -x "$p" ]', "external-apps", command])));
@@ -98,7 +102,7 @@ async function vaults(platform) {
 }
 
 // Read preferences when a menu opens, and cache availability checks briefly without starting apps.
-export async function load(on) {
+export async function load(on, preview) {
   const platform = window()?.platform;
   if (on || !platform) return null;
   let apps;
@@ -116,7 +120,13 @@ export async function load(on) {
   const installed = await Promise.all(apps.map(async (app) => {
     for (const plan of app.launch[platform] ?? []) {
       const launcher = await usable(plan, platform, desktop);
-      if (launcher) return { ...app, launcher };
+      if (launcher) {
+        const entry = { ...app, launcher };
+        // Do not block the first Windows menu on unrelated vault discovery.
+        if (preview && platform === "windows" && app.id === "vscode")
+          preview({ platform, desktop, select, apps: [entry] });
+        return entry;
+      }
     }
     return null;
   }));

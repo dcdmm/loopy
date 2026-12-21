@@ -22,7 +22,8 @@ function fixture(localWindows = false, ready = true) {
     readTextFile: () => new Promise(resolve => reads.push(resolve)),
     external: {
       load: () => new Promise(resolve => apps.push(resolve)),
-      choices: state => state ? [{ label: "Open in " + state, id: "code" }] : [],
+      choices: state => state?.desktop ? [{ label: "Show in File Explorer", id: "reveal" }]
+        : state ? [{ label: "Open in " + state, id: "code" }] : [],
       isReveal: () => false,
     },
     openOverlay: spec => dialogs.push(spec.props.naming), closeOverlay: id => closed.push(id),
@@ -78,6 +79,35 @@ function fixture(localWindows = false, ready = true) {
     shift: shift => modifiers({ modifiers: { shift } }, cx),
     warm: () => Menu.preload(cx, null), press: (name, extra) => key({ key: name, ...extra }, cx) };
 }
+
+test("the first background popup probes desktop apps as soon as the window attaches", async () => {
+  const f = fixture(true, false);
+  const popup = f.open({ root: "/repo", repo: "/repo", tab: "t" });
+  assert.equal(f.apps.length, 0);
+  f.reads[0]("{}");
+  f.attach();
+  await f.advance(16);
+  assert.equal(f.apps.length, 1);
+  assert.equal(popup.list, undefined);
+  f.apps[0]("VS Code");
+  await f.advance(16);
+  assert.ok(labels(popup).includes("Open in VS Code"));
+  assert.ok(labels(popup).includes("Git Graph"));
+  assert.deepEqual(labels(popup), labels(f.open({ root: "/repo", repo: "/repo", tab: "t" })));
+  assert.equal(f.paints(), 1);
+});
+
+test("a slow app probe still offers the Windows file manager without moving rows later", async () => {
+  const f = fixture(true);
+  const popup = f.open({ root: "C:/repo" });
+  await f.advance(405);
+  const before = labels(popup);
+  assert.ok(before.includes("Show in File Explorer"));
+  f.apps[0]("VS Code");
+  await f.advance(50);
+  assert.deepEqual(labels(popup), before);
+  assert.equal(f.paints(), 1);
+});
 
 test("a multi-select popup opened before its window never defaults to permanent deletion", async () => {
   for (const attach of [true, false]) {
@@ -309,11 +339,11 @@ test("multi-select skips probes and a remote folder never inherits local desktop
   assert.ok(labels(remote).includes("Git Graph"));
 });
 
-function windowsApps({ code = true, obsidian = true, folder = "C:\\AppData" } = {}) {
+function windowsApps({ code = true, obsidian = true, wsl = false, guestCode = false, folder = "C:\\AppData" } = {}) {
   const commands = [];
   const config = functionsFrom(source("app-config"), {}, ["config", "defaults", "labels"]);
   const external = functionsFrom(source("external-apps"), {
-    ...config, appHome: () => "C:/app", window: () => ({ platform: "windows" }),
+    ...config, settings: () => ({ wsl }), appHome: () => "C:/app", window: () => ({ platform: "windows" }),
     async readTextFile(path) {
       if (path === folder + "\\obsidian\\obsidian.json")
         return JSON.stringify({ vaults: { myNotes: { path: "D:\\Notes" } } });
@@ -321,6 +351,7 @@ function windowsApps({ code = true, obsidian = true, folder = "C:\\AppData" } = 
     },
     async exec(name, args) {
       commands.push([name, ...args]);
+      if (name === "sh") return { code: guestCode ? 0 : 1 };
       if (name === "where.exe") return { code: code ? 0 : 1 };
       if (name === "reg.exe") return { code: obsidian ? 0 : 1 };
       if (name === "cmd.exe") return { code: 0, stdout: "APPDATA=" + folder + "\r\n" };
@@ -345,6 +376,21 @@ test("Windows presets probe PATH and the protocol without starting PowerShell or
   const absent = windowsApps({ code: false, obsidian: false });
   assert.deepEqual(absent.ids(await absent.load(), "D:/Notes/test.md"), ["default", "reveal"]);
   assert.equal(absent.commands.length, 2);
+});
+
+test("WSL checks the guest launcher first and only previews a verified editor", async () => {
+  for (const guestCode of [true, false]) {
+    const f = windowsApps({ wsl: true, guestCode, code: false });
+    const previews = [];
+    const state = await f.load(null, preview => previews.push(preview));
+    assert.equal(f.commands[0][0], "sh");
+    assert.equal(f.commands.some(c => c[0] === "where.exe"), !guestCode);
+    assert.equal(previews.length, guestCode ? 1 : 0);
+    if (guestCode) assert.deepEqual(f.ids(previews[0], "/home/a"), ["vscode", "default", "reveal"]);
+    assert.equal(f.ids(state, "/home/a").includes("vscode"), guestCode);
+  }
+  const fallback = windowsApps({ wsl: true });
+  assert.ok(fallback.ids(await fallback.load(), "/home/a").includes("vscode"));
 });
 
 test("Windows vault lookup keeps the UTF-8 fallback for non-ASCII profile paths", async () => {

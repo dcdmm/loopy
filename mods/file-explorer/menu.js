@@ -194,7 +194,8 @@ function prepare(cache, cx, read) {
 export default class Menu {
   static preload(cx, on, checkGit = true) {
     if (checkGit) prepare(git, cx, async () => (await readTextFile(`${appHome()}/mods/${DIFF}/mod.json`)) != null);
-    if (!on) prepare(desktop, cx, () => external.load(on));
+    if (!on && window()?.platform) prepare(desktop, cx, () => external.load(on,
+      desktop.value ? undefined : preview => { desktop.value ??= preview; }));
   }
 
   init(cx) {
@@ -208,13 +209,18 @@ export default class Menu {
     const checkGit = !multi && menu.tab && (menu.diff || menu.history || menu.repo);
     const local = !multi && !menu.on;
     const copy = {};
+    const noPlatform = () => !menu.on && !window()?.platform;
+    const deferDesktop = local && noPlatform();
     if (!multi) Menu.preload(cx, menu.on, Boolean(checkGit));
     if (menu.on && menu.path && !menu.dir && !menu.paths) {
       const path = ops.under(menu.root, menu.path);
       prepare(copy, cx, async () => await ops.hasLocalCopy(path) ? path : false);
     }
     const publish = () => {
-      this.list = rows(menu, local ? desktop.value : null, checkGit && git.value, copy.value);
+      // File Explorer and the default file association are built into Windows.
+      // A slow third-party launcher probe must not suppress them.
+      const builtin = local && window()?.platform === "windows" ? { platform: "windows", desktop: true, apps: [] } : null;
+      this.list = rows(menu, local ? desktop.value ?? builtin : null, checkGit && git.value, copy.value);
       this.choices = this.list.filter(row => row.act);
     };
     // A warm menu is synchronous. On the first click only, wait briefly for
@@ -222,17 +228,20 @@ export default class Menu {
     const cold = cache => cache.pending && cache.value === undefined;
     // A new window may not have a platform in init. Never publish a
     // permanent-only local menu while its trash capability is unknown.
-    const noPlatform = () => !menu.on && !window()?.platform;
-    const waiting = () => noPlatform() || (local && cold(desktop)) || (checkGit && cold(git)) || cold(copy);
-    if (!waiting()) return publish();
+    const waiting = () => (local && cold(desktop)) || (checkGit && cold(git)) || cold(copy);
+    if (!noPlatform() && !waiting()) return publish();
     cx.spawn(async cx => {
       const deadline = Date.now() + 400;
-      while (waiting() && Date.now() < deadline) await cx.sleep(16);
+      while (noPlatform() && Date.now() < deadline) await cx.sleep(16);
       if (noPlatform()) {
         const overlay = props()?.overlay;
         if (overlay) closeOverlay(overlay);
         return;
       }
+      // init can precede the very first window. Probe once it exists,
+      // keeping the original deadline and publishing one immutable list.
+      if (deferDesktop) Menu.preload(cx, menu.on, false);
+      while (waiting() && Date.now() < deadline) await cx.sleep(16);
       publish();
       cx.notify();
     });
