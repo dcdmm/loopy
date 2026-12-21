@@ -212,6 +212,79 @@ test("late snippets are discarded after leaving History or switching projects", 
   }
 });
 
+test("History restores rows and snippets immediately and quietly verifies the saved revision", async () => {
+  const gate = pending();
+  const f = fixture(req => req.op === "latest" ? { latest: { one: { role: "assistant", text: "saved" } } } :
+    req.op !== "list" ? undefined : req.since ? gate.promise : { ...result, stamp: req.scope });
+  f.paint(); await f.settle(); f.click("sessions-history"); await f.settle();
+  f.paint(); f.expire(); await f.settle();
+  f.pick("one"); await f.settle(); f.paint();
+  f.click("sessions-recent");
+  const count = f.requests.length;
+  f.click("sessions-history");
+  assert.equal(f.requests.length, count);
+  assert.equal(f.mod.loading, false);
+  assert.equal(f.mod.preview, null);
+  assert.equal(f.mod.pages.size, 0);
+  assert.equal(f.mod.root, first.cwd);
+  assert.equal(f.mod.items.length, 2);
+  assert.ok(f.labels.includes("saved"));
+  f.expire();
+  assert.equal(f.requests.length, count);
+  assert.equal(f.tick(), 650);
+  assert.equal(f.requests.at(-1).since, "project");
+  assert.equal(f.mod.items.length, 2);
+  gate.resolve({ rows: [second], stamp: "new" });
+  await f.settle(); f.paint();
+  assert.equal(f.mod.items.length, 1);
+  assert.equal(f.mod.items[0].key, second.key);
+  assert.equal(f.mod.snippets.has("one"), false);
+  f.mod.close();
+  assert.equal(f.mod.historyPages.size, 0);
+});
+
+test("History cache isolates projects, scopes, agent filters and queries and respects refresh and expiry", async () => {
+  const f = fixture(req => req.op === "list" ? { ...result, stamp: "ok" } : undefined);
+  const cold = async () => {
+    assert.equal(f.mod.items.length, 0);
+    assert.equal(f.mod.loading, true);
+    f.expire(); await f.settle(); f.paint();
+  };
+  f.paint(); await f.settle(); f.click("sessions-history"); await cold();
+  f.click("sessions-all"); await cold();
+  f.click("sessions-project"); assert.equal(f.mod.items.length, 2);
+  f.click("sessions-filter"); f.click("filter-pi"); await cold();
+  f.input.set_value("query"); await cold();
+  f.click("sessions-clear"); assert.equal(f.mod.items.length, 2);
+  f.click("refresh-sessions"); await cold();
+  for (let i = 0; i < 5; i++) {
+    f.move({ key: "project-" + i, wsl: "Ubuntu", cwd: "/other-" + i }); f.paint(); await cold();
+  }
+  assert.equal(f.mod.historyPages.size, 3);
+  f.move({ key: "native", windows: true, cwd: "/other-4" }); f.paint(); await cold();
+  f.click("sessions-recent"); await f.settle(); f.paint();
+  for (const entry of f.mod.historyPages.values()) entry.at -= 31000;
+  f.click("sessions-history"); await cold();
+  f.mod.close();
+});
+
+test("History restores the original first-page cursor after browsing older pages", async () => {
+  const rows = Array.from({ length: 100 }, (_, i) => ({ ...first, key: "k" + i, id: "id" + i }));
+  const cursor = ["42", "k99"];
+  const f = fixture(req => req.op !== "list" ? undefined : req.before ?
+    { rows: [second], before: undefined } : { rows, before: cursor, stamp: "same" });
+  f.paint(); f.click("sessions-history"); await f.settle(); f.paint();
+  f.click("session-more"); await f.settle(); f.paint();
+  assert.equal(f.mod.items.length, 101);
+  f.click("sessions-recent"); f.click("sessions-history");
+  assert.equal(f.mod.items.length, 100);
+  assert.deepEqual(f.mod.more, cursor);
+  f.click("session-more"); await f.settle();
+  assert.equal(f.mod.items.at(-1).key, second.key);
+  assert.deepEqual(f.requests.at(-1).before, cursor);
+  f.mod.close();
+});
+
 test("a failed snippet read never blocks preview or repeats on every frame", async () => {
   const f = fixture(req => { if (req.op === "latest") throw Error("not available"); });
   f.paint(); f.click("sessions-history"); await f.settle(); f.paint();

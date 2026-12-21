@@ -111,6 +111,7 @@ export default class Sessions extends View {
     this.agent = null;
     this.generation = 0;
     this.live = new Map();
+    this.historyPages = new Map();
     this.input = InputState.new({ placeholder: "Search sessions…" });
     this.scroll = VirtualListScrollHandle.new();
     this.input.on("change", (_e, cx) => {
@@ -129,6 +130,7 @@ export default class Sessions extends View {
     }
     if (this.names) { this.names.closed = true; return; }
     this.invalidate();
+    this.historyPages.clear();
     this.input.release();
     this.scroll.release();
   }
@@ -345,6 +347,23 @@ export default class Sessions extends View {
     this.live.clear();
     this.scroll.scroll_to_item(0);
     this.query = this.input.value().trim();
+    if (this.mode === "history" && !this.query) {
+      const key = this.historyKey();
+      const page = this.historyPages.get(key);
+      if (page && Date.now() - page.at < 30000) {
+        this.items = page.items.slice();
+        this.more = page.more;
+        this.root = page.root;
+        this.snippets = page.snippets;
+        this.auto.stamp = page.stamp;
+        // Rebuild date headings and live links from current desktop state.
+        this.rebuild();
+        this.queueMessages(cx);
+        this.scheduleRefresh(cx, true);
+        return;
+      }
+      this.historyPages.delete(key);
+    }
     // Recent spans projects. Never reuse a project search, a preview or a
     // live identity, and keep the launch checks tied to the new location.
     const cached = this.recentPage;
@@ -389,6 +408,21 @@ export default class Sessions extends View {
       host: this.storageKey, agent: this.agent, at: Date.now(), stamp: this.auto.stamp, extended: this.extended };
   }
 
+  historyKey() {
+    return JSON.stringify([this.storageKey, this.where.key, this.where.cwd, this.scope, this.agent]);
+  }
+
+  cacheHistory() {
+    // Keep the first page with its own cursor, never a truncated copy of an
+    // extended list. Only compact summaries survive a tab change.
+    const key = this.historyKey();
+    this.historyPages.delete(key);
+    if (this.items.length > 100) return;
+    this.historyPages.set(key, { at: Date.now(), root: this.root, stamp: this.auto.stamp,
+      items: this.items.slice(), more: this.more, snippets: this.snippets });
+    if (this.historyPages.size > 3) this.historyPages.delete(this.historyPages.keys().next().value);
+  }
+
   // Replace the owner on a search, filter, pin or manual page change. A
   // previous check can finish, but can't update or restart this view.
   resetRefresh(stamp) {
@@ -431,6 +465,8 @@ export default class Sessions extends View {
           if (this.auto !== state) return;
           if (!visible()) { state.soon = true; return; }
           if (result.unchanged) {
+            const page = this.mode === "history" && this.historyPages.get(this.historyKey());
+            if (page && page.stamp === state.stamp) page.at = Date.now();
             state.delay = Math.min(30000, state.delay * 2);
             return;
           }
@@ -518,7 +554,10 @@ export default class Sessions extends View {
       if (index >= 0) this.scroll.scroll_to_item(index);
     }
     if (this.mode === "recent") this.cacheRecent();
-    else this.recentPage = null;
+    else {
+      this.recentPage = null;
+      this.cacheHistory();
+    }
     if (this.more && (this.needRecent || this.needLive() || (this.doneOpen && this.missingDone))) this.load(cx);
     this.queueMessages(cx);
     cx.notify();
@@ -526,7 +565,12 @@ export default class Sessions extends View {
 
   load(cx) {
     const ticket = this.generation, where = this.where;
-    if (this.more) this.resetRefresh(this.auto.stamp);
+    const firstHistory = this.mode === "history" && !this.query && !this.more;
+    if (this.more) {
+      this.resetRefresh(this.auto.stamp);
+      // Detach the first page's summary cache before loading older pages.
+      if (this.mode === "history") this.snippets = new Map(this.snippets);
+    }
     const keys = new Set(this.items.map(row => row.key));
     const compact = this.mode === "recent" && !this.query;
     const target = compact ? RECENT_LIMIT : this.items.length + 100;
@@ -554,6 +598,7 @@ export default class Sessions extends View {
           cx.notify();
         } while (this.more && (this.items.length < target || this.needRecent || this.needLive() ||
           (this.mode === "recent" && !this.query && this.doneOpen && this.missingDone)));
+        if (firstHistory) this.cacheHistory();
       } catch (err) {
         if (this.current(ticket)) this.error = this.listError = err.message;
       } finally {
@@ -840,6 +885,7 @@ export default class Sessions extends View {
       .when(this.mode === "history" && !!this.where.cwd && !this.expanded, el =>
         el.child(scope("project", "Project")).child(scope("all", "All")))
       .child(button(t, "refresh-sessions", svg("frame/settings/refresh.svg").size(14), cx => {
+        this.historyPages.clear();
         this.watch = this.recentPage = null; this.search(cx); cx.notify();
       }).tooltip("Refresh sessions"));
   }
