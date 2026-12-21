@@ -19,12 +19,14 @@ function fixture(read, storage = new Map(), prepareJump) {
   cx.stop_propagation = () => {};
   const timers = new Set(), nodes = new Map(), inputEvents = {}, requests = [], launches = [], jumps = [], terminals = [];
   const down = new Map();
-  const labels = [];
+  const labels = [], refresh = new Set(), host = { visible: true };
+  let now = Date.now();
   let hover, over;
   let where = { key: "wsl", wsl: "Ubuntu", cwd: first.cwd }, query = "", pick, right, wheel;
   cx.timer.after = (delay, action) => {
-    const task = { delay, action, cancel: () => timers.delete(task) };
-    timers.add(task);
+    const group = delay >= 500 ? refresh : timers;
+    const task = { delay, action, cancel: () => group.delete(task) };
+    group.add(task);
     return task;
   };
   const expire = () => { for (const t of [...timers]) { t.cancel(); t.action(cx); } };
@@ -50,6 +52,7 @@ function fixture(read, storage = new Map(), prepareJump) {
   const scroll = { height: 150, offset: () => ({ y: 0 }), viewport_size: () => ({ height: scroll.height }),
     scroll_to_item() {}, release() {} };
   const mod = view(main, {
+    window: () => host, Date: class extends Date { static now() { return now; } },
     props: () => ({}), savedNames: () => ({}), prepareJump,
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     ...functionsFrom(reader, {}, ["agents", "reference", "liveRows", "identities"]), checking: () => false,
@@ -73,7 +76,14 @@ function fixture(read, storage = new Map(), prepareJump) {
   const pointer = y => ({ bounds: { height: scroll.height * 2, width: 500 }, local_position: { x: 70, y: y * 2 } });
   return { mod, paint, click, pick: key => pick(key, cx), expire, settle, input, requests, jumps, launches, nodes, timers, terminals,
     move(to) { where = to; }, right(key) { right(key, {}, cx); paint(); },
-    labels, hover(y) { hover(pointer(y), cx); }, leave() { over(false, cx); },
+    labels, hover(y) { over(true, cx); hover(pointer(y), cx); }, leave() { over(false, cx); },
+    host, refresh, tick() {
+      assert.equal(refresh.size, 1);
+      const [task] = refresh;
+      now += task.delay;
+      task.cancel(); task.action(cx);
+      return task.delay;
+    },
     wheel(y, offset, deferred = false) {
       if (deferred) wheel(pointer(y), cx);
       scroll.offset = () => ({ y: offset });
@@ -325,6 +335,193 @@ test("the small Recent page is reused across projects, bypassed by refresh and r
 
 const liveTerminal = { address: "t1", pid: 77, agent: "codex", status: "working", foreground: { pid: 99 } };
 const running = { t1: { agent: first.agent, id: first.id } };
+
+test("automatic refresh coalesces terminal changes and keeps open previews and pins", async () => {
+  const added = { ...second, key: "three", id: "three", updated: second.updated + 1 };
+  let rows = [first, second];
+  const f = fixture(req => req.op === "list" ? { rows, stamp: "page" } :
+    req.op === "running" ? { running } : undefined);
+  f.terminals.push(liveTerminal);
+  f.paint(); await f.settle(); f.paint();
+  f.right("one"); f.click("session-pin"); f.pick("two"); await f.settle(); f.paint();
+  const open = f.mod.preview;
+  rows = [added, first, second];
+  for (const status of ["blocked", "working", "done"]) {
+    f.terminals[0].status = status;
+    f.paint();
+  }
+  assert.equal(f.tick(), 650);
+  await f.settle(); f.paint(); await f.settle();
+  assert.equal(f.requests.filter(r => r.op === "list").length, 2);
+  assert.deepEqual(Array.from(f.requests.filter(r => r.op === "list").at(-1).pinned), ["one"]);
+  assert.deepEqual(Array.from(f.mod.rows, r => r.key), ["pinned", "one", "recent", "three", "two"]);
+  assert.equal(f.mod.preview, open);
+  assert.equal(f.mod.live.get("one").address, "t1");
+  assert.deepEqual(f.jumps, []);
+  assert.deepEqual(f.launches, []);
+  f.mod.close();
+  assert.equal(f.refresh.size, 0);
+});
+
+test("idle refresh uses the last stamp, backs off, stops when hidden and retries after failure", async () => {
+  let fail = false;
+  const f = fixture(req => {
+    if (fail) throw Error("temporary");
+    return req.since ? { unchanged: true, stamp: req.since } : { ...result, stamp: "first" };
+  });
+  f.paint(); await f.settle(); f.paint();
+  const previous = f.mod.rows;
+  assert.equal(f.tick(), 6000); await f.settle();
+  assert.equal(f.requests.at(-1).since, "first");
+  assert.equal(f.tick(), 12000); await f.settle();
+  f.host.visible = false;
+  f.tick(); f.paint();
+  assert.equal(f.refresh.size, 0);
+  assert.equal(f.requests.length, 3);
+  f.host.visible = true;
+  f.paint(); fail = true;
+  assert.equal(f.tick(), 650); await f.settle();
+  assert.equal(f.mod.rows, previous);
+  assert.equal(f.mod.error, null);
+  const active = { key: "wsl", wsl: "Ubuntu", cwd: first.cwd };
+  f.move(null); f.tick();
+  assert.equal(f.requests.length, 4);
+  assert.equal(f.refresh.size, 0);
+  f.move(active); f.paint();
+  assert.equal(f.refresh.size, 1);
+  f.input.set_value("a query"); f.paint(); f.expire(); await f.settle(); f.paint();
+  assert.equal(f.refresh.size, 0);
+  f.mod.close();
+});
+
+test("a busy list holds its order until the pointer leaves, with no repeated reads", async () => {
+  const f = fixture(req => req.op === "list" ? (req.since ? { rows: [second, first], stamp: "b" }
+    : { ...result, stamp: "a" }) : undefined);
+  f.paint(); await f.settle(); f.paint();
+  f.hover(21);
+  f.tick(); await f.settle(); f.paint();
+  assert.equal(f.mod.hoverKey, "one");
+  assert.equal(f.mod.rows[0].key, "one");
+  f.tick(); await f.settle();
+  assert.equal(f.requests.length, 2);
+  f.leave();
+  f.tick(); await f.settle();
+  assert.equal(f.mod.rows[0].key, "two");
+  assert.equal(f.requests.length, 2);
+  f.mod.close();
+});
+
+test("a reply refresh invalidates only its own page and ignores an older snippet still in flight", async () => {
+  const batch = pending();
+  let late = true;
+  const f = fixture(req => {
+    if (req.op === "list") return req.since ?
+      { rows: [{ ...first, updated: first.updated + 1 }, second], stamp: "new" } : { ...result, stamp: "old" };
+    if (req.op === "latest") return late ? batch.promise : { latest: { one: { role: "assistant", text: "new" } } };
+  });
+  f.paint(); await f.settle(); f.paint();
+  await f.mod.page(first); await f.mod.page(second);
+  const saved = f.mod.pages.get("two");
+  f.hover(20); f.expire(); f.tick();
+  await Promise.resolve();
+  batch.resolve({ latest: { one: { role: "assistant", text: "old" }, two: { role: "user", text: "kept" } } });
+  await f.settle(); f.paint();
+  assert.equal(f.mod.pages.has("one"), false);
+  assert.equal(f.mod.pages.get("two"), saved);
+  assert.equal(f.mod.snippets.has("one"), false);
+  assert.equal(f.mod.snippets.get("two").text, "kept");
+  late = false;
+  f.expire(); await f.settle(); f.paint();
+  assert.deepEqual(Array.from(f.requests.at(-1).rows, r => r.key), ["one"]);
+  assert.ok(f.labels.includes("new"));
+  f.mod.close();
+});
+
+test("History refresh keeps the scroll anchor, older pages and cursor when a session moves to the front", async () => {
+  const rows = Array.from({ length: 200 }, (_, i) => ({ ...first, id: "id" + i, key: "k" + i, updated: first.updated - i }));
+  const cursor = i => [String(rows[i].updated) + "000000", rows[i].key];
+  const f = fixture(req => {
+    if (req.op !== "list") return { latest: {} };
+    if (req.before) return { rows: rows.slice(100), before: cursor(199) };
+    if (req.since) return { rows: [{ ...rows[150], updated: first.updated + 1 }, ...rows.slice(0, 99)],
+      before: cursor(98), stamp: "moved" };
+    return { rows: rows.slice(0, 100), before: cursor(99), stamp: "initial" };
+  });
+  f.paint(); f.click("sessions-history"); await f.settle(); f.paint();
+  f.click("session-more"); await f.settle(); f.paint();
+  let anchor;
+  f.mod.scroll.scroll_to_item = i => { anchor = f.mod.rows[i].key; };
+  f.scrollTo(30 + 62 * 4);
+  f.tick(); await f.settle(); f.paint();
+  assert.equal(anchor, "k4");
+  assert.equal(f.mod.items[0].key, "k150");
+  assert.equal(f.mod.items.length, 200);
+  assert.equal(new Set(f.mod.items.map(r => r.key)).size, 200);
+  assert.deepEqual(f.mod.more, cursor(199));
+  f.mod.close();
+});
+
+test("History keeps the last good rows and snippets during a partial project scan", async () => {
+  const next = pending();
+  const f = fixture(req => {
+    if (req.op === "latest") return { latest: { one: { role: "assistant", text: "before" } } };
+    if (req.before) return next.promise;
+    if (req.since) return { rows: [], before: ["100", "cursor"], stamp: "b" };
+    return { ...result, stamp: "a" };
+  });
+  f.paint(); f.click("sessions-history"); await f.settle(); f.paint();
+  f.expire(); await f.settle(); f.tick(); await Promise.resolve();
+  assert.equal(f.requests.at(-1).before[1], "cursor");
+  assert.equal(f.mod.items.length, 2);
+  next.resolve({ rows: [{ ...first, updated: first.updated + 10 }] });
+  await f.settle(); f.paint();
+  assert.ok(f.labels.includes("before"));
+  assert.equal(f.mod.snippets.get("one").stale, true);
+  f.expire(); await f.settle();
+  assert.equal(f.mod.snippets.get("one").stale, undefined);
+  assert.equal(f.mod.items.length, 1);
+  f.mod.close();
+});
+
+test("an automatic retry clears the initial list error and waits for a menu to close", async () => {
+  let failed = false;
+  const f = fixture(() => {
+    if (!failed) { failed = true; throw Error("unavailable"); }
+    return result;
+  });
+  f.paint(); await f.settle(); f.paint();
+  assert.equal(f.mod.error, "unavailable");
+  f.tick(); await f.settle(); f.paint();
+  assert.equal(f.mod.error, null);
+  f.right(first.key); f.tick(); await f.settle();
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.mod.menu.row.key, "one");
+  f.mod.close();
+});
+
+test("a menu or filter change cannot be displaced by a late automatic response", async () => {
+  for (const action of ["pin", "filter", "project", "search", "close"]) {
+    const gate = pending();
+    const f = fixture(req => req.since ? gate.promise : { ...result, stamp: "a" });
+    f.paint(); await f.settle(); f.paint(); f.tick();
+    assert.equal(f.refresh.size, 0);
+    if (action === "pin") { f.right("two"); f.click("session-pin"); }
+    if (action === "filter") { f.click("sessions-filter"); f.click("filter-pi"); }
+    if (action === "project") { f.move({ key: "next", cwd: "/next" }); f.paint(); }
+    if (action === "search") { f.input.set_value("search"); f.expire(); }
+    if (action === "close") f.mod.close();
+    gate.resolve({ rows: [{ ...first, key: "wrong" }], stamp: "stale" });
+    await f.settle();
+    assert.ok(!f.mod.items.some(r => r.key === "wrong"));
+    assert.notEqual(f.mod.auto.stamp, "stale");
+    if (action !== "close") {
+      f.paint();
+      if (action === "search") assert.equal(f.refresh.size, 0);
+      f.mod.close();
+    }
+    assert.equal(f.refresh.size, 0);
+  }
+});
 
 test("a verified active row outside the short page is still reachable", async () => {
   const rows = Array.from({ length: 12 }, (_, i) => ({ ...first, id: "i" + i, key: "k" + i }));

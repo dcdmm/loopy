@@ -2,7 +2,7 @@
 // separate identity check in names.js without loading the conversation list.
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popup, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
-import { checking, props, theme } from "herdr";
+import { checking, props, theme, window } from "herdr";
 import { NameObserver, savedNames } from "./names.js";
 import { agents, identities, launch, liveRows, localTerminals, location, prepareJump, read, reference } from "./reader.js";
 
@@ -46,6 +46,8 @@ function grouped(items, now = new Date()) {
   return rows;
 }
 
+const needsSnippet = (cache, key) => !cache.has(key) || cache.get(key)?.stale;
+
 // Allow two extra rows on either side. Skip body hits, which already
 // have a better snippet than the conversation's most recent turn.
 function visibleMessages(rows, heights, scroll, cache) {
@@ -56,7 +58,7 @@ function visibleMessages(rows, heights, scroll, cache) {
   for (let i = 0; i < rows.length && y < end; i++) {
     y += heights[i];
     const row = rows[i];
-    if (y <= first || row.group || row.match || cache.has(row.key)) continue;
+    if (y <= first || row.group || row.match || !needsSnippet(cache, row.key)) continue;
     const ref = { ...reference(row), updated: row.updated };
     size += JSON.stringify(ref).length;
     if (batch.length && (batch.length === 24 || size > 20000)) break;
@@ -117,6 +119,8 @@ export default class Sessions extends View {
 
   invalidate() {
     this.generation++;
+    this.resetRefresh();
+    this.overList = this.extended = false;
     this.timer?.cancel();
     this.timer = null;
     this.snippetTimer?.cancel();
@@ -174,7 +178,9 @@ export default class Sessions extends View {
     this.aliases = savedNames(this.where);
     const signature = JSON.stringify(refs);
     const statuses = JSON.stringify(terminals.map(t => [t.status, t.name]));
-    if (this.watch?.signature === signature) {
+    if (this.watch && (this.watch.signature !== signature || this.watch.statuses !== statuses))
+      this.scheduleRefresh(cx, true);
+    if (this.watch?.signature === signature && !this.watch.recheck) {
       if (this.watch.statuses !== statuses) {
         this.watch.statuses = statuses;
         this.watch.terminals = terminals;
@@ -183,7 +189,8 @@ export default class Sessions extends View {
       return;
     }
     const where = this.where;
-    const watch = this.watch = { signature, terminals, statuses, running: {} };
+    const running = this.watch?.signature === signature ? this.watch.running : {};
+    const watch = this.watch = { signature, terminals, statuses, running };
     this.rebuild();
     if (!refs.length) return;
     cx.spawn(async cx => {
@@ -277,6 +284,7 @@ export default class Sessions extends View {
     this.done = done;
     this.restored = restored;
     this.pinned = pinned;
+    this.resetRefresh();
     this.recentPage = null;
     this.error = this.preview = this.click = null;
     this.expanded = false;
@@ -303,6 +311,8 @@ export default class Sessions extends View {
         cached.agent === this.agent && Date.now() - cached.at < 3000) {
       this.items = cached.items.slice();
       this.more = cached.more;
+      this.auto.stamp = cached.stamp;
+      this.extended = cached.extended;
       this.root = null;
       this.rebuild();
       if (this.more && (this.needRecent || this.needLive())) this.load(cx);
@@ -317,30 +327,178 @@ export default class Sessions extends View {
     else start(cx);
   }
 
-  load(cx) {
-    const ticket = this.generation, where = this.where;
+  listRequest(before) {
+    const where = this.where;
     const scope = this.mode === "history" && where.cwd ? this.scope : "all";
-    const args = { op: "list", cwd: where.cwd, scope, agent: this.agent, query: this.query };
+    const args = { op: "list", cwd: where.cwd, scope, agent: this.agent, query: this.query, before };
     if (this.query) {
       const q = this.query.toLowerCase();
       args.nameMatches = Object.entries(savedNames(where))
         .filter(([, name]) => typeof name === "string" && name.toLowerCase().includes(q)).map(([id]) => id);
+    } else if (!before && this.mode === "recent") {
+      args.limit = Math.min(100, RECENT_LIMIT + this.done.size);
+      if (this.pinned.size) args.pinned = [...this.pinned.values()];
     }
+    return args;
+  }
+
+  cacheRecent() {
+    this.recentPage = this.items.length > 120 ? null : { items: this.items.slice(), more: this.more,
+      host: this.storageKey, agent: this.agent, at: Date.now(), stamp: this.auto.stamp, extended: this.extended };
+  }
+
+  // Replace the owner on a search, filter, pin or manual page change. A
+  // previous check can finish, but can't update or restart this view.
+  resetRefresh(stamp) {
+    this.auto?.timer?.cancel();
+    this.auto = { stamp, delay: 6000 };
+  }
+
+  refreshBusy() {
+    return this.menu || this.picker || this.starting || this.expanded ||
+      this.wheelTimer || Date.now() < this.browsingUntil;
+  }
+
+  scheduleRefresh(cx, soon = false) {
+    if (this.closed || this.query) return;
+    const state = this.auto;
+    // A burst of terminal changes should trigger one check, even when it
+    // arrives during a previous read. Leave full-text searches alone.
+    if (soon && !state.soon) {
+      state.timer?.cancel();
+      state.timer = null;
+      state.soon = true;
+    }
+    if (state.timer || state.running || this.loading) return;
+    if (!window()?.visible) { state.soon = true; return; }
+    const working = this.watch?.terminals.some(t => t.status === "working");
+    const delay = state.soon ? 650 : working ? 5000 : state.delay;
+    state.timer = cx.timer.after(delay, cx => {
+      if (this.auto !== state) return;
+      state.timer = null;
+      // A hidden stack child may retain timers without getting a render.
+      const visible = () => window()?.visible && location()?.key === this.where?.key;
+      if (!visible()) { state.soon = true; state.pending = null; return; }
+      if (this.refreshBusy() || (state.pending && this.overList))
+        return this.scheduleRefresh(cx, true);
+      state.soon = false;
+      state.running = true;
+      cx.spawn(async cx => {
+        try {
+          const result = state.pending || await this.refreshPage(state, visible);
+          if (this.auto !== state) return;
+          if (!visible()) { state.soon = true; return; }
+          if (result.unchanged) {
+            state.delay = Math.min(30000, state.delay * 2);
+            return;
+          }
+          // Do not move a different conversation under a stationary pointer.
+          if (this.refreshBusy() || (this.overList && (result.rows.length !== this.items.length ||
+              result.rows.some((row, i) => this.items[i].key !== row.key)))) {
+            state.pending = result;
+            state.soon = true;
+            return;
+          }
+          if (state.pending) state.soon = true;
+          state.pending = null;
+          state.delay = 6000;
+          state.stamp = result.stamp;
+          this.applyRefresh(result, cx);
+        } catch {
+          // Keep the last good page when a store is temporarily unavailable.
+          state.delay = Math.min(30000, state.delay * 2);
+        } finally {
+          state.running = false;
+          if (this.auto === state && visible()) this.scheduleRefresh(cx);
+        }
+      });
+    });
+  }
+
+  async refreshPage(state, visible) {
+    const result = await read(this.where, { ...this.listRequest(), since: state.stamp });
+    if (result.unchanged || this.mode !== "history") return result;
+    // A budgeted scan can stop before finding even one project match.
+    // Complete the first History page before replacing the visible rows.
+    while (result.before && result.rows.length < 100 && this.auto === state && visible()) {
+      const next = await read(this.where, { ...this.listRequest(result.before), limit: 100 - result.rows.length });
+      result.rows.push(...next.rows);
+      result.before = next.before;
+    }
+    return result;
+  }
+
+  applyRefresh(result, cx) {
+    if (this.error === this.listError) this.error = this.listError = null;
+    const old = new Map(this.items.map(row => [row.key, row]));
+    // An agent may have started before its first conversation was on disk.
+    if (this.watch?.terminals.length && result.rows.some(row => !old.has(row.key)))
+      this.watch.recheck = true;
+    const items = result.rows.map(row => {
+      const prev = old.get(row.key);
+      old.delete(row.key);
+      const same = prev && prev.cwd === row.cwd && sessionId(prev) === sessionId(row);
+      if (same && prev.updated === row.updated && prev.title === row.title) return prev;
+      this.pages.delete(row.key);
+      // Keep the previous snippet on screen until its replacement arrives.
+      const snippet = this.snippets.get(row.key);
+      if (same && snippet) this.snippets.set(row.key, { ...snippet, stale: true });
+      else this.snippets.delete(row.key);
+      return row;
+    });
+    // Keep pages already opened with Show more or Done and their cursor.
+    // Rows that moved to the front have already been removed from old.
+    let more = result.before;
+    if (this.extended && more) {
+      const cutoff = Number(more[0]) / 1000000;
+      for (const [key, row] of old) {
+        if (row.updated > cutoff || (this.mode === "recent" && this.pinned.has(sessionId(row)))) continue;
+        items.push(row);
+        old.delete(key);
+        more = this.more;
+      }
+    }
+    for (const key of old.keys()) {
+      this.pages.delete(key);
+      this.snippets.delete(key);
+    }
+    // Keep the top visible conversation in view when new entries come in
+    // above an older page. No scrolling is needed at the top of the list.
+    let y = this.scroll.offset().y;
+    const anchor = y > 0 ? this.rows.findIndex((row, i) => (y -= this.heights[i]) < 0 && !row.group) : -1;
+    const key = this.rows[anchor]?.key;
+    this.items = items;
+    this.more = more;
+    this.root = result.root;
+    this.rebuild();
+    if (key && this.rows[anchor]?.key !== key) {
+      const index = this.rows.findIndex(row => row.key === key);
+      if (index >= 0) this.scroll.scroll_to_item(index);
+    }
+    if (this.mode === "recent") this.cacheRecent();
+    else this.recentPage = null;
+    if (this.more && (this.needRecent || this.needLive() || (this.doneOpen && this.missingDone))) this.load(cx);
+    this.queueMessages(cx);
+    cx.notify();
+  }
+
+  load(cx) {
+    const ticket = this.generation, where = this.where;
+    if (this.more) this.resetRefresh(this.auto.stamp);
     const keys = new Set(this.items.map(row => row.key));
     const compact = this.mode === "recent" && !this.query;
     const target = compact ? RECENT_LIMIT : this.items.length + 100;
     this.loading = true;
-    this.error = null;
+    this.error = this.listError = null;
     cx.spawn(async cx => {
       try {
         // Deliver matches progressively. A slow search may finish one
         // outstanding slice, but cannot replace a newer search or project.
         do {
-          const first = compact && !this.more;
-          const limit = first ? Math.min(100, RECENT_LIMIT + this.done.size) : undefined;
-          const pinned = first && this.pinned.size ? [...this.pinned.values()] : undefined;
-          const result = await read(where, { ...args, before: this.more, limit, pinned });
+          const result = await read(where, this.listRequest(this.more));
           if (!this.current(ticket)) return;
+          if (!this.more) this.auto.stamp = result.stamp;
+          else this.extended = true;
           this.root = result.root;
           for (const row of result.rows) {
             if (keys.has(row.key)) continue;
@@ -349,15 +507,13 @@ export default class Sessions extends View {
           }
           this.more = result.before;
           this.rebuild();
-          if (compact && this.items.length <= 120)
-            this.recentPage = { items: this.items.slice(), more: this.more, host: this.storageKey,
-              agent: this.agent, at: Date.now() };
+          if (compact) this.cacheRecent();
           this.queueMessages(cx);
           cx.notify();
         } while (this.more && (this.items.length < target || this.needRecent || this.needLive() ||
           (this.mode === "recent" && !this.query && this.doneOpen && this.missingDone)));
       } catch (err) {
-        if (this.current(ticket)) this.error = err.message;
+        if (this.current(ticket)) this.error = this.listError = err.message;
       } finally {
         if (this.current(ticket)) { this.loading = false; cx.notify(); }
       }
@@ -382,7 +538,10 @@ export default class Sessions extends View {
         catch { /* A stale preview must not block history or resume. */ }
         if (!this.current(ticket)) return;
         this.reading = false;
-        for (const row of rows) this.snippets.set(row.key, latest?.[row.key] ?? null);
+        for (const row of rows) {
+          if (this.items.some(r => r.key === row.key && r.updated === row.updated && r.id === row.id))
+            this.snippets.set(row.key, latest?.[row.key] ?? null);
+        }
         cx.notify();
         // The user may have scrolled during this batch. Recheck the
         // viewport after layout instead of draining a queue of stale reads.
@@ -414,6 +573,7 @@ export default class Sessions extends View {
   }
 
   wheel(event, cx) {
+    this.browsingUntil = Date.now() + 500;
     if (this.mode !== "recent") return this.queueMessages(cx, 90);
     if (this.query) return;
     if (!event.local_position) return this.cancelHover(cx);
@@ -442,10 +602,11 @@ export default class Sessions extends View {
     // Drawing a row never waits on a subprocess. Read nearby summaries in
     // one batch and keep the full page read for a stationary pointer.
     if (changed) {
+      this.browsingUntil = Date.now() + 500;
       this.hoverKey = row.key;
       this.hoverOffset = offset;
       cx.notify();
-      if (!this.snippets.has(row.key)) this.queueMessages(cx, 0);
+      if (needsSnippet(this.snippets, row.key)) this.queueMessages(cx, 0);
     }
     if (scrolling || this.wheelTimer) return;
     const ticket = this.generation;
@@ -497,6 +658,7 @@ export default class Sessions extends View {
   }
 
   pressRow(event, cx) {
+    this.browsingUntil = Date.now() + 500;
     this.cancelHover(cx);
     this.pressed = null;
     if (this.starting) return;
@@ -548,7 +710,7 @@ export default class Sessions extends View {
       return this.resume(row, cx);
     }
     this.click = { key, at: now };
-    if (this.preview?.row.key === key) return;
+    if (this.preview?.row.key === key && this.preview.row.updated === row.updated) return;
     this.show(row, cx);
   }
 
@@ -737,7 +899,10 @@ export default class Sessions extends View {
     return v_flex().flex_1().min_h(0).px(5)
       .child(div().id("sessions-viewport").relative().flex_1().min_h(0)
         .on_size_change((_size, cx) => this.queueMessages(cx))
-        .on_hover((inside, cx) => { if (!inside) this.cancelHover(cx); })
+        .on_hover((inside, cx) => {
+          this.overList = inside;
+          if (!inside) this.cancelHover(cx);
+        })
         .on_mouse_move((e, cx) => this.hoverRow(e, cx))
         .on_mouse_down("left", (e, cx) => this.pressRow(e, cx))
         .on_scroll_wheel((e, cx) => this.wheel(e, cx))
@@ -827,6 +992,7 @@ export default class Sessions extends View {
     if (!this.where) return div();
     if (this.where.remote) return div().p(14).text_size(12).text_color(t.muted).child("Select a local project to browse sessions.");
     this.observe(cx);
+    this.scheduleRefresh(cx);
     const glance = !this.menu && !this.expanded && this.hoverKey && this.rows.find(r => r.key === this.hoverKey);
     return v_flex().id("loopy-sessions").size_full().min_h(0).min_w(0).text_size(12.5).text_color(t.foreground)
       .child(this.header(t))

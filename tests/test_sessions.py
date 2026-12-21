@@ -110,6 +110,61 @@ class SessionRequests(unittest.TestCase):
         (self.other / ".git").mkdir()
         self.assertEqual(self.request(pinned=wanted, scope="project", cwd=str(self.other))["rows"], [])
 
+    def test_unchanged_refresh_skips_log_reads_and_respects_filters_and_pins(self):
+        for i in range(4):
+            os.utime(self.pi(i), (1700000000 + i,) * 2)
+        self.claude()
+        old = self.request(agent="pi")["rows"][-1]
+        pinned = dict(agent="pi", limit=1, pinned=[old["key"]])
+        project = dict(scope="project", cwd=str(self.sub))
+        for args in ({}, pinned, project, dict(project, agent="pi")):
+            stamp = self.request(**args)["stamp"]
+            with patch.object(sessions, "read", side_effect=AssertionError("opened a session")):
+                self.assertEqual(self.request(**args, since=stamp), {"unchanged": True, "stamp": stamp})
+        page = self.request(**pinned)
+        stamp = page["stamp"]
+        self.assertEqual(page["rows"][-1], old)
+        for change in (dict(limit=2), dict(pinned=[]), dict(agent="claude"), project):
+            fresh = self.request(**{**pinned, **change}, since=stamp)
+            self.assertNotEqual(fresh["stamp"], stamp)
+            self.assertIn("rows", fresh)
+        for change in (dict(query="你好"), dict(before=page["before"])):
+            fresh = self.request(**pinned, **change, since=stamp)
+            self.assertTrue(fresh["rows"])
+            self.assertNotIn("stamp", fresh)
+
+    def test_refresh_detects_old_edits_and_replacements_even_with_same_latest_time(self):
+        empty = self.request(limit=1)["stamp"]
+        old = self.pi(1)
+        os.utime(old, (1700000000,) * 2)
+        new = self.pi(2)
+        os.utime(new, (1700000005,) * 2)
+        first = self.request(limit=1, since=empty)
+        os.utime(old, (1700000001,) * 2)
+        edited = self.request(limit=1, since=first["stamp"])
+        old.rename(old.with_name(f"2026-01-02_{sid(3)}.jsonl"))
+        replaced = self.request(limit=1, since=edited["stamp"])
+        self.assertEqual(first["rows"], edited["rows"])
+        self.assertEqual(edited["rows"], replaced["rows"])
+        self.assertEqual(len({empty, first["stamp"], edited["stamp"], replaced["stamp"]}), 4)
+
+    def test_refresh_detects_codex_index_rename_without_a_timestamp_change(self):
+        store = self.home / ".codex"
+        store.mkdir()
+        with closing(sqlite3.connect(store / "state_5.sqlite")) as db:
+            db.execute("CREATE TABLE threads(id TEXT, cwd TEXT, name TEXT, first_user_message TEXT, updated_at INTEGER)")
+            db.execute("INSERT INTO threads VALUES (?,?,?,?,?)", (sid(1), str(self.repo), "old", "first", 1720000000))
+            db.commit()
+            stamp = self.request(agent="codex")["stamp"]
+            with patch.object(sessions, "read", side_effect=AssertionError("opened a session")):
+                self.assertTrue(self.request(agent="codex", since=stamp)["unchanged"])
+            db.execute("UPDATE threads SET name='renamed'")
+            db.commit()
+        renamed = self.request(agent="codex", since=stamp)
+        self.assertEqual(renamed["rows"][0]["title"], "renamed")
+        self.assertNotEqual(renamed["stamp"], stamp)
+        self.assertFalse((store / "thread_history_1.sqlite").exists())
+
     def test_only_a_local_click_wakes_a_warm_identity_check(self):
         signal = self.home / "data" / ("loopy-sessions-jump-" + sid(1))
         script = self.home / "mods/loopy-sessions/sessions.py"

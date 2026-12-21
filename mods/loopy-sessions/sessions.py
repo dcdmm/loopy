@@ -123,6 +123,19 @@ def snippet(agent, path, sql, needle):
     return None
 
 
+def list_stamp(entries, root, stores, limit, pins):
+    # Bind the first page to its filters and the whole sorted inventory,
+    # including pins and older rows beyond the first page. No extra stat calls.
+    filters = [str(root) if root else None, stores, limit, sorted(pins)]
+    stamp = hashlib.sha256(json.dumps(filters).encode())
+    for modified, key, agent, path, sql in entries:
+        stamp.update(f"{modified}:{key}:{agent}\n".encode())
+        if sql:
+            # The Codex index can rename or move a thread without a new turn.
+            stamp.update(json.dumps([sql["cwd"], sql["title"], path is not None]).encode())
+    return stamp.hexdigest()[:32]
+
+
 def scan(req, home):
     root = project(req.get("cwd")) if req.get("scope") == "project" else None
     if req.get("scope") == "project" and root is None:
@@ -149,6 +162,11 @@ def scan(req, home):
     # A large inventory is rebuilt once per request. Budget the actual
     # message reads separately so a slow directory cannot force one row per process.
     entries = sorted(inventory(home, stores), key=lambda it: it[:2], reverse=True)
+    result = {"rows": rows, "root": str(root) if root else None}
+    if not query and not before:
+        result["stamp"] = list_stamp(entries, root, stores, limit, pins)
+        if req.get("since") == result["stamp"]:
+            return {"unchanged": True, "stamp": result["stamp"]}
     end = time.monotonic() + (1.3 if query else 0.55)
     last = None
     for modified, key, agent, path, sql in entries:
@@ -189,7 +207,8 @@ def scan(req, home):
                 ordinary += 1
         except INVALID:
             continue
-    return {"rows": rows, "before": more, "root": str(root) if root else None}
+    result["before"] = more
+    return result
 
 
 def preview(item, req):
