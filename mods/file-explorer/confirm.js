@@ -1,4 +1,4 @@
-// Asks before entries are deleted for good, where there is no Trash (`askToDelete()`). Opened as a
+// Asks before entries are deleted for good (`askToDelete()`). Opened as a
 // dialog with props { confirm: { title, detail, button, request, danger } }: Enter confirms
 // (leaves `request` for the panel, see ops.js), Esc cancels. `danger`: the button is red.
 // Drawn like Herdr's own confirm, which can only run an app command.
@@ -23,7 +23,7 @@ export function deleteQuestion(root, on, items) {
     detail: [
       one ? null : `${names(paths)}.`,
       folders ? (one && items[0].dir ? "The folder and everything in it are deleted." : "Folders are deleted with everything in them.") : null,
-      "There is no Trash here: this can't be undone.",
+      "This can't be undone.",
     ].filter(Boolean).join(" "),
     button: "Delete Permanently",
     danger: true,

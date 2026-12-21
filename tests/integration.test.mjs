@@ -124,7 +124,8 @@ test("WSL file operations and ripgrep handle spaces, quotes, Chinese text and co
     const { perform, canTrash } = functionsFrom(src("file-explorer/ops"), { ...wsl, sh }, ["perform", "canTrash"]);
     const ops = functionsFrom(src("project-search/ops"), { search, sh, needsGit: () => false }, ["find", "token"]);
     const name = "项目 it's [1].ts";
-    assert.equal(canTrash(null), false);
+    assert.equal(canTrash(null), true);
+    assert.equal(canTrash("remote"), false);
     assert.equal((await perform({ op: "make", root, to: "src", dir: true })).error, undefined);
     assert.equal((await perform({ op: "make", root, to: name })).error, undefined);
     writeFileSync(join(root, name), "查找中文\n");

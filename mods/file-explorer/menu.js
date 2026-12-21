@@ -57,13 +57,15 @@ function rows(m, apps, diffInstalled, localCopy) {
     act: (cx) => ops.copyPath(cx, m.root, path, relative),
   });
   const share = ops.canShare(m.on);
-  // Away from the folder shown: to the Trash at once, where there is one, as Finder does (undo
-  // brings it back); else for good, after a question (confirm.js).
-  const remove = (items, rule) => ops.canTrash(m.on)
-    ? { label: `Move to ${ops.trashName()}`, icon: "trash", rule, act: () => ops.request(items.length === 1
+  // In WSL the permanent action stays separate and always needs confirmation.
+  const remove = items => {
+    const trash = ops.canTrash(m.on), rows = [];
+    if (trash) rows.push({ label: `Move to ${ops.trashName(ops.under(m.root, items[0].path))}`, icon: "trash", rule: true, act: () => ops.request(items.length === 1
       ? { op: "trash", root: m.root, on: m.on, from: items[0].path }
-      : { op: "trash", root: m.root, on: m.on, paths: items.map(i => i.path) }) }
-    : { label: "Delete Permanently…", icon: "trash", rule, act: () => askToDelete(m.root, m.on, items) };
+      : { op: "trash", root: m.root, on: m.on, paths: items.map(i => i.path) }) });
+    if (!trash || ops.wsl?.(m.on)) rows.push({ label: "Delete Permanently…", icon: "trash", rule: !trash, act: () => askToDelete(m.root, m.on, items) });
+    return rows;
+  };
   // Several rows selected (`paths`, two or more, in the order drawn): what can be done to all of
   // them at once. Nothing that takes one item (Rename, Open Diff, the apps). Their paths are
   // copied as text, all of them; what goes on the file clipboard or away is `selection`
@@ -77,7 +79,7 @@ function rows(m, apps, diffInstalled, localCopy) {
     out.push(
       { label: "Copy Path", icon: "copy", rule: share, act: (cx) => ops.copyPaths(cx, m.root, paths, false) },
       { label: "Copy Relative Path", icon: "copy", act: (cx) => ops.copyPaths(cx, m.root, paths, true) },
-      remove(outer, true),
+      ...remove(outer),
     );
     return out;
   }
@@ -108,7 +110,7 @@ function rows(m, apps, diffInstalled, localCopy) {
       out.push(paste(m.dir ? m.path : ops.parent(m.path)), add(m.dir ? m.path : ops.parent(m.path)));
     }
     out.push(copyPath(m.path, false, true), copyPath(m.path, true));
-    out.push(remove([{ path: m.path, dir: m.dir }], true));
+    out.push(...remove([{ path: m.path, dir: m.dir }]));
     if (m.on && !m.dir && localCopy === abs) {
       const open = app => ops.request({ op: "open", app, path: abs, dir: false, on: null, localCopy: true });
       out.push(

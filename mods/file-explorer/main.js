@@ -99,7 +99,7 @@ function mix(a, b) {
 // What went wrong, as a toast's title.
 function failed(r) {
   if (r.op === "clip") return "Couldn't copy it to the clipboard";
-  if (r.op === "trash") return `Couldn't move it to the ${ops.trashName()}`;
+  if (r.op === "trash") return `Couldn't move it to the ${ops.trashName(ops.under(r.root, r.from))}`;
   if (r.op === "copy") return "Couldn't duplicate it";
   if (r.op === "make") return `Couldn't create the ${r.dir ? "folder" : "file"}`;
   if (r.op === "restore") return "Couldn't put it back";
@@ -111,7 +111,7 @@ function failed(r) {
 // The same for `k` of the `n` items of a batch (selection.js `steps()`), `r` one of those missed.
 function failedMany(r, k, n) {
   const of = `${k} of ${n} items`;
-  if (r.op === "trash") return `Couldn't move ${of} to the ${ops.trashName()}`;
+  if (r.op === "trash") return `Couldn't move ${of} to the ${ops.trashName(ops.under(r.root, r.from))}`;
   if (r.op === "restore") return `Couldn't put ${of} back`;
   return r.undo ? `Couldn't move ${of} back` : `Couldn't move ${of}`;
 }
@@ -766,6 +766,7 @@ export default class Files extends View {
       this.inIgnored = false; this.top = null; this.drag = null; this.over = null;
       // What undo takes back, and what was selected, are of the folder that was shown.
       this.last = null;
+      this.turn++;
       this.selection = new Set(); this.anchor = null;
       this.loading = false; this.again = false;
     }
@@ -943,7 +944,11 @@ export default class Files extends View {
     }
     // Only the last thing done can be taken back: after a duplicate, nothing can.
     if (turn === this.turn) {
-      if (done.length) { this.last = undoOf(done, reverse); this.lastAt = Date.now(); }
+      // A name conflict may be resolved outside Files. Retry only the failed
+      // restores, with the original undo deadline.
+      const retry = missed.map(m => m.step).filter(s => s.undo && s.op === "restore");
+      if (retry.length) this.last = retry.length === 1 ? retry[0] : { op: "batch", undo: true, steps: retry };
+      else if (done.length) { this.last = undoOf(done, reverse); this.lastAt = Date.now(); }
       // A permanent delete that failed may still have deleted some of its paths: the files
       // changed since the record before it, so that record is not brought back.
       else if (!r.undo && r.op !== "delete") this.last = before;
@@ -952,7 +957,11 @@ export default class Files extends View {
       const first = done[0].step;
       // A new file is made to be written: it opens in the editor.
       if (first.op === "make" && !first.dir && first.root === this.root && (first.on ?? null) === (this.on ?? null)) this.open(first.to);
-      this.report(done.map(d => d.step), turn === this.turn && Boolean(this.last));
+      const unverified = done.filter(d => d.step.op === "trash" && !d.result.trashed);
+      if (unverified.length) notify({ title: "Undo unavailable for " + names(unverified.map(d => d.step.from)),
+        body: "The system did not return a recovery location. Check the trash." });
+      const confirmed = done.filter(d => d.step.op !== "trash" || d.result.trashed);
+      if (confirmed.length) this.report(confirmed.map(d => d.step), turn === this.turn && Boolean(this.last));
     }
     this.refresh(cx, true);
     cx.notify();
@@ -966,13 +975,13 @@ export default class Files extends View {
     const body = (...parts) => [...parts, key && `${key} to undo`].filter(Boolean).join(" · ");
     const where = ops.parent(r.to ?? "") || ops.base(r.root), name = ops.base(r.to ?? "");
     if (r.op === "trash") {
-      const trash = ops.trashName();
+      const trash = ops.trashName(ops.under(r.root, r.from));
       if (n === 1) notify({ title: `Moved “${ops.base(r.from)}” to the ${trash}`, body: body() });
       else notify({ title: `Moved ${n} items to the ${trash}`, body: body(names(done.map(d => d.from))) });
     }
     else if (r.op === "delete") notify(r.paths.length === 1
-      ? { title: `Deleted “${ops.base(r.paths[0])}”`, body: "For good: there is no Trash here" }
-      : { title: `Deleted ${r.paths.length} items`, body: `${names(r.paths)}, for good: there is no Trash here` });
+      ? { title: `Deleted “${ops.base(r.paths[0])}”`, body: "Deleted permanently" }
+      : { title: `Deleted ${r.paths.length} items`, body: `${names(r.paths)}, permanently` });
     else if (r.dropped) notify(n === 1 ? { title: `Moved “${name}”`, body: body(`to ${where}`) } : { title: `Moved ${n} items`, body: body(`to ${where}`) });
     else if (r.op === "restore") notify(n === 1 ? { title: `Put “${name}” back`, body: `in ${where}` } : { title: `Put ${n} items back`, body: names(done.map(d => d.to)) });
     else if (r.undo && n > 1) notify({ title: `Moved ${n} items back`, body: names(done.map(d => d.to)) });
@@ -1060,7 +1069,7 @@ export default class Files extends View {
   }
 
   // The key `file-explorer.delete`: the rows selected, else the keyboard's row, go to the Trash
-  // at once, as in Finder (undo brings them back); where there is none (Linux, WSL, another
+  // at once, as in Finder (undo brings them back); where there is none (Linux, another
   // machine) they are deleted for good, after a question. Only while the tree has the keyboard.
   removeSelected(cx) {
     if (!this.root || !this.handle.is_focused()) return;

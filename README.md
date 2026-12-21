@@ -31,7 +31,9 @@ Loopy 默认使用 [Loopy Monokai](themes/loopy-monokai.json) 深色主题和 **
 在 **Settings → Machines → This computer** 切换模式后重启 Herdr。Git 和全文搜索工具 [ripgrep](https://github.com/BurntSushi/ripgrep#installation) 需要在使用的环境中分别安装。
 
 - **原生 Windows** 安装 Git for Windows，再运行 `winget install BurntSushi.ripgrep.MSVC`。
-- **WSL Ubuntu** 运行 `sudo apt install git ripgrep`。**WSL 下删除文件无法撤销，不进 Windows 回收站。**
+- **WSL Ubuntu** 运行 `sudo apt install git ripgrep python3`。
+
+WSL 的 Files 默认把 Linux 文件移到当前用户的回收站，`/mnt/c` 等固定盘上的文件交给 Windows 回收站。5 分钟内按 `Alt+Shift+Z` 可撤销最近一次可恢复的操作。跨文件系统或无法验证路径时会停止。右键 **Delete Permanently…** 需确认且无法撤销。
 
 WSL 下，Loopy 顶部 **+** 和右键菜单支持加速启动 Bash 和常用 Agent。首次用这两个入口之一打开普通 Bash，Loopy 会分别验证 Conda 和 NVM。验证通过后，当前终端的分屏按钮和默认快捷键 `Ctrl+Shift+O`（向右）、`Ctrl+Shift+E`（向下）也会加速。保留自定义键位，`Ctrl+Shift+T` 和新建项目仍由 Herdr 处理。
 

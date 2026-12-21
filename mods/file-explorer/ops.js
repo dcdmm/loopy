@@ -9,8 +9,8 @@
 //   { op: "make",    root, on, to, dir }    a new, empty file at `to`, or (dir) a new folder
 //   { op: "trash",   root, on, from }
 //   { op: "delete",  root, on, paths, dirs, stamps }    permanently delete the entries checked
-//                                                       by the dialog where there is no Trash
-//   { op: "restore", root, on, trashed, to }   out of the Trash again; trashed is absolute
+//                                                       by the permanent delete dialog
+//   { op: "restore", root, on, trashed, to }   trashed is a bin path or a WSL trash receipt
 //   { op: "add",     root, on, to, sources }   copies of files from elsewhere on this Mac (absolute
 //                                              paths) into the folder `to`: a drop from Finder
 //   { op: "paste",   root, on, to }         the same, for the files on the clipboard
@@ -25,7 +25,7 @@
 // `undo: true` on a request marks the reverse of an earlier one (main.js): it only changes the toast.
 // Copy Path and Copy Relative Path are no request: the clipboard takes text at once (copyPath).
 
-import { exec, focused, notify, panes, run, settings, shared, setShared, window } from "herdr";
+import { appHome, exec, focused, notify, panes, readTextFile, run, settings, shared, setShared, window } from "herdr";
 import * as external from "./external-apps.js";
 import { sh } from "./sh.js";
 
@@ -142,7 +142,7 @@ const STALE_DELETE = "The selection changed or could not be verified. Review it 
 
 function deleteTargets({ root, on, paths }) {
   return typeof root === "string" && root.startsWith("/") && !root.includes("\0") &&
-    Array.isArray(paths) && paths.length > 0 && paths.every(plainPath) && !canTrash(on);
+    Array.isArray(paths) && paths.length > 0 && paths.every(plainPath) && (!canTrash(on) || wsl(on));
 }
 
 function verifiedTypes({ paths, dirs, stamps }) {
@@ -203,15 +203,15 @@ function trashedPath(out) {
 
 // Windows, outside Herdr's WSL mode (where `exec` runs in Linux and paths are Linux paths).
 const windows = () => window()?.platform === "windows" && !settings()?.wsl;
+export const wsl = on => !on && window()?.platform === "windows" && Boolean(settings()?.wsl);
 const macos = () => window()?.platform === "macos";
 
-// The Trash and the system's file clipboard: macOS's (AppKit) and Windows' (the Recycle Bin and
-// File Explorer's clipboard, through PowerShell), for files on this computer.
-export const canTrash = (on) => !on && (macos() || windows());
-export const canShare = canTrash;
+// Only the local machine may use its trash or system file clipboard.
+export const canTrash = (on) => !on && (macos() || window()?.platform === "windows");
+export const canShare = (on) => !on && (macos() || windows());
 
 // What the system calls them, for the menu and the toasts.
-export const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
+export const trashName = (path) => (windows() || (wsl() && mounted(path)) ? "Recycle Bin" : "Trash");
 export const filesApp = () => (window()?.platform === "windows" ? "File Explorer" : "Finder");
 
 // An absolute path of this computer: `/x`, or on Windows `C:\x`, `C:/x` or `\\server\share`.
@@ -232,6 +232,52 @@ const psQuote = (s) => `'${s.replace(/['‘’‚‛]/g, "$&$&")}'`;
 const powershell = (script) => exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
   `$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; ${script}`], { timeout: 60000 });
 
+// Verify the mount using the parent only. wslpath -w on the item itself
+// can dereference a link and send its target to the Windows Recycle Bin.
+const mounted = path => /^\/mnt\/[a-z](?:\/|$)/i.test(path);
+async function drivePath(path) {
+  const [, , drive, ...parts] = path.split("/");
+  if (!parts.length || parts.some(p => /[\x00-\x1f\\:*?"<>|\uf000-\uf01f]|[. ]$/.test(p) ||
+    /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/i.test(p)) ||
+    parts[0].toLowerCase() === "$recycle.bin") throw Error("Invalid Windows file path.");
+  const result = await exec("wslpath", ["-w", parent(path)], { timeout: 5000 });
+  const expected = drive.toUpperCase() + ":\\" + parts.slice(0, -1).join("\\");
+  if (result.code !== 0 || result.stdout.replace(/\r?\n$/, "") !== expected)
+    throw Error("The Windows drive or folder could not be verified.");
+  return drive.toUpperCase() + ":\\" + parts.join("\\");
+}
+
+// Linux home trash. Keep the helper lazy and its receipt opaque to the panel.
+let trashProgram;
+async function linuxTrash(op, path, receipt) {
+  if (op === "restore" && (typeof receipt !== "string" || !/^[a-f0-9.]+$/.test(receipt)))
+    return { error: "Invalid WSL trash receipt." };
+  trashProgram ??= await readTextFile(appHome() + "/mods/file-explorer/trash.py");
+  if (!trashProgram) return { error: "The WSL trash helper is missing." };
+  const args = ["-I", "-B", "-S", "-c", trashProgram, op, path];
+  if (op === "restore") args.push(receipt);
+  const done = await exec("python3", args, { timeout: 30000 });
+  if (done.code !== 0) return { error: done.stderr.trim() || "WSL trash requires Python 3." };
+  const result = JSON.parse(done.stdout);
+  if (result?.error) return { error: result.error };
+  if (!result || typeof result !== "object" || (op === "trash" && !result.trashed))
+    return { error: "The WSL trash operation could not be verified." };
+  return result;
+}
+
+const binRecord = `function OriginalPath($record) {
+  $b = [IO.File]::ReadAllBytes($record)
+  if ($b.Length -lt 28) { return }
+  $v = [BitConverter]::ToInt64($b, 0)
+  if ($v -eq 2) {
+    $n = [BitConverter]::ToInt32($b, 24)
+    if ($n -gt 0 -and $n -le ($b.Length - 28) / 2) { return [Text.Encoding]::Unicode.GetString($b, 28, $n * 2 - 2) }
+  } elseif ($v -eq 1) {
+    return [Text.Encoding]::Unicode.GetString($b, 24, [Math]::Min(520, $b.Length - 24)).TrimEnd([char]0)
+  }
+}
+$bin = Join-Path ([IO.Path]::GetPathRoot($p)) ('$Recycle.Bin\\' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)`;
+
 // To the Recycle Bin, as File Explorer's Delete does, then prints where it went: the `$R…`
 // file of the item in the bin of its drive, found by the original path its `$I…` record holds
 // (format 2: the path's length at 24, the path from 28; format 1: the path from 24). Undo moves
@@ -242,8 +288,9 @@ const powershell = (script) => exec("powershell.exe", ["-NoProfile", "-NonIntera
 // network drive, a USB stick) is refused before anything happens (23). On one with a bin, an
 // item too big for it gets Windows' own question, as in File Explorer (FOF_WANTNUKEWARNING,
 // which only SHFileOperation takes): a no is 24, and a yes deletes it with nothing to print.
-const RECYCLE = (path) => `$p = [IO.Path]::GetFullPath(${psQuote(path)})
+const RECYCLE = (path, guard) => `$p = [IO.Path]::GetFullPath(${psQuote(path)})
 if (-not (Test-Path -LiteralPath $p)) { exit 18 }
+${guard ? 'if ([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint) { exit 25 }' : ''}
 $root = [IO.Path]::GetPathRoot($p)
 if ($root.StartsWith('\\\\') -or (New-Object IO.DriveInfo $root).DriveType -ne 'Fixed') { exit 23 }
 Add-Type -TypeDefinition @'
@@ -264,18 +311,35 @@ public static class HerdrRecycleBin {
   }
 }
 '@
-$since = [DateTime]::UtcNow.AddSeconds(-5)
+$since = [DateTime]::UtcNow
 $r = [HerdrRecycleBin]::Recycle($p)
 if ($r -eq 1223) { exit 24 }
 if ($r -ne 0) { [Console]::Error.Write("Windows refused it (error $r)"); exit 1 }
-$bin = Join-Path ([IO.Path]::GetPathRoot($p)) ('$Recycle.Bin\\' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+${binRecord}
 foreach ($i in @(Get-ChildItem -LiteralPath $bin -Force -Filter '$I*' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTimeUtc -ge $since } | Sort-Object LastWriteTimeUtc -Descending)) {
-  $b = [IO.File]::ReadAllBytes($i.FullName)
-  if ($b.Length -lt 28) { continue }
-  if ([BitConverter]::ToInt64($b, 0) -eq 2) { $o = [Text.Encoding]::Unicode.GetString($b, 28, [Math]::Max(0, [BitConverter]::ToInt32($b, 24) * 2 - 2)) }
-  else { $o = [Text.Encoding]::Unicode.GetString($b, 24, [Math]::Min(520, $b.Length - 24)).TrimEnd([char]0) }
+  try { $o = OriginalPath $i.FullName } catch { continue }
   if ($o -ieq $p) { [Console]::Out.Write((Join-Path $bin ('$R' + $i.Name.Substring(2)))); exit 0 }
 }`;
+
+// WSL cannot move a Windows bin path with its Linux shell. Only put back
+// the current user's own matching record, without replacing a newer file.
+async function restoreDrive(path, item) {
+  if (typeof item !== "string" || !/^[a-z]:\\\$Recycle\.Bin\\S-1-[0-9-]+\\\$R[^\\/:*?"<>|\x00-\x1f]+$/i.test(item))
+    return { error: "Invalid Recycle Bin item." };
+  const done = await powershell(`$p = ${psQuote(path)}
+${binRecord}
+$item = ${psQuote(item)}
+if ([IO.Path]::GetDirectoryName($item) -ine $bin) { exit 18 }
+$record = Join-Path $bin ('$I' + [IO.Path]::GetFileName($item).Substring(2))
+if (-not [IO.File]::Exists($record) -or (OriginalPath $record) -ine $p) { exit 18 }
+if (Test-Path -LiteralPath $p) { exit 17 }
+if ([IO.Directory]::Exists($item)) { [IO.Directory]::Move($item, $p) }
+else { [IO.File]::Move($item, $p) }
+try { [IO.File]::Delete($record) } catch {}`);
+  if (done.code === 17) return { error: "An item already exists at the destination. Nothing was overwritten." };
+  if (done.code === 18) return { error: "The original Recycle Bin item could not be verified." };
+  return done.code === 0 ? {} : { error: done.stderr.trim() || "It could not be put back" };
+}
 
 // The record beside a `$R…` file put back from the Recycle Bin: without it the bin would still
 // list the item.
@@ -367,12 +431,19 @@ export async function perform(r) {
     }
     if (r.op === "trash") {
       if (!canTrash(r.on)) return { error: `Only files on this computer can go to the ${trashName()}` };
-      if (windows()) {
-        const done = await powershell(RECYCLE(abs(r.from)));
+      const path = abs(r.from);
+      if (wsl()) {
+        if (!absolute(path) || !plainPath(path.slice(1)) || !plainPath(r.from)) return { error: "Invalid trash path." };
+        if (!mounted(path)) return await linuxTrash("trash", path);
+      }
+      if (windows() || wsl()) {
+        const done = await powershell(RECYCLE(wsl() ? await drivePath(path) : path, wsl()));
+        if (done.code === 25) return { error: "Use File Explorer to recycle a Windows link." };
         if (done.code === 18) return { error: `“${base(r.from)}” is no longer there` };
         if (done.code === 23) return { error: `Its drive has no Recycle Bin, so Windows would delete “${base(r.from)}” for good: it was left as it is` };
         if (done.code === 24) return { title: `Kept “${base(r.from)}”`, error: "Nothing was deleted" };
-        return done.code === 0 ? { trashed: done.stdout.trim() || null } : { error: done.stderr.trim() || "It could not be moved to the Recycle Bin" };
+        if (done.code !== 0) return { error: done.stderr.trim() || "It could not be moved to the Recycle Bin" };
+        return { trashed: done.stdout.trim() || null };
       }
       // The system's own, by its path: another `trash` on the PATH may not take `-v`, or not as this.
       const done = await exec("/usr/bin/trash", ["-v", abs(r.from)]);
@@ -387,6 +458,12 @@ export async function perform(r) {
       return done.code === 0 ? {} : { error: done.stderr.trim() || "It could not be deleted" };
     }
     if (r.op === "restore") {
+      if (!canTrash(r.on)) return { error: "Cannot restore from a local trash here." };
+      if (wsl()) {
+        const path = abs(r.to);
+        if (!absolute(path) || !plainPath(path.slice(1)) || !plainPath(r.to)) return { error: "Invalid restore path." };
+        return mounted(path) ? await restoreDrive(await drivePath(path), r.trashed) : await linuxTrash("restore", path, r.trashed);
+      }
       const done = await sh(["-c", MOVE, "file-explorer", r.trashed, abs(r.to), "move"], { on: r.on });
       if (done.code === 17) return taken(r.to);
       if (done.code === 18) return { error: `“${base(r.to)}” is no longer in the ${trashName()}` };

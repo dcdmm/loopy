@@ -274,7 +274,7 @@ function acting(answers = {}) {
     formatShortcut: () => "⌘Z", notify: t => toasts.push(t), setShared: (key, value) => moved.push([key, value]),
     ops: {
       ...PATHS, trashName: () => "Trash",
-      perform: async r => { performed.push(r); return answers[r.from ?? r.paths?.[0]] ?? (r.op === "trash" ? { trashed: `/Trash/${PATHS.base(r.from)}` } : {}); },
+      perform: async r => { performed.push(r); return answers[r.from ?? r.paths?.[0] ?? r.to] ?? (r.op === "trash" ? { trashed: `/Trash/${PATHS.base(r.from)}` } : {}); },
     },
   };
   const p = view(source("main"), host);
@@ -329,6 +329,39 @@ test("several to the Trash at once say what went, and come back with one undo; o
   assert.deepEqual(plain(toasts.at(-1)), { title: "Put 2 items back", body: "“d” and “a”" });
 });
 
+test("an unverified removal is never reported as recoverable", async () => {
+  const { p, toasts } = acting({ a: { trashed: null } });
+  const { cx, settle } = events();
+  p.act({ op: "trash", root: "/p", on: null, from: "a" }, cx);
+  await settle();
+  assert.equal(p.last, null);
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0].title, /Undo unavailable/);
+});
+
+test("a blocked restore keeps only failed steps with their original undo deadline", async () => {
+  const answers = {}, { p, performed } = acting(answers);
+  const { cx, settle } = events();
+  p.act({ op: "trash", root: "/p", on: null, paths: ["a", "b", "d"] }, cx);
+  await settle();
+  const original = p.lastAt -= 1000;
+  answers.b = answers.a = { error: "exists" };
+  p.undo(cx);
+  await settle();
+  assert.deepEqual(Array.from(p.last.steps, step => step.to), ["b", "a"]);
+  assert.equal(p.lastAt, original);
+  delete answers.a;
+  p.undo(cx);
+  await settle();
+  assert.equal(p.last.to, "b");
+  assert.equal(p.lastAt, original);
+  delete answers.b;
+  p.undo(cx);
+  await settle();
+  assert.equal(p.last, null);
+  assert.deepEqual(performed.slice(3).map(r => r.to), ["d", "b", "a", "b", "a", "b"]);
+});
+
 test("one item to the Trash says so with the undo key; a permanent delete leaves nothing to undo", async () => {
   const { p, toasts } = acting();
   const { cx, settle } = events();
@@ -379,12 +412,12 @@ test("the permanent delete asks in red, names what goes, and says it can't be un
   const { deleteQuestion } = functionsFrom(source("confirm"), { ops, names: sel.names }, ["deleteQuestion"]);
   const one = deleteQuestion("/p", null, [{ path: "src/a", dir: true }]);
   assert.equal(one.title, "Delete “a” permanently?");
-  assert.equal(one.detail, "The folder and everything in it are deleted. There is no Trash here: this can't be undone.");
+  assert.equal(one.detail, "The folder and everything in it are deleted. This can't be undone.");
   assert.equal(one.danger, true);
   assert.deepEqual(plain(one.request), { op: "delete", root: "/p", on: null, paths: ["src/a"], dirs: [true] });
   const many = deleteQuestion("/p", "vps", ["a", "b", "c", "d", "e"].map(path => ({ path, dir: false })));
   assert.equal(many.title, "Delete 5 items permanently?");
-  assert.equal(many.detail, "“a”, “b”, “c” and 2 more. There is no Trash here: this can't be undone.");
+  assert.equal(many.detail, "“a”, “b”, “c” and 2 more. This can't be undone.");
 });
 
 test("the permanent delete passes every path as an argument, and refuses one that is no entry", async () => {
