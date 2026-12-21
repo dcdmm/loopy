@@ -409,6 +409,27 @@ function editorWrite(context, paths) {
   return false;
 }
 
+// A paste can generate a watch batch before its process has returned.
+// Match only the selected paths and our sibling staging files. A root
+// overflow, unrelated path or mixed batch still takes the normal watch.
+const PASTE_TEMP = /^\.loopy-paste-[a-f0-9]{32}\.tmp$/i;
+function importScope(root, to, names) {
+  const fold = window()?.platform === "windows" && !settings()?.wsl;
+  const normalize = fold ? windowsPath : path => path;
+  const prefix = normalize(to ? ops.under(root, to) : root).replace(/\/+$/, "") + "/";
+  const selected = names && new Set(names.map(normalize));
+  return { to, matches(paths) {
+    return paths.every(raw => {
+      const path = normalize(raw);
+      if (!path.startsWith(prefix)) return false;
+      const name = path.slice(prefix.length);
+      if (PASTE_TEMP.test(name)) return true;
+      if (!selected) return /^image(?:-\d+)?\.png$/.test(name);
+      return selected.has(name) || /^\.loopy-copy\.[a-zA-Z0-9]{10}(?:\/|$)/.test(name);
+    });
+  } };
+}
+
 // Compare display paths (possibly aliases), but run Git in the actual checkout.
 function saveTargets(files, saves) {
   const windows = !files.on && window()?.platform === "windows" && !settings()?.wsl;
@@ -598,6 +619,57 @@ export default class Files extends View {
     });
   }
 
+  // Only screenshots have a known file type before the directory read.
+  // Show them immediately, including when the target was folded.
+  refreshImported(to, names, cx, image = false) {
+    const context = this.context;
+    context.importing = null;
+    if (!names.length) return;
+    if (to) this.folders.add(to);
+    const cached = context.cache?.get(to);
+    if ((image || cached) && !this.entries.has(to)) this.publish(to, cached?.entries ?? []);
+    if (image) this.made(to ? to + "/" + names[0] : names[0], false);
+    cx.notify();
+    // Importing .git itself can change which repository owns the tree.
+    if (!context.gitReady || names.some(name => name.toLowerCase() === ".git"))
+      return this.refresh(cx, true);
+    context.imported = { ...importScope(this.root, to, names), image, until: Date.now() + 750 };
+    this.queueImported(to, cx);
+  }
+
+  queueImported(to, cx) {
+    const context = this.context;
+    context.cache.delete(to);
+    (context.importQueue ??= new Map()).set(to, Date.now());
+    this.flushImports(cx);
+  }
+
+  // Serialize listings with polls, Git updates and autosaves. Multiple
+  // completions in one folder need only the latest listing and status.
+  flushImports(cx) {
+    const context = this.context;
+    if (!context.importQueue?.size || this.loading || context.saving || this.closed || !this.current(context)) return;
+    const pending = context.importQueue;
+    context.importQueue = null;
+    const saves = [];
+    for (const [path, at] of pending) {
+      // Re-opening a folded checkout restores its verified root without
+      // probing every sibling. saveTargets selects the deepest checkout.
+      if (path && this.folders.has(path) && !this.nestedGit.has(path)) {
+        const repo = this.entry(path)?.repo;
+        if (repo) this.nestedGit.set(path, gitMarks(null, ops.under(this.root, path), repo));
+      }
+      saves.push({ path: ops.under(this.root, path ? path + "/" : ""), on: this.on ?? null, at });
+    }
+    this.loading = true;
+    this.refreshTargets(saveTargets(this, saves), cx);
+    cx.spawn(async cx => {
+      try { await this.loadFolders([...pending.keys()], context, cx); }
+      catch { if (this.current(context)) context.catchUp = true; }
+      finally { this.finishRefresh(context, cx); cx.notify(); }
+    });
+  }
+
   finishRefresh(context, cx, saved = false) {
     if (this.context !== context || this.closed) return;
     if (saved) context.saving = false;
@@ -606,7 +678,7 @@ export default class Files extends View {
       const forced = this.again === "force";
       this.again = false;
       this.refresh(cx, forced);
-    }
+    } else this.flushImports(cx);
   }
 
   // Refreshes when it is time to: the window came back to the front after something changed,
@@ -639,6 +711,22 @@ export default class Files extends View {
           // A cancelled watch answers with nothing.
           if (paths.length && context.watch === watch && this.current(context)) {
             if (editorWrite(context, paths)) continue;
+            if (context.importing?.matches(paths)) {
+              context.importing.changed = true;
+              continue;
+            }
+            // A late notification could also be a delete or an external
+            // edit. Re-read that folder instead of swallowing the event.
+            const recent = context.imported;
+            if (recent && Date.now() > recent.until) context.imported = null;
+            else if (recent?.matches(paths)) {
+              // Recognize one paired screenshot rename, just as for an
+              // editor save. A single target event can mean deletion.
+              if (recent.image && paths.length === 2 && paths.filter(path => PASTE_TEMP.test(ops.base(path.replace(/\\/g, "/")))).length === 1)
+                recent.image = false;
+              else this.queueImported(recent.to, cx);
+              continue;
+            }
             context.cache.clear();
             context.dirtyAt = Date.now() + 1;
             if (paths.some(path => /(^|[\\/])\.git[\\/]?$/.test(path))) context.recheckAt = context.dirtyAt;
@@ -674,13 +762,15 @@ export default class Files extends View {
   }
 
   async loadFolders(paths, context, cx) {
-    const { on, cwd: root, generation, dirtyAt } = context;
-    const current = () => context.generation === generation && this.current(context);
+    const { on, cwd: root, generation, dirtyAt, imported } = context;
+    const current = () => !this.closed && context.generation === generation && this.current(context);
     const batch = await scanTree(context, paths, this.worker, cx, current);
     if (!current()) return;
     const markers = [];
     const show = (path, entries, partial = false) => {
       if (path && !this.folders.has(path)) return;
+      // Also guard a pending expand that started before the import.
+      if (context.importQueue?.has(path) || (context.imported !== imported && context.imported?.to === path)) return;
       this.publish(path, entries);
       const rows = this.entries.get(path);
       // A batch can stop part way through a directory at the overall tree limit.
@@ -1135,7 +1225,13 @@ export default class Files extends View {
     cx.spawn(async cx => {
       try { await this.importFiles(r, context, cx); }
       catch (e) { notify({ title: r.op === "paste" ? "Couldn't paste" : "Couldn't copy files", body: String(e?.message ?? e), level: "error" }); }
-      finally { this.changing = false; cx.notify(); }
+      finally {
+        const interrupted = context.importing;
+        context.importing = null;
+        this.changing = false;
+        if (interrupted?.changed && !this.closed && this.current(context)) this.refresh(cx, true);
+        cx.notify();
+      }
     });
   }
 
@@ -1147,6 +1243,7 @@ export default class Files extends View {
     let sources = r.sources ?? [];
     if (r.op === "paste") {
       const cut = this.cut;
+      if (context.watch) context.importing = importScope(this.root, r.to);
       const got = await ops.clipboardFiles(r, () => current() && cut === this.cut, cx);
       if (!current() || cut !== this.cut) return;
       if (got.error) return notify({ title: "Couldn't paste", body: got.error, level: "error" });
@@ -1154,9 +1251,7 @@ export default class Files extends View {
       this.cut = null;
       if (got.imageName) {
         this.last = null;
-        this.made(ops.join(r.to, got.imageName), false);
-        this.refresh(cx, true);
-        cx.notify();
+        this.refreshImported(r.to, [got.imageName], cx, true);
         return;
       }
       if (!got.paths.length) return notify({ title: "Nothing to paste", body: window()?.platform === "windows"
@@ -1184,6 +1279,7 @@ export default class Files extends View {
     // As in act(): nothing to take back while this runs, nor after it unless it all failed.
     const before = this.last, turn = ++this.turn;
     this.last = null;
+    if (context.watch) context.importing = importScope(this.root, r.to, sources.map(path => ops.base(ops.slashes(path))));
     const record = (done, source) => {
       // A file from File Explorer has `\` between its parts: `base` looks for `/`.
       if (done.error) missed.push({ name: ops.base(ops.slashes(source)), error: done.error }); else made.push(done.name);
@@ -1199,13 +1295,11 @@ export default class Files extends View {
     }
     if (!current()) return;
     if (made.length) {
-      // The folder that took them opens, so they are seen.
-      if (r.to && r.root === this.root && (r.on ?? null) === (this.on ?? null)) this.folders.add(r.to);
       notify({ title: made.length === 1 ? `Copied “${made[0]}”` : `Copied ${made.length} items`, body: `to ${r.to || ops.base(r.root)}` });
     }
     else if (turn === this.turn) this.last = before;
     if (missed.length) notify({ title: missed.length === 1 ? `Couldn't copy “${missed[0].name}”` : `Couldn't copy ${missed.length} items`, body: missed[0].error, level: "error" });
-    this.refresh(cx, true);
+    if (made.length) this.refreshImported(r.to, made, cx);
     cx.notify();
   }
 
