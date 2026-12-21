@@ -129,6 +129,73 @@ test("History only fetches nearby snippets and keeps search hits and row positio
   f.mod.close();
 });
 
+test("History follows the pointer across dates, including a wheel offset applied one frame late", async () => {
+  const rows = Array.from({ length: 50 }, (_, i) => ({ ...first, id: String(i), key: String(i),
+    title: "History " + i, updated: first.updated - (i >= 2 ? 86400000 * 3 : 0) }));
+  const f = fixture(req => req.op === "list" ? { rows } : { latest: {} });
+  f.paint(); f.click("sessions-history"); await f.settle(); f.paint();
+  f.hover(15); assert.equal(f.mod.hoverKey, null);
+  f.hover(47); f.paint();
+  assert.equal(f.mod.hoverKey, "0");
+  assert.equal(f.labels.filter(s => s === "History 0").length, 2);
+  f.wheel(47, 62); assert.equal(f.mod.hoverKey, "1");
+  f.wheel(47, 124); assert.equal(f.mod.hoverKey, null); // next date
+  f.wheel(47, 154, true); f.expire(); await f.settle(); f.paint();
+  assert.equal(f.mod.hoverKey, "2");
+  assert.equal(f.labels.filter(s => s === "History 2").length, 2);
+  for (const offset of [400, 700, 900, 1300]) f.wheel(47, offset);
+  assert.equal(f.mod.hoverKey, "20");
+  assert.equal(f.mod.snippetTimer.delay, 90);
+  f.expire(); await f.settle(); f.paint();
+  assert.equal(f.requests.filter(r => r.op === "latest").length, 2);
+  assert.ok(f.requests.every(req => ["list", "latest"].includes(req.op)));
+  f.right("20"); f.hover(47); f.paint();
+  assert.equal(f.mod.hoverKey, null);
+  assert.ok(f.nodes.has("session-preview"));
+  assert.equal(f.mod.preview, null);
+  assert.deepEqual(f.launches, []);
+  assert.deepEqual(f.jumps, []);
+  f.mod.close();
+});
+
+test("History restores the selected conversation after a glance and shares the warmed page across regrouping", async () => {
+  const gate = pending();
+  const f = fixture(req => req.op === "preview" && req.id === second.id ? gate.promise :
+    req.op === "latest" ? { latest: { two: { role: "assistant", text: "other answer" } } } : undefined);
+  f.paint(); f.click("sessions-history"); await f.settle(); f.paint();
+  f.expire(); await f.settle(); f.paint();
+  f.pick(first.key); await f.settle(); f.paint();
+  const clicked = f.mod.preview;
+  f.hover(105); f.expire(); f.paint();
+  assert.equal(f.mod.hoverKey, second.key);
+  assert.ok(!f.nodes.has("session-resume"));
+  assert.equal(f.labels.filter(s => s === "other answer").length, 2);
+  f.leave(); f.paint();
+  assert.equal(f.mod.preview, clicked);
+  assert.ok(f.nodes.has("session-resume"));
+  f.mod.rebuild(); f.paint();
+  f.press(105); f.pick(second.key);
+  gate.resolve({ total: 1, messages: [{ role: "assistant", text: "full second" }] });
+  await f.settle(); f.paint();
+  assert.equal(f.requests.filter(r => r.op === "preview" && r.id === second.id).length, 1);
+  assert.equal(f.mod.preview.page.messages[0].text, "full second");
+  assert.deepEqual(f.launches, []);
+  assert.deepEqual(f.jumps, []);
+  f.mod.close();
+});
+
+test("History search glances use the matching text and never prefetch the full search result", async () => {
+  const f = fixture(req => req.op === "list" ? { rows: [{ ...first, match: "matching line" }] } : undefined);
+  f.paint(); f.click("sessions-history"); await f.settle(); f.paint();
+  f.input.set_value("matching"); f.expire(); await f.settle(); f.paint();
+  f.hover(45); f.expire(); await f.settle(); f.paint();
+  assert.equal(f.labels.filter(s => s === "matching line").length, 2);
+  assert.ok(f.requests.every(req => req.op === "list"));
+  f.click("sessions-recent"); f.expire(); await f.settle(); f.paint();
+  assert.equal(f.mod.hoverKey, null);
+  f.mod.close();
+});
+
 test("late snippets are discarded after leaving History or switching projects", async () => {
   for (const project of [false, true]) {
     const gate = pending();

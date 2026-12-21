@@ -616,8 +616,9 @@ export default class Sessions extends View {
 
   wheel(event, cx) {
     this.browsingUntil = Date.now() + 500;
-    if (this.mode !== "recent") return this.queueMessages(cx, 90);
-    if (this.query) return;
+    // History shows snippets even when the pointer is over a date heading.
+    // Debounce those reads independently of the immediate hover feedback.
+    if (this.mode === "history") this.queueMessages(cx, 90);
     if (!event.local_position) return this.cancelHover(cx);
     // Herdr normally updates the offset before we receive the event.
     // Follow it immediately, then recheck once after any deferred layout.
@@ -633,7 +634,7 @@ export default class Sessions extends View {
 
   hoverRow(event, cx, scrolling = false) {
     if (messaging()) return this.cancelHover(cx);
-    if (this.mode !== "recent" || this.query || event.pressed_button) return;
+    if (event.pressed_button) return;
     if (this.wheelTimer) this.wheelEvent = event;
     const row = this.pointerRow(event);
     if (!row || row.key === this.preview?.row.key) return this.cancelHover(cx);
@@ -649,9 +650,10 @@ export default class Sessions extends View {
       this.hoverKey = row.key;
       this.hoverOffset = offset;
       cx.notify();
-      if (!row.terminal && needsSnippet(this.snippets, row.key)) this.queueMessages(cx, 0);
+      if (this.mode === "recent" && !row.terminal && !row.match && needsSnippet(this.snippets, row.key))
+        this.queueMessages(cx, 0);
     }
-    if (row.terminal || scrolling || this.wheelTimer) return;
+    if (row.terminal || this.query || scrolling || this.wheelTimer) return;
     const ticket = this.generation;
     this.hoverTimer = cx.timer.after(160, cx => this.warmRow(row, ticket, cx));
   }
@@ -682,13 +684,14 @@ export default class Sessions extends View {
     });
   }
 
-  // Keep at most four initial pages for a short visit to Recent. No search
-  // results, transcripts on disk, live previews or failed reads are cached.
+  // Keep at most four initial pages in memory. History date grouping creates
+  // new row objects on rebuild, so match the conversation and its revision.
   page(row, start) {
     const req = { op: "preview", ...reference(row), start, query: this.query };
-    if (start != null || this.mode !== "recent" || this.query || this.live.has(row.key)) return read(this.where, req);
+    if (start != null || this.query || this.live.has(row.key)) return read(this.where, req);
     const cache = this.pages, key = row.key, old = cache.get(key);
-    if (old?.row === row && Date.now() - old.at < 5000) return old.task;
+    if (old && old.row.agent === row.agent && old.row.id === row.id && old.row.cwd === row.cwd &&
+        old.row.updated === row.updated && Date.now() - old.at < 5000) return old.task;
     const entry = { row, at: Date.now() };
     entry.task = Promise.resolve(read(this.where, req)).catch(err => {
       if (cache.get(key) === entry) cache.delete(key);
@@ -708,7 +711,7 @@ export default class Sessions extends View {
     const row = this.pointerRow(event);
     if (!row || row.terminal) return;
     if (!this.live.has(row.key)) {
-      if (this.mode === "recent" && !this.query && row.key !== this.preview?.row.key)
+      if (!this.query && row.key !== this.preview?.row.key)
         cx.spawn(async () => { try { await this.page(row); } catch { /* Retry on click. */ } });
       return;
     }
@@ -954,7 +957,7 @@ export default class Sessions extends View {
   glance(t, row, docked) {
     const last = this.snippets.get(row.key);
     const name = this.rowName(row, this.live.get(row.key));
-    const text = last && last.text !== name ? (last.role === "user" ? "You · " : "") + last.text : "";
+    const text = row.match || (last && last.text !== name ? (last.role === "user" ? "You · " : "") + last.text : "");
     return v_flex().id("session-glance").gap(6).p(12).border_color(t.border)
       .when(docked, el => el.flex_1().min_h(0).border_t(1).overflow_hidden())
       .when(!docked, el => el.w(316).rounded(8).border_1().bg(t.popover).shadow_md())
@@ -999,7 +1002,7 @@ export default class Sessions extends View {
           .child(Scrollbar.vertical("session-list").viewport_from_layout().absolute().inset_0()))
         .when(!!glance && !this.preview, el => {
           const index = rows.indexOf(glance);
-          const middle = this.heights.slice(0, index).reduce((n, h) => n + h, 0) + ROW_HEIGHT / 2;
+          const middle = this.heights.slice(0, index).reduce((n, h) => n + h, 0) + this.heights[index] / 2;
           return el.child(div().absolute().right(-12).top(middle - this.scroll.offset().y)
             .child(Popup.new("sessions-glance", div().size(1)).anchor("left_center")
               .content(this.glance(t, glance, false))));
