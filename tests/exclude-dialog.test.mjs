@@ -6,7 +6,13 @@ const source = name => new URL("../mods/file-explorer/" + name + ".js", import.m
 
 async function fixture(saved, raw = JSON.stringify({ "files.exclude": saved }), overrides = {}) {
   const writes = [], clicks = new Map(), shared = new Map(), actions = [];
+  const ids = new Set(), timers = new Set(), keys = new Map();
   const { cx, settle } = events();
+  cx.timer.every = ms => {
+    timers.add(ms);
+    return { cancel: () => timers.delete(ms) };
+  };
+  cx.stop_propagation = () => {};
   const disk = { text: raw };
   const host = {
     appHome: () => "\\\\?\\C:\\Herdr",
@@ -18,14 +24,19 @@ async function fixture(saved, raw = JSON.stringify({ "files.exclude": saved }), 
       writes.push(JSON.parse(text));
     },
     shared: key => shared.get(key), setShared: (key, value) => shared.set(key, value),
-    run: (name, opts) => actions.push([name, opts.section]),
+    run: (name, opts) => actions.push([name, opts?.section]),
     theme: () => ({}), window: () => ({ platform: "windows" }), settings: () => ({}),
+    updates: () => ({ app: {}, core: {}, mode: "off" }), telemetry: () => null,
+    layouts: () => ["loopy"], layout: () => ({ title: "Loopy" }), themes: () => [], fonts: () => [],
+    layoutOptions: () => ({}),
+    exec: async () => ({ code: 0, stdout: "Ubuntu" }),
+    hc: async () => ({ code: 0, stdout: '{"machines":[]}' }),
     props: () => ({ overlay: "test" }),
     closeOverlay: id => { assert.equal(id, "test"); dialog.close(); },
   };
   cx.focus_handle = () => ({ focus() {} });
   cx.write_to_clipboard = text => { cx.copied = text; };
-  const field = ({ value = "" }) => {
+  const field = ({ value = "" } = {}) => {
     const listeners = {};
     return {
       value: () => value,
@@ -38,9 +49,10 @@ async function fixture(saved, raw = JSON.stringify({ "files.exclude": saved }), 
   const node = () => {
     let id;
     const el = new Proxy({}, { get: (_, method) => (...args) => {
-      if (method === "id") id = args[0];
+      if (method === "id") { id = args[0]; ids.add(id); }
       if (method === "when" && args[0]) args[1](el);
       if (method === "on_click") clicks.set(id, args[0]);
+      if (method === "on_key_down") keys.set(id, args[0]);
       return el;
     } });
     return el;
@@ -50,25 +62,35 @@ async function fixture(saved, raw = JSON.stringify({ "files.exclude": saved }), 
   const store = functionsFrom(source("exclude-store"), { ...host, ...logic },
     ["formatSettings", "parseSettings", "readSettings", "saveSettings", "settingsPath"]);
   const components = {
-    div: node, svg: node, h_flex: node, v_flex: node, NumberInput: { new: node },
+    div: node, svg: node, image: node, h_flex: node, v_flex: node, NumberInput: { new: node }, Popup: { new: node },
     v_virtual_list: node, Scrollbar: { vertical: node },
     Input: { new: node }, Editor: { new: node }, InputState: { new: field }, EditorState: { new: field },
     ScrollHandle: { new: () => ({ scroll_to_item() {}, release() {} }) },
   };
+  const { HerdrSettings } = functionsFrom(source("herdr-settings"), {
+    ...host, ...components, readTextFile: async () => "{}", ...overrides,
+  }, ["HerdrSettings"]);
   const { TrashPanel } = functionsFrom(source("trash-panel"), { ...components }, ["TrashPanel"]);
   const { ExcludeDialog } = functionsFrom(source("exclude-dialog"), {
-    ...host, ...logic, ...store, ...components, TrashPanel, ...overrides,
+    ...host, ...logic, ...store, ...components, TrashPanel, HerdrSettings, ...overrides,
   }, ["ExcludeDialog"]);
   const dialog = new ExcludeDialog();
   dialog.init(cx);
   await settle();
-  const click = id => {
+  const render = () => {
+    keys.clear();
+    ids.clear();
     clicks.clear();
-    dialog.render();
+    dialog.render(cx);
+    return ids;
+  };
+  const click = id => {
+    render();
     assert.ok(clicks.has(id), id);
     clicks.get(id)({}, cx);
   };
-  return { dialog, input: dialog.input, click, writes, disk, actions, cx, settle };
+  const key = (key, modifiers = {}) => { render(); keys.get("loopy-settings")({ key, modifiers }, cx); };
+  return { dialog, input: dialog.input, click, writes, disk, actions, cx, settle, render, timers, key };
 }
 
 test("Files keeps edits local until Save and preserves disabled patterns when renamed", async () => {
@@ -163,13 +185,95 @@ test("broken JSON is editable without writing defaults or losing the draft", asy
   assert.deepEqual(writes, [{ "files.exclude": { "**/*.txt": true } }]);
 });
 
-test("the path copies in Windows form and the other sections open native settings", async () => {
-  const { click, cx, actions, writes } = await fixture({});
+test("all seven Windows settings sections stay in one dialog across Look, other pages and back", async () => {
+  const { click, cx, actions, writes, dialog, settle, render, timers, key } = await fixture({});
   click("exclude-path");
   assert.equal(cx.copied, "C:\\Herdr\\loopy\\settings.json");
-  click("settings-look");
-  assert.deepEqual(actions, [["app.settings", "look"]]);
+  assert.equal(dialog.herdr, undefined);
+  const sections = ["files", "trash", "look", "machines", "alerts", "updates", "privacy"];
+  for (const page of ["look", "trash", "machines", "alerts", "updates", "privacy", "files", "look", "files"]) {
+    click("settings-" + page);
+    await settle();
+    const ids = render();
+    const local = page === "files" || page === "trash";
+    assert.deepEqual([...ids].filter(id => /^settings-(?!sections)/.test(id)), sections.map(id => "settings-" + id));
+    assert.equal(dialog.herdr.section ?? dialog.section, page);
+    assert.equal(ids.has("exclude-Save"), local);
+    if (!local) {
+      assert.ok(ids.has("st-body-" + page));
+      key("s", { control: true });
+    }
+    assert.deepEqual([...timers], page === "machines" ? [3000] : page === "updates" ? [300] : []);
+    assert.ok(!dialog.closed);
+  }
+  assert.deepEqual(actions, []);
   assert.deepEqual(writes, []);
+});
+
+test("Escape dismisses a font picker first and releases page state when the dialog closes", async () => {
+  const { click, dialog, key, timers, writes, settle } = await fixture({});
+  click("settings-look");
+  await settle();
+  click("st-f-font");
+  assert.equal(dialog.herdr.picking, "font");
+  key("escape");
+  assert.equal(dialog.herdr.picking, null);
+  assert.ok(!dialog.closed);
+  click("settings-machines");
+  key("escape");
+  await settle();
+  assert.ok(dialog.closed && dialog.herdr.fontInput.released && dialog.herdr.renameInput.released);
+  assert.equal(timers.size, 0);
+  assert.deepEqual(writes, []);
+});
+
+test("Look writes only the selected layout preference and never calls the Files save path", async () => {
+  const disk = { current: '{"layouts":{"loopy":{"loopy_font":true}},"extra":123}' };
+  const { click, writes, actions, settle, disk: files } = await fixture({ out: true }, undefined, {
+    shared: () => "loopy",
+    layout: () => ({ options: {
+      loopy_scroll: { kind: "choice", label: "Scroll", default: "one", choices: [
+        { label: "1/3", value: "one" }, { label: "2/3", value: "two" },
+      ] },
+    } }),
+    readTextFile: async path => path.endsWith("/layouts/loopy.json") ? "{}" : disk.current,
+    writeTextFile: async (path, next, expected) => {
+      assert.equal(path, "\\\\?\\C:\\Herdr/settings.json");
+      assert.equal(expected, disk.current);
+      disk.current = next;
+    },
+  });
+  const old = files.text;
+  click("settings-look");
+  await settle();
+  click("st-opt-loopy_scroll-1");
+  await settle();
+  click("settings-files");
+  assert.deepEqual(JSON.parse(disk.current), { layouts: { loopy: { loopy_font: true, loopy_scroll: "two" } }, extra: 123 });
+  assert.deepEqual(actions, []);
+  assert.equal(files.text, old);
+  assert.deepEqual(writes, []);
+});
+
+test("returning from Machines rebuilds Trash for the active WSL distro", async () => {
+  let distro = "Ubuntu";
+  const calls = [];
+  const { click, settle, dialog } = await fixture({}, undefined, {
+    settings: () => ({ wsl: distro }),
+    manageTrash: async (action, data, distro) => {
+      calls.push([action, distro]);
+      return { page: 1, pages: 1, items: [], totalBytes: 0, totalCount: 0 };
+    },
+  });
+  click("settings-trash");
+  await settle();
+  click("settings-machines");
+  await settle();
+  distro = "Debian";
+  click("settings-trash");
+  await settle();
+  assert.equal(dialog.trashDistro, "Debian");
+  assert.deepEqual(calls, [["list", "Ubuntu"], ["list", "Debian"]]);
 });
 
 test("section navigation never silently discards a draft or reformats unedited JSON", async () => {

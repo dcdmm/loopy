@@ -1,13 +1,13 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, ScrollHandle, Editor, EditorState } from "gpui-base";
-import { closeOverlay, props, run, settings, theme, window } from "herdr";
+import { closeOverlay, props, run, settings, theme, updates, window } from "herdr";
 import { DEFAULT_EXCLUDES, readExcludes, validatePattern } from "./exclude.js";
 import { formatSettings, parseSettings, readSettings, saveSettings, settingsPath } from "./exclude-store.js";
 import { manageTrash } from "./ops.js";
 import { TrashPanel } from "./trash-panel.js";
+import { HerdrSettings } from "./herdr-settings.js";
 
-// The built-in settings sections are owned by Herdr. Let Herdr handle
-// those pages, including machine management, updates and permissions.
+// Keep one sidebar across Loopy's draft and Herdr's immediate settings.
 const sections = [
   ["look", "Look", "palette"], ["keyboard", "Keyboard", "keyboard"],
   ["machines", "Machines", "server"], ["alerts", "Alerts", "bell"],
@@ -97,6 +97,7 @@ export class ExcludeDialog {
   close() {
     this.closed = true;
     this.leaveTrash();
+    this.herdr?.dispose();
     this.input?.release();
     this.editor?.release();
     this.scroll?.release();
@@ -277,24 +278,42 @@ export class ExcludeDialog {
         }).child(svg("mods/file-explorer/trash.svg").size(14)));
   }
 
-  navigation(t) {
-    const open = (section, cx) => {
-      if (this.busy || this.mutating) return;
-      if (section === "files" || section === "trash") return this.changeView(false, cx, section);
-      if (this.hasEdits()) {
-        this.error = "Save or cancel changes before leaving.";
-        return cx.notify();
+  openSection(section, cx) {
+    if (this.busy || this.mutating) return;
+    if (section === "files" || section === "trash") {
+      if (this.herdr?.section) {
+        this.herdr.select(null, cx);
+        // Always rebuild Trash using the current distro, even after a
+        // round trip through Machines. Leave malformed JSON editable.
+        this.section = "files";
+        if (this.buffer === undefined) return this.load(cx);
+        (this.json ? this.editor : this.input).focus();
+        cx.notify();
+        if (section === "files") return;
       }
-      closeOverlay(props().overlay);
-      run("app.settings", { section });
-    };
+      return this.changeView(false, cx, section);
+    }
+    if (!this.herdr?.section && this.hasEdits()) {
+      this.error = "Save or cancel changes before leaving.";
+      return cx.notify();
+    }
+    this.leaveTrash();
+    this.herdr ??= new HerdrSettings(this.handle, cx);
+    this.herdr.select(section, cx);
+    cx.notify();
+  }
+
+  navigation(t) {
+    const { app, core, mode } = updates();
+    const waiting = app.ready || (app.available && !(mode === "auto" && app.downloading)) || (core.ready && !core.managed);
     const item = (name, label, icon) => {
-      const selected = name === this.section;
+      const selected = name === (this.herdr?.section ?? this.section);
       return h_flex().id("settings-" + name).px(10).h(34).flex_none().items_center().gap(10).rounded(7)
         .when(selected, el => el.bg(t.raised))
-        .when(!selected, el => el.cursor_pointer().hover(st => st.bg(t.hover)).on_click((_e, cx) => open(name, cx)))
+        .when(!selected, el => el.cursor_pointer().hover(st => st.bg(t.hover)).on_click((_e, cx) => this.openSection(name, cx)))
         .child(svg(icon).size(15).text_color(selected ? t.accent : t.dim))
-        .child(div().text_size(13.5).text_color(selected ? t.foreground : t.muted).child(label));
+        .child(div().flex_1().text_size(13.5).text_color(selected ? t.foreground : t.muted).child(label))
+        .when(name === "updates" && waiting, el => el.child(div().size(7).rounded_full().bg(t.accent)));
     };
     return v_flex().id("settings-sections").w(168).flex_none().h_full().min_h(0).overflow_y_scrollbar()
       .p(10).gap(2).border_r(1).border_color(t.border)
@@ -302,7 +321,12 @@ export class ExcludeDialog {
       .child(item("files", "Files", "mods/workspace-chrome/files.svg"))
       .child(item("trash", "WSL Trash", "mods/file-explorer/trash.svg"))
       .children(sections.filter(([id]) => id !== "keyboard" || window()?.platform === "macos")
-        .map(([id, title, icon]) => item(id, title, "frame/settings/" + icon + ".svg")));
+        .map(([id, title, icon]) => item(id, title, "frame/settings/" + icon + ".svg")))
+      .when(Boolean(this.herdr?.section), el => el.child(div().flex_1())
+        .child(this.herdr.button(t, "st-feedback", "Send feedback", () => {
+          closeOverlay(props().overlay);
+          run("app.feedback");
+        })));
   }
 
   list(t, button) {
@@ -332,8 +356,7 @@ export class ExcludeDialog {
           .child("Reset to defaults")));
   }
 
-  render() {
-    const t = theme(), cancel = () => { if (!this.mutating) closeOverlay(props().overlay); };
+  filesPanel(t, cancel) {
     const path = displayPath();
     const button = (label, action, primary = false) => h_flex().id("exclude-" + label).h(32).px(14)
       .items_center().justify_center().rounded(6).cursor_pointer().font_medium().text_size(12.5)
@@ -344,7 +367,7 @@ export class ExcludeDialog {
       .text_size(12).text_color(json === !!this.json ? t.foreground : t.dim)
       .on_click((_e, cx) => this.changeView(json, cx)).child(name);
     const loaded = this.buffer !== undefined, trash = this.section === "trash";
-    const panel = v_flex().flex_1().h_full().min_w(0).min_h(0).p(22).gap(14)
+    return v_flex().flex_1().h_full().min_w(0).min_h(0).p(22).gap(14)
       .child(h_flex().flex_none().items_center().h(30).gap(10)
         .child(div().flex_1().text_size(16).font_semibold().child(trash ? "WSL Trash" : "Files: Exclude"))
         .when(loaded, el => el.child(h_flex().p(2).rounded(6).bg(t.background)
@@ -364,14 +387,22 @@ export class ExcludeDialog {
         .when(this.reloadable && Boolean(this.error) && !this.busy, el => el.child(button("Reload", cx => this.load(cx))))
         .child(button("Cancel", cancel))
         .when(loaded && !this.busy, el => el.child(button("Save", cx => this.save(cx), true))));
+  }
+
+  render(cx) {
+    const t = theme(), cancel = () => { if (!this.mutating) closeOverlay(props().overlay); };
+    const page = this.herdr?.section ? this.herdr : null;
+    const picking = Boolean(page?.picking || page?.machineEdit);
     return h_flex().id("loopy-settings").track_focus(this.handle).size_full().min_h(0)
       .bg(t.popover).text_color(t.foreground).text_size(13)
+      .when(picking, el => el.on_action("overlay.close", (_e, cx) => page.dismissPicker(cx)))
       .on_key_down((e, cx) => {
+        if (e.key === "escape" && picking) return page.dismissPicker(cx);
         if (e.key === "escape") { cx.stop_propagation(); cancel(); }
-        if (e.key === "s" && (e.modifiers?.control || e.modifiers?.platform) && loaded) {
+        if (!page && e.key === "s" && (e.modifiers?.control || e.modifiers?.platform) && this.buffer !== undefined) {
           cx.stop_propagation(); this.save(cx);
         }
       })
-      .child(this.navigation(t)).child(panel);
+      .child(this.navigation(t)).child(page ? page.render(t, cx) : this.filesPanel(t, cancel));
   }
 }
