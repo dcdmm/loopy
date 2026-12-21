@@ -13,7 +13,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 function fixture(localWindows = false, ready = true) {
   let menu, now = 1000, key, modifiers, paints = 0, stopped = 0;
   const reads = [], apps = [], dialogs = [], closed = [], clicks = new Map(), timers = [];
-  const requests = [], asked = [], visuals = new Map(), folders = [], terminals = [];
+  const requests = [], asked = [], visuals = new Map(), folders = [], terminals = [], previews = [];
   const host = {
     window: () => ready ? { platform: localWindows ? "windows" : "linux" } : null,
     props: () => ({ menu, overlay: "test" }), theme: () => ({ ansi1: "red", foreground: "normal" }), Date: { now: () => now },
@@ -23,8 +23,9 @@ function fixture(localWindows = false, ready = true) {
     ScrollHandle: { new() {} }, appHome: () => "/app",
     readTextFile: () => new Promise(resolve => reads.push(resolve)),
     external: {
-      load: () => new Promise(resolve => apps.push(resolve)),
-      choices: state => state?.desktop ? [{ label: "Show in File Explorer", id: "reveal" }]
+      load: (_, preview) => new Promise(resolve => { apps.push(resolve); previews.push(preview); }),
+      choices: state => state?.checking ? [{ label: "Open in VS Code", id: "vscode", checking: state.checking }]
+        : state?.desktop ? [{ label: "Show in File Explorer", id: "reveal" }]
         : state ? [{ label: "Open in " + state, id: "code" }] : [],
       isReveal: () => false,
     },
@@ -76,7 +77,7 @@ function fixture(localWindows = false, ready = true) {
     popup.render();
     return popup;
   }
-  return { open, advance, reads, apps, dialogs, closed, clicks, requests, asked, visuals, paints: () => paints, folders, terminals, stopped: () => stopped,
+  return { open, advance, reads, apps, previews, dialogs, closed, clicks, requests, asked, visuals, paints: () => paints, folders, terminals, stopped: () => stopped,
     attach: () => { ready = true; },
     shift: shift => modifiers({ modifiers: { shift } }, cx),
     warm: () => Menu.preload(cx, null), press: (name, extra) => key({ key: name, ...extra }, cx) };
@@ -109,6 +110,38 @@ test("a slow app probe still offers the Windows file manager without moving rows
   await f.advance(50);
   assert.deepEqual(labels(popup), before);
   assert.equal(f.paints(), 1);
+});
+
+test("a slow launcher enables in place without stealing keyboard focus or allowing an unverified click", async () => {
+  for (const found of [true, false]) {
+    const f = fixture(true);
+    const popup = f.open({ root: "/repo", tab: "t" });
+    let finish;
+    const checking = new Promise(resolve => { finish = resolve; });
+    f.previews[0]({ checking });
+    await f.advance(16);
+    popup.render();
+    const layout = Array.from(popup.list, r => r.label);
+    const id = "mi-" + layout.indexOf("Open in VS Code");
+    assert.ok(!labels(popup).includes("Open in VS Code"));
+    assert.equal(f.clicks.has(id), false);
+    f.press("down");
+    f.press("down");
+    const current = popup.choices[popup.at];
+    assert.equal(current.label, "Open in Integrated Terminal");
+    finish(found);
+    f.apps[0](found ? "VS Code" : { desktop: true });
+    await f.advance(750);
+    popup.render();
+    assert.deepEqual(Array.from(popup.list, r => r.label), layout);
+    assert.equal(popup.choices[popup.at], current);
+    assert.equal(f.clicks.has(id), found);
+    if (found) {
+      f.clicks.get(id)({});
+      assert.equal(f.requests[0].app, "vscode");
+      assert.equal(f.requests[0].path, "/repo");
+    } else assert.deepEqual(f.requests, []);
+  }
 });
 
 test("a multi-select popup opened before its window never defaults to permanent deletion", async () => {
@@ -417,12 +450,13 @@ test("multi-select skips probes and a remote folder never inherits local desktop
   assert.ok(labels(remote).includes("Git Graph"));
 });
 
-function windowsApps({ code = true, obsidian = true, wsl = false, guestCode = false, folder = "C:\\AppData" } = {}) {
+function windowsApps({ code = true, obsidian = true, wsl = false, guestCode = false, apps, folder = "C:\\AppData" } = {}) {
   const commands = [];
   const config = functionsFrom(source("app-config"), {}, ["config", "defaults", "labels"]);
   const external = functionsFrom(source("external-apps"), {
     ...config, settings: () => ({ wsl }), appHome: () => "C:/app", window: () => ({ platform: "windows" }),
     async readTextFile(path) {
+      if (apps && path.endsWith("external-apps.json")) return JSON.stringify({ apps });
       if (path === folder + "\\obsidian\\obsidian.json")
         return JSON.stringify({ vaults: { myNotes: { path: "D:\\Notes" } } });
       return null;
@@ -463,10 +497,14 @@ test("WSL checks the guest launcher first and only previews a verified editor", 
     const state = await f.load(null, preview => previews.push(preview));
     assert.equal(f.commands[0][0], "sh");
     assert.equal(f.commands.some(c => c[0] === "where.exe"), !guestCode);
-    assert.equal(previews.length, guestCode ? 1 : 0);
-    if (guestCode) assert.deepEqual(f.ids(previews[0], "/home/a"), ["vscode", "default", "reveal"]);
+    assert.equal(previews.length, 1);
+    assert.deepEqual(f.ids(previews[0], "/home/a"), f.ids(state, "/home/a"));
     assert.equal(f.ids(state, "/home/a").includes("vscode"), guestCode);
   }
+  const disabled = windowsApps({ apps: [] });
+  const state = await disabled.load(null, () => assert.fail("disabled editor must not be previewed"));
+  assert.deepEqual(disabled.ids(state, "C:/repo"), ["default", "reveal"]);
+  assert.deepEqual(disabled.commands, []);
   const fallback = windowsApps({ wsl: true });
   assert.ok(fallback.ids(await fallback.load(), "/home/a").includes("vscode"));
 });

@@ -32,10 +32,11 @@ const ICON = {
 // Rows: { label, icon, act(cx), rule? (a line above) } and { section, rule? } (a heading, not a choice).
 function rows(m, apps, diffInstalled, localCopy) {
   const out = [];
-  const opening = (target) => external.choices(apps, target).map(({ id, label }) => ({
-    label, icon: external.isReveal(id) ? "reveal" : "open",
-    act: () => ops.request({ op: "open", app: id, repo: m.repo, on: m.on, ...target }),
-  }));
+  const opening = target => external.choices(apps, target).map(({ id, label, checking }) => {
+    const act = () => ops.request({ op: "open", app: id, repo: m.repo, on: m.on, ...target });
+    return { label, icon: external.isReveal(id) ? "reveal" : "open",
+      ...(checking ? { ready: checking.then(app => app && act) } : { act }) };
+  });
   // `to`: the folder, under root, that takes what is on the clipboard ("": root itself).
   const paste = (to) => ({ label: `Paste in “${ops.base(to || m.root) || m.root}”`, icon: "paste", key: windows && "Ctrl+V", act: () => ops.request({ op: "paste", root: m.root, on: m.on, to }) });
   // The same, for files picked in the system's file picker, which the panel opens: this copy is
@@ -215,12 +216,23 @@ export default class Menu {
       const path = ops.under(menu.root, menu.path);
       prepare(copy, cx, async () => await ops.hasLocalCopy(path) ? path : false);
     }
-    const publish = () => {
+    const publish = cx => {
       // File Explorer and the default file association are built into Windows.
       // A slow third-party launcher probe must not suppress them.
       const builtin = local && window()?.platform === "windows" ? { platform: "windows", desktop: true, apps: [] } : null;
       this.list = rows(menu, local ? desktop.value ?? builtin : null, checkGit && git.value, copy.value);
       this.choices = this.list.filter(row => row.act);
+      // Only enable a verified launcher in its original slot. Keep the
+      // highlighted action even when its index in the keyboard order changes.
+      for (const row of this.list) if (row.ready) cx.spawn(async cx => {
+        const act = await row.ready;
+        if (!act) return;
+        const current = this.choices[this.at];
+        row.act = act;
+        this.choices = this.list.filter(item => item.act);
+        this.at = this.choices.indexOf(current);
+        cx.notify();
+      });
     };
     // A warm menu is synchronous. On the first click only, wait briefly for
     // the full list. Late probes can never move an action under the pointer.
@@ -228,7 +240,7 @@ export default class Menu {
     // A new window may not have a platform in init. Never publish a
     // permanent-only local menu while its trash capability is unknown.
     const waiting = () => (local && cold(desktop)) || (checkGit && cold(git)) || cold(copy);
-    if (!noPlatform() && !waiting()) return publish();
+    if (!noPlatform() && !waiting()) return publish(cx);
     cx.spawn(async cx => {
       const deadline = Date.now() + 400;
       while (noPlatform() && Date.now() < deadline) await cx.sleep(16);
@@ -238,10 +250,10 @@ export default class Menu {
         return;
       }
       // init can precede the very first window. Probe once it exists,
-      // keeping the original deadline and publishing one immutable list.
+      // keeping the original deadline and a stable row layout.
       if (deferDesktop) Menu.preload(cx, menu.on, false);
       while (waiting() && Date.now() < deadline) await cx.sleep(16);
-      publish();
+      publish(cx);
       cx.notify();
     });
   }

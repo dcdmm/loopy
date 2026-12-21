@@ -117,20 +117,25 @@ export async function load(on, preview) {
   }
   const desktop = platform !== "linux" || await commandExists("xdg-open", platform);
   const select = platform !== "linux" || await commandExists("gdbus", platform);
-  const installed = await Promise.all(apps.map(async (app) => {
+  const checks = apps.map(async app => {
     for (const plan of app.launch[platform] ?? []) {
       const launcher = await usable(plan, platform, desktop);
-      if (launcher) {
-        const entry = { ...app, launcher };
-        // Do not block the first Windows menu on unrelated vault discovery.
-        if (preview && platform === "windows" && app.id === "vscode")
-          preview({ platform, desktop, select, apps: [entry] });
-        return entry;
-      }
+      if (launcher) return { ...app, launcher };
     }
     return null;
-  }));
-  const available = installed.filter(Boolean);
+  });
+  if (preview && platform === "windows") {
+    // The preset is configured, but the launcher might still be unavailable.
+    // Reserve the same position in an early popup until its own check finishes.
+    const i = apps.findIndex(app => app.id === "vscode" && defaults.includes(app));
+    if (i >= 0) {
+      const checking = checks[i].catch(() => null);
+      const state = { platform, desktop, select, apps: [{ ...apps[i], launcher: apps[i].launch.windows[0], checking }] };
+      preview(state);
+      checking.then(app => { state.apps = app ? [app] : []; });
+    }
+  }
+  const available = (await Promise.all(checks)).filter(Boolean);
   const settingsInstalled = await readTextFile(`${appHome()}/mods/powertools-settings/mod.json`).then(text => text != null, () => false);
   return { platform, settingsInstalled, apps: available, desktop, select, vaults: available.some((app) => app.id === "obsidian") ? await vaults(platform) : [] };
 }
@@ -151,7 +156,7 @@ function planFor(state, app, target) {
 
 export function choices(state, target, { reveal = true } = {}) {
   if (!state || !target.path) return [];
-  const rows = state.apps.filter((app) => planFor(state, app, target)).map(({ id, label }) => ({ id, label: `Open in ${label}` }));
+  const rows = state.apps.filter((app) => planFor(state, app, target)).map(({ id, label, checking }) => ({ id, label: `Open in ${label}`, checking }));
   if (!target.dir && state.desktop) rows.push({ id: DEFAULT, label: "Open with Default App" });
   if (reveal && (state.desktop || state.select)) rows.push({ id: REVEAL, label: labels[state.platform] });
   return rows;
