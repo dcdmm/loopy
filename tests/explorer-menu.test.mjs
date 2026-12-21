@@ -200,7 +200,7 @@ test("a cold file popup publishes its clickable rows once, in either probe order
     await f.advance(40);
     popup.render();
     assert.equal(f.paints(), 1);
-    assert.deepEqual(labels(popup).slice(0, 4), ["Open in VS Code", "Open History", "Git Blame", "Git Graph"]);
+    assert.deepEqual(labels(popup).slice(0, 5), ["Open in VS Code", "Open in Integrated Terminal", "Open History", "Git Blame", "Git Graph"]);
     assert.equal(f.clicks.size, popup.choices.length);
   }
 });
@@ -240,7 +240,7 @@ test("a slow probe cannot insert actions after the deadline or hide them on the 
   f.reads[0]("{}");
   await f.advance(500);
   const before = labels(popup);
-  assert.equal(before[0], "Open History");
+  assert.deepEqual(before.slice(0, 2), ["Open in Integrated Terminal", "Open History"]);
   f.apps[0]("VS Code");
   await f.advance(1000);
   assert.deepEqual(labels(popup), before);

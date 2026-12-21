@@ -12,6 +12,7 @@ import { appHome, props, closeOverlay, openOverlay, readTextFile, theme, setShar
 import * as ops from "./ops.js";
 import * as external from "./external-apps.js";
 import { askToDelete } from "./confirm.js";
+import { openTerminal } from "./open-terminal.js";
 
 const MOD = "file-explorer";
 const DIFF = "git-diff";
@@ -24,7 +25,7 @@ const ICON = {
   file: `mods/${MOD}/file-plus.svg`, folder: "mods/workspace-chrome/folder-plus.svg",
   rename: "mods/workspace-chrome/square-pen.svg", duplicate: "mods/workspace-chrome/layers.svg", reveal: "mods/workspace-chrome/folder.svg",
   find: "mods/workspace-chrome/search.svg", history: "mods/workspace-chrome/clock.svg", add: "mods/workspace-chrome/files.svg", diff: "mods/workspace-chrome/git-compare.svg",
-  graph: "mods/workspace-chrome/git-branch.svg",
+  graph: "mods/workspace-chrome/git-branch.svg", terminal: "mods/workspace-chrome/terminal.svg",
 };
 
 // Rows: { label, icon, act(cx), rule? (a line above) } and { section, rule? } (a heading, not a choice).
@@ -101,6 +102,8 @@ function rows(m, apps, diffInstalled, localCopy) {
 
   if (folder) group(...create(into));
   const open = opening({ path: abs, dir: folder });
+  if (m.tab) open.push({ label: "Open in Integrated Terminal", icon: "terminal",
+    act: () => openTerminal(into ? ops.under(m.root, into) : m.root, m.on, m.tab) });
   if (folder) open.push(find(into));
   group(...open);
 

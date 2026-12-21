@@ -162,6 +162,23 @@ test("WSL interactive tab uses raw Bash in the original cwd and closes only the 
   assert.equal(h.commands.length, 3);
 });
 
+test("Files supplies an explicit folder on both the accelerated and native terminal paths", async () => {
+  const folder = "/home/项目/a b; $(date)";
+  const h = await host();
+  h.owner.openFolder("local", folder);
+  const ticket = h.addTab();
+  h.afterOpen = () => h.list.push({ tab: "new", pane: "real", terminal: "t2" });
+  await h.show(ticket);
+  assert.equal(h.failed, 0);
+  assert.deepEqual(h.commands[0][1].props, { launchTicket: ticket });
+  assert.deepEqual(h.commands[1], ["terminal.open", {
+    place: "right", folder, argv: ["/bin/bash", "--noprofile", "--rcfile", rc, "-i"],
+  }]);
+  const native = await host("Ubuntu", "");
+  native.owner.openFolder("local", folder);
+  assert.deepEqual(native.commands, [["tab.new", { space: "local", folder }]]);
+});
+
 test("agent args remain literal, never reach tab props, and a missing terminal never closes the tab", async () => {
   const h = await host();
   const argv = ["codex", "--no-daemon", "a b; $(echo hi)"];

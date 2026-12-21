@@ -115,6 +115,10 @@ export class Launcher {
     return startTerminal("pane.split", args, true);
   }
 
+  openFolder(space, folder) {
+    return startTerminal("tab.new", { space, folder });
+  }
+
   shortcut(command) {
     if (globalThis[owner] !== this) return;
     if (command === "split-right" || command === "split-down") {
@@ -144,7 +148,7 @@ export function startTerminal(command, args = {}, nativeEntry = false) {
     launcher.afterLaunch();
     return;
   }
-  const cwd = source.cwd || space.folder;
+  const cwd = args.folder ?? (source.cwd || space.folder);
   if (command !== "tab.new" || !cwd?.startsWith("/") || launcher.pending?.until > Date.now()) return run(command, args);
 
   // tab.new with argv wraps even an interactive Bash in a second login shell.
