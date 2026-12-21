@@ -267,6 +267,7 @@ public static class LoopyPaste
 
     static int Save(Image image, byte[] png, string folder)
     {
+        const int Chunk = 256 * 1024;
         const uint Write = 0x40000000, CreateNew = 1, Normal = 0x80;
         const int FileExists = 80, AlreadyExists = 183;
         string dir = ExtendedFolder(folder);
@@ -275,12 +276,14 @@ public static class LoopyPaste
         if (handle.IsInvalid) { handle.Dispose(); return 18; }
         try
         {
-            using (handle)
             // Coalesce the encoder's small writes across the WSL share.
-            using (var stream = new FileStream(handle, FileAccess.Write, 256 * 1024))
+            using (handle)
+            using (var stream = new FileStream(handle, FileAccess.Write, Chunk))
             {
-                if (png != null) stream.Write(png, 0, png.Length);
-                else image.Save(stream, ImageFormat.Png);
+                if (png == null) image.Save(stream, ImageFormat.Png);
+                // A single multi-megabyte write also stalls on WSL shares.
+                else for (int offset = 0; offset < png.Length; offset += Chunk)
+                    stream.Write(png, offset, Math.Min(Chunk, png.Length - offset));
             }
             bool[] used = null;
             for (int i = 0; i < NameLimit; ++i)
@@ -330,14 +333,21 @@ public static class LoopyPaste
                     return 19;
                 return Files(paths, cut, revision);
             }
-            bool bitmap = data.ContainsImage();
-            string format = bitmap ? null : data.GetDataPresent("PNG", false) ? "PNG"
-                : data.GetDataPresent("image/png", false) ? "image/png" : null;
-            if (!bitmap && format == null) return Reply("[]");
-            if (revision == 0) return 19;
+            // Screenshots often offer both PNG and a bitmap. Keep the original
+            // alpha channel and skip re-encoding when a valid PNG is available.
             failure = 18;
-            byte[] png = format == null ? null : ReadPng(format);
-            using (Image image = bitmap ? data.GetImage() : null)
+            string format = null;
+            byte[] png = null;
+            foreach (string candidate in new[] { "PNG", "image/png" })
+            {
+                if (!data.GetDataPresent(candidate, false)) continue;
+                format = candidate;
+                png = ReadPng(candidate);
+                if (png != null) break;
+            }
+            if (png == null && !data.ContainsImage()) return format == null ? Reply("[]") : 18;
+            if (revision == 0) return 19;
+            using (Image image = png == null ? data.GetImage() : null)
             {
                 if (image == null && png == null) return 18;
                 uint rendered = Revision();

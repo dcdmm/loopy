@@ -21,7 +21,7 @@ const fixture = String.raw`
     static byte[] RawPng(string format) {
         if (format != (Mode == "png-mime" ? "image/png" : "PNG")) throw new ArgumentException();
         if (Mode == "png-busy") return null;
-        if (Mode == "png-invalid") return new byte[64];
+        if (Mode == "png-invalid" || Mode == "png-invalid-both") return new byte[64];
         var bytes = (byte[])payload.Clone();
         if (Mode == "png-large") bytes[16] = 127;
         if (Mode == "png-overflow") bytes[33] = 255;
@@ -38,16 +38,31 @@ const fixture = String.raw`
     static DataObject Snapshot() {
         reads++;
         var data = new DataObject();
-        var bitmap = new Bitmap(7, 5);
+        bool large = Mode == "png-chunks-both";
+        var bitmap = large ? new Bitmap(397, 397) : new Bitmap(7, 5);
+        if (large) {
+            var bits = bitmap.LockBits(new Rectangle(0, 0, 397, 397), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            var pixels = new byte[bits.Stride * bits.Height];
+            new Random(517).NextBytes(pixels);
+            Marshal.Copy(pixels, 0, bits.Scan0, pixels.Length);
+            bitmap.UnlockBits(bits);
+        }
         bitmap.SetPixel(3, 2, Mode.EndsWith("-replaced") && reads > 1 ? Color.Blue : Color.Red);
         if (Mode.Contains("png")) {
             using (var stream = new MemoryStream()) {
                 bitmap.Save(stream, ImageFormat.Png);
                 payload = stream.ToArray();
             }
+            if (large) File.WriteAllBytes(Path.Combine(Gate, "expected"), payload);
             data.SetData(Mode == "png-mime" ? "image/png" : "PNG", false, new MemoryStream(payload));
+            if (Mode.EndsWith("-both")) {
+                // Unlike the PNG, the bitmap has no transparency.
+                var fallback = new Bitmap(2, 3);
+                using (var g = Graphics.FromImage(fallback)) g.Clear(Color.White);
+                data.SetImage(fallback);
+            }
         } else data.SetImage(bitmap);
-        if (Mode == "files" || Mode == "cut" || Mode.StartsWith("lazy-files") || Mode == "lazy-cut")
+        if (Mode == "files" || Mode == "png-files" || Mode == "cut" || Mode.StartsWith("lazy-files") || Mode == "lazy-cut")
             data.SetFileDropList(new System.Collections.Specialized.StringCollection {
                 Mode == "lazy-files-replaced" && reads > 1 ? @"C:\different" : @"C:\图 'a'.png" });
         if (Mode == "cut" || Mode == "incomplete" || Mode == "lazy-cut")
@@ -106,7 +121,7 @@ test("compiled clipboard reader prioritizes files and only publishes approved, u
       }
       const reply = await result;
       assert.equal(reply.code, code, reply.message || reply.stderr);
-      assert.equal(existsSync(ready), !["files", "cut", "incomplete", "lazy-files", "lazy-files-replaced",
+      assert.equal(existsSync(ready), !["files", "png-files", "cut", "incomplete", "lazy-files", "lazy-files-replaced",
         "lazy-cut", "lazy-replaced", "lazy-owner", "unstable", "lazy-png-replaced"].includes(mode)
         && code !== 18, mode);
       if (code) assert.deepEqual(readdirSync(into), before);
@@ -114,6 +129,7 @@ test("compiled clipboard reader prioritizes files and only publishes approved, u
     }
     const paths = ["C:\\图 'a'.png"];
     assert.deepEqual(await run("files"), paths);
+    assert.deepEqual(await run("png-files"), paths);
     assert.deepEqual(await run("cut"), { paths, cutToken: "517" });
     await run("incomplete", 1);
     await run("deny", 20);
@@ -139,11 +155,18 @@ test("compiled clipboard reader prioritizes files and only publishes approved, u
     for (const mode of ["png-busy", "png-invalid", "png-large", "png-overflow", "png-truncated"])
       await run(mode, 18);
     await run("lazy-png-replaced", 19);
-    for (const [i, mode] of ["png", "png-mime", "lazy-png"].entries()) {
+    for (const [i, mode] of ["png", "png-mime", "lazy-png", "png-both", "lazy-png-both"].entries()) {
       const imageName = "image-" + (5 + i) + ".png";
       assert.deepEqual(await run(mode, 0, folder, mode === "png-mime"), { imageName });
       assert.deepEqual(readFileSync(join(dest, imageName)), png);
     }
+    assert.deepEqual(await run("png-invalid-both"), { imageName: "image-10.png" });
+    const fallback = readFileSync(join(dest, "image-10.png"));
+    assert.deepEqual([fallback.readUInt32BE(16), fallback.readUInt32BE(20)], [2, 3]);
+    assert.deepEqual(await run("png-chunks-both"), { imageName: "image-11.png" });
+    const large = readFileSync(join(root, "png-chunks-both", "expected"));
+    assert.ok(large.length > 512 * 1024 && large.length % (256 * 1024));
+    assert.deepEqual(readFileSync(join(dest, "image-11.png")), large);
 
     // The authorization still receives the ordinary drive or WSL path, even
     // beyond MAX_PATH. Both hosts share the same collision and cleanup rules.
