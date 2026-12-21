@@ -19,6 +19,7 @@ PI_TARGET = "extensions/loopy-timeline.js"
 # Pi files predate the Herdr manifest and can be installed independently.
 # Append each shipped extension's LF-normalized fingerprint, keeping older ones.
 PI_RELEASES = {
+    "0438ed3781ee23b49bd6220d39a2eb8e154d545220960cc5dac870d314c0809b",
     "acf6cccf44455044df6f1bcd3b276a0784c53a6b59a48f2504a8a6adb26c3e60",
 }
 MANIFEST = ".loopy-files.json"

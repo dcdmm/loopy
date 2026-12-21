@@ -63,13 +63,14 @@ export function timeline(tui, session, request) {
     scroll: { offset: tui.viewportTop, from_bottom: tui.isFollowingOutput ? 0 : 1 } };
 }
 
-async function serve(id, tui) {
+async function serve(id, tui, conversationId) {
   const dir = join(homedir(), ".pi", "agent", "loopy-timeline");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const session = randomUUID();
   const path = process.platform === "win32" ? "\\\\.\\pipe\\loopy-" + session : join(dir, session);
   const file = join(dir, id + ".json");
-  const info = JSON.stringify({ pid: process.pid, session });
+  // The random pipe name is independent of Pi's resumable conversation.
+  const info = JSON.stringify({ pid: process.pid, session, conversationId });
   const server = createServer(socket => {
     socket.setTimeout(1500, () => socket.destroy());
     socket.on("error", () => socket.destroy());
@@ -123,7 +124,12 @@ export default function (pi) {
     ctx.ui.setWidget("loopy-timeline", undefined);
     if (!tui) return;
     stop?.();
-    stop = await serve(id, tui);
+    let conversationId;
+    try {
+      const value = ctx.sessionManager?.getSessionId?.();
+      if (typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value)) conversationId = value;
+    } catch { /* Older Pi versions can still use the timeline. */ }
+    stop = await serve(id, tui, conversationId);
   });
   pi.on("session_shutdown", () => { stop?.(); stop = undefined; });
 }

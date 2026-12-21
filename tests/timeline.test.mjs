@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { events, functionsFrom, view } from "./mod-view.mjs";
 import * as turns from "../mods/loopy-timeline/turns.js";
 import pi, { timeline as piTimeline } from "../pi/loopy-timeline.js";
@@ -1274,6 +1275,31 @@ test("Pi is local to a Herdr terminal, even in fullscreen and under the Windows 
     delete process.env.HC_TERMINAL_ID;
     pi({ on() { assert.fail("Pi outside Herdr must stay untouched"); } });
   } finally { if (old !== undefined) process.env.HC_TERMINAL_ID = old; }
+});
+
+test("Pi publishes its current conversation separately from the local pipe token", async () => {
+  const source = readFileSync(new URL("../pi/loopy-timeline.js", import.meta.url), "utf8")
+    .replace(/^import .*;$/gm, "").replace("export function timeline", "function timeline")
+    .replace("export default function (pi)", "function extension(pi)");
+  let info, serial = 0;
+  const hooks = {};
+  runInNewContext(source + "\nextension(pi);", {
+    pi: { on(name, cb) { hooks[name] = cb; } },
+    process: { env: { HC_TERMINAL_ID: "t1" }, pid: 321 },
+    homedir: () => "/fake", join: (...parts) => parts.join("/"), randomUUID: () => "nonce" + (++serial),
+    createServer: () => ({ unref() {}, on() {}, listen(path, done) { done(); }, close() {} }),
+    mkdirSync() {}, renameSync() {}, writeFileSync(path, body) { info = body; },
+    readFileSync: () => info, unlinkSync() { info = undefined; },
+  });
+  for (const value of ["thread-1", "thread-2", undefined, "/not-an-id"]) {
+    await hooks.session_start({}, { hasUI: true, ui: { setWidget(name, make) { make?.({}); } },
+      sessionManager: { getSessionId: () => value } });
+    const row = JSON.parse(info);
+    assert.equal(row.conversationId, value?.startsWith("thread") ? value : undefined);
+    assert.equal(row.session, "nonce" + serial);
+  }
+  hooks.session_shutdown();
+  assert.equal(info, undefined);
 });
 
 test("Pi fullscreen excludes answers and drafts, and rejects stale, foreign and non-prompt targets", () => {
