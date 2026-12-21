@@ -403,6 +403,7 @@ export default class Files extends View {
       return;
     }
     this.handle = cx.focus_handle();
+    this.inLayout = !p?.overlay;
     this.worker = new FolderWorker();
     this.scroll = ScrollHandle.new();
     this.tree = [];
@@ -455,12 +456,47 @@ export default class Files extends View {
     this.worker?.stop();
   }
 
-  // Consume each editor save once per panel on the existing tick. An in-flight
-  // listing/scan keeps its place; later saves are folded into the next batch.
+  // Herdr keeps a hidden stack child alive, including its timers. Standalone
+  // windows and layouts without a Files block don't have a stack to check.
+  shows() {
+    if (!this.inLayout) return true;
+    const walk = (node, visible) => {
+      if (!node) return null;
+      const here = visible && !node.hidden;
+      if (node.content?.mod === MOD) return here;
+      let found = null;
+      for (const child of node.children ?? []) {
+        const shown = walk(child, here && (node.type !== "stack" || !node.active || node.active === child.id));
+        if (shown) return true;
+        if (shown === false) found = false;
+      }
+      return found;
+    };
+    return walk(layout(), true) !== false;
+  }
+
+  // Publish each checkout independently. A delayed background scan must
+  // never roll back a newer save, revive a closed folder or change projects.
+  publishGit(folder, repo, scan, cx) {
+    const previous = folder ? this.nestedGit.get(folder) : this.git;
+    if (previous?.checkout !== repo || previous.started >= scan.started || scan.status?.code !== 0) return;
+    const next = gitMarks(scan.status, previous.root, repo);
+    next.started = scan.started;
+    if (folder) this.nestedGit.set(folder, next);
+    else {
+      this.git = next;
+      this.inIgnored = [...next.ignored].some(path => ops.within(this.context.cwd, path));
+    }
+    this.rowIndex = null;
+    cx.notify();
+  }
+
+  // Give saves one independent slot, even while the regular scan is working
+  // through other checkouts. Further saves coalesce on the existing tick.
   refreshSaved(cx) {
     const context = this.context, recent = globalThis[SAVES];
-    if (!recent?.length || !context?.cwd || context.lastSave === recent.at(-1) || this.loading ||
-        this.closed || !this.current(context)) return;
+    if (!recent?.length || !context?.cwd || context.lastSave === recent.at(-1) || context.saving ||
+        (this.loading && !context.gitReady) || this.closed || !this.current(context) || !this.shows()) return;
     const start = context.lastSave ? recent.indexOf(context.lastSave) + 1 : 0;
     const missed = context.lastSave ? !start : recent.length === 64;
     context.lastSave = recent.at(-1);
@@ -470,7 +506,7 @@ export default class Files extends View {
 
     const generation = context.generation;
     const current = () => !this.closed && context.generation === generation && this.context === context;
-    this.loading = true;
+    context.saving = true;
     cx.spawn(async cx => {
       try {
         for (const [folder, { git, after }] of targets) {
@@ -481,26 +517,19 @@ export default class Files extends View {
             scan = await repoStatus(git.checkout, context.on, request, cx, current);
           }
           if (!scan || !current() || !this.current(context)) return;
-          if (scan.status?.code !== 0) continue; // Keep good badges until the regular retry.
-          const next = gitMarks(scan.status, git.root, git.checkout);
-          if (folder) this.nestedGit.set(folder, next);
-          else {
-            this.git = next;
-            this.inIgnored = [...next.ignored].some(path => ops.within(context.cwd, path));
-          }
-          this.rowIndex = null;
-          cx.notify();
+          this.publishGit(folder, git.checkout, scan, cx);
         }
       } finally {
-        this.finishRefresh(context, cx);
+        this.finishRefresh(context, cx, true);
       }
     });
   }
 
-  finishRefresh(context, cx) {
+  finishRefresh(context, cx, saved = false) {
     if (this.context !== context || this.closed) return;
-    this.loading = false;
-    if (this.again) {
+    if (saved) context.saving = false;
+    else this.loading = false;
+    if (this.again && !this.loading && !context.saving) {
       const forced = this.again === "force";
       this.again = false;
       this.refresh(cx, forced);
@@ -516,7 +545,7 @@ export default class Files extends View {
     this.windowActive = active;
     if (!context) return;
     if (refocused && (context.dirtyAt || !context.watch)) context.catchUp = true;
-    if (!active || this.loading) return;
+    if (!active || this.loading || context.saving) return;
     const now = Date.now();
     if (context.catchUp || (context.dirtyAt && now >= context.watchAt) || now >= context.pollAt) this.refresh(cx);
   }
@@ -538,6 +567,7 @@ export default class Files extends View {
             if (editorWrite(context, paths)) continue;
             context.cache.clear();
             context.dirtyAt = Date.now() + 1;
+            if (paths.some(path => /(^|[\\/])\.git[\\/]?$/.test(path))) context.recheckAt = context.dirtyAt;
             this.refreshIfDue(cx);
           }
         }
@@ -558,8 +588,12 @@ export default class Files extends View {
     // Keep existing repo badges while their markers are being checked again.
     const previous = this.entries.get(path);
     if (previous) {
-      const repos = new Map(previous.filter(e => e.repo).map(e => [e.name, e.repo]));
-      for (const row of rows) if (row.gitMarker && repos.has(row.name)) row.repo = repos.get(row.name);
+      const repos = new Map(previous.filter(e => e.repo).map(e => [e.name, e]));
+      for (const row of rows) if (row.gitMarker && repos.has(row.name)) {
+        const prior = repos.get(row.name);
+        row.repo = prior.repo;
+        row.verifiedAt = prior.verifiedAt;
+      }
     }
     this.entries.set(path, rows.sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name)));
     if (entries.length > PER_FOLDER || used + entries.length > TOTAL) this.limited = true;
@@ -580,8 +614,11 @@ export default class Files extends View {
       if (path && !partial && context.dirtyAt === dirtyAt && (entries.length === rows.length || entries.length > PER_FOLDER)) {
         remember(context, path, entries);
       }
+      // Recheck accepted roots periodically even on machines without a watch.
+      // A failed probe is never cached: a marker can become valid at any time.
+      const oldest = Math.max(context.recheckAt ?? 0, Date.now() - 60000);
       for (const entry of rows) {
-        if (entry.gitMarker) markers.push([path, entry]);
+        if (entry.gitMarker && !(entry.repo && entry.verifiedAt >= oldest)) markers.push([path, entry]);
       }
     };
     if (batch) {
@@ -612,10 +649,15 @@ export default class Files extends View {
     // Paint file names first. A slow nested checkout must not hold up its siblings.
     const verify = async () => {
       while (markers.length && current()) {
+        if (!this.shows()) { context.catchUp = true; return; }
         const [path, entry] = markers.pop();
         if (path && !this.folders.has(path)) continue;
         const folder = path ? ops.under(root, path) : root;
-        entry.repo = await gitRoot(ops.under(folder, entry.name), on, true);
+        const started = Date.now();
+        const repo = await gitRoot(ops.under(folder, entry.name), on, true);
+        if (!current()) return;
+        entry.repo = repo;
+        entry.verifiedAt = started;
         this.rowIndex = null;
       }
     };
@@ -662,7 +704,8 @@ export default class Files extends View {
     const now = Date.now();
     if (force) {
       context.cache.clear();
-      if (this.loading) context.generation++; // Discard any reads that predate a queued move or rename.
+      context.recheckAt = now;
+      if (this.loading || context.saving) context.generation++; // Discard reads that predate a move or rename.
     }
     if (!cwd) {
       context.catchUp = false;
@@ -672,7 +715,11 @@ export default class Files extends View {
     }
     // A change that lands while a load runs (a move just made) is read by one more load, forced
     // if any of the asks was.
-    if (this.loading) { this.again = this.again === "force" || force ? "force" : true; return; }
+    if (this.loading || context.saving) { this.again = this.again === "force" || force ? "force" : true; return; }
+    if (!force && !this.shows()) {
+      if (visiting) context.catchUp = true;
+      return;
+    }
     if (force || (context.catchUp && !context.dirtyAt)) context.dirtyAt = now + 1;
     const request = {
       after: visiting ? now + 1 : context.dirtyAt,
@@ -701,29 +748,57 @@ export default class Files extends View {
           const repo = this.entry(path)?.repo;
           if (repo) repos.set(path, repo);
         }
-        const nestedGit = new Map();
-        let git = EMPTY_GIT, watchAt = Infinity, pollAt = Infinity, deferredWatchAt = Infinity;
-        let covered = dirtyAtListing;
-        for (const [path, repo] of repos) {
-          const scan = await repoStatus(repo, on, request, cx, () => this.context === context);
-          if (!scan || !this.current(context)) return;
-          const { status, started } = scan;
-          pollAt = Math.min(pollAt, scan.pollAt);
-          watchAt = Math.min(watchAt, scan.watchAt);
-          covered = Math.min(covered, started);
-          if (dirtyAtListing > started) deferredWatchAt = Math.min(deferredWatchAt, scan.watchAt);
-          // The scan reused began before what had to be seen: one more, at the next tick.
-          if (request.urgent && request.after > started) context.catchUp = true;
-          if (path) nestedGit.set(path, gitMarks(status, ops.under(cwd, path), repo));
-          else git = gitMarks(status, root);
+        this.top = root;
+        if ((this.git.checkout ?? null) !== root) {
+          this.git = root ? gitMarks(null, root) : EMPTY_GIT;
+          this.inIgnored = false;
         }
+        for (const [path, git] of this.nestedGit) {
+          if (repos.get(path) !== git.checkout) this.nestedGit.delete(path);
+        }
+        for (const [path, repo] of repos) {
+          if (path && !this.nestedGit.has(path)) this.nestedGit.set(path, gitMarks(null, ops.under(cwd, path), repo));
+        }
+        this.rowIndex = null;
+        context.gitReady = true;
+        let watchAt = Infinity, pollAt = Infinity, deferredWatchAt = Infinity;
+        let covered = dirtyAtListing;
+        const current = () => !this.closed && generation === context.generation && this.context === context;
+        // Two workers bound the number of child processes even for a home
+        // directory full of repositories. Leave room for a save during a poll.
+        const queue = repos.entries();
+        const scanNext = async () => {
+          for (const [path, repo] of queue) {
+            if (!current() || !this.current(context)) return;
+            if (!force && !this.shows()) { context.catchUp = true; return; }
+            if (path && !this.folders.has(path)) continue;
+            const opened = context.opened?.get(path);
+            const options = opened ? { ...request, urgent: true, after: Math.max(opened, request.after) } : request;
+            const scan = await repoStatus(repo, on, options, cx, current);
+            if (!current() || !this.current(context)) return;
+            if (!scan) { context.catchUp = true; return; }
+            const { started } = scan;
+            pollAt = Math.min(pollAt, scan.pollAt);
+            watchAt = Math.min(watchAt, scan.watchAt);
+            covered = Math.min(covered, started);
+            if (dirtyAtListing > started) deferredWatchAt = Math.min(deferredWatchAt, scan.watchAt);
+            // A shared scan may have started before the change.
+            if (options.urgent && options.after > started) { context.catchUp = true; continue; }
+            if (opened && context.opened.get(path) === opened) context.opened.delete(path);
+            if (path && scan.status?.code !== 0) {
+              const entry = this.entry(path);
+              if (entry) entry.verifiedAt = undefined;
+            }
+            this.publishGit(path, repo, scan, cx);
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(2, repos.size) }, scanNext));
+        if (!current() || !this.current(context)) return;
         // Retry a watch that reused an older scan when that repository's cooldown ends.
         context.watchAt = Number.isFinite(deferredWatchAt) ? deferredWatchAt : Number.isFinite(watchAt) ? watchAt : Date.now();
         context.pollAt = Number.isFinite(pollAt) ? pollAt : Date.now() + 10000;
         if (context.dirtyAt <= covered) context.dirtyAt = 0;
-        this.git = git; this.nestedGit = nestedGit; this.top = root; this.error = null;
-        this.rowIndex = null;
-        this.inIgnored = [...git.ignored].some(path => ops.within(cwd, path));
+        this.error = null;
       } catch (e) { if (this.current(context)) this.error = String(e); }
       finally {
         this.finishRefresh(context, cx);
@@ -1130,6 +1205,8 @@ export default class Files extends View {
       for (const folder of [...this.folders]) if (folder === path || folder.startsWith(path + "/")) {
         this.folders.delete(folder);
         this.entries.delete(folder);
+        this.nestedGit.delete(folder);
+        context?.opened?.delete(folder);
       }
     } else {
       this.folders.add(path);
@@ -1139,8 +1216,12 @@ export default class Files extends View {
         (e.gitMarker && e.repo === undefined) || (e.dir && !context.cache.has(path + "/" + e.name)));
       // A refresh already waiting on Git cannot list a newly opened checkout yet.
       const checkout = this.entry(path)?.gitMarker;
-      const queued = this.loading;
-      if (checkout) this.refresh(cx);
+      const queued = this.loading || context.saving;
+      if (checkout) {
+        // A save in a folded checkout need not have updated its shared status.
+        (context.opened ??= new Map()).set(path, Date.now() + 1);
+        this.refresh(cx);
+      }
       if (needsRead && (!checkout || queued) && !this.pending.has(path)) {
         this.pending.add(path);
         cx.spawn(async cx => {
