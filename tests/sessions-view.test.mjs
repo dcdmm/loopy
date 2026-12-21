@@ -1,0 +1,177 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { events, functionsFrom, view } from "./mod-view.mjs";
+
+const main = new URL("../mods/loopy-sessions/main.js", import.meta.url);
+const reader = new URL("../mods/loopy-sessions/reader.js", import.meta.url);
+const first = { key: "one", id: "first", title: "新的对话", agent: "codex", cwd: "/project", updated: Date.now() };
+const second = { ...first, key: "two", agent: "pi", id: "second" };
+const result = { rows: [first, second], root: first.cwd };
+const pending = () => {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+};
+
+// Step delayed input and double-click handlers without any wall-clock timers.
+function fixture(read) {
+  const { cx, settle } = events();
+  const timers = new Set(), nodes = new Map(), inputEvents = {}, requests = [], launches = [];
+  let where = { key: "wsl", cwd: first.cwd }, query = "", pick;
+  cx.timer.after = (delay, action) => {
+    const task = { delay, action, cancel: () => timers.delete(task) };
+    timers.add(task);
+    return task;
+  };
+  const expire = () => { for (const t of [...timers]) { t.cancel(); t.action(cx); } };
+  const input = { on(name, fn) { inputEvents[name] = fn; }, value: () => query, focus() {}, release() {},
+    set_value(text) { query = text; inputEvents.change({}, cx); } };
+  function element() {
+    let id;
+    const el = new Proxy({}, { get: (_, method) => (...args) => {
+      if (method === "id") id = args[0];
+      if (method === "when" && args[0]) args[1](el);
+      if (method === "on_click") nodes.set(id, args[0]);
+      if (method === "on_item_click") pick = args[0];
+      return el;
+    } });
+    return el;
+  }
+  const scroll = { height: 150, offset: () => ({ y: 0 }), viewport_size: () => ({ height: scroll.height }),
+    scroll_to_item() {}, release() {} };
+  const mod = view(main, {
+    ...functionsFrom(reader, {}, ["agents", "reference"]), checking: () => false,
+    location: () => where, localTerminals: () => [], launch: (_, item) => launches.push(item.key),
+    read: (_, req) => { requests.push(req); return read?.(req) ?? (req.op === "list" ? result : req.op === "resume" ?
+      { ready: true } : { total: 1, messages: [{ role: "user", text: req.id }] }); },
+    InputState: { new: () => input }, Input: { new: element }, theme: () => ({}),
+    VirtualListScrollHandle: { new: () => scroll }, Scrollbar: { vertical: element },
+    v_virtual_list: (_, n, keyHeight, key, render) => {
+      assert.equal(keyHeight.length, n);
+      assert.equal(render({ start: 0, end: n }).length, n);
+      assert.ok(key(0));
+      return element();
+    },
+    v_flex: element, h_flex: element, div: element, image: element, svg: element,
+  });
+  mod.init({}, cx);
+  const paint = () => { nodes.clear(); mod.render(cx); };
+  const click = id => { nodes.get(id)({}, cx); paint(); };
+  return { mod, paint, click, pick: key => pick(key, cx), expire, settle, input, requests, launches, nodes, timers,
+    move(to) { where = to; } };
+}
+
+test("date buckets use local calendar boundaries across a year change", () => {
+  const { grouped } = functionsFrom(main, { View: class {} }, ["grouped"]);
+  const dates = [1, 0, -2, -8].map(day => ({ updated: new Date(2026, 0, day, 23, 59).valueOf() }));
+  const rows = grouped(dates, new Date(2026, 0, 1, 23, 59));
+  assert.deepEqual(Array.from(rows.filter(r => r.group), r => r.group), ["Today", "Yesterday", "Previous 7 days", "Dec 2025"]);
+  assert.equal(rows[1].when, "23:59");
+});
+
+test("a hidden panel stays idle, reopens after a cancelled load and does not rescan every render", async () => {
+  const f = fixture();
+  f.move(null); f.paint();
+  f.move({ remote: true, key: "remote" }); f.paint();
+  assert.equal(f.requests.length, 0);
+  const local = { key: "win", cwd: "C:/Work" };
+  f.move(local); f.paint(); f.move(null);
+  await f.settle();
+  f.move(local); f.paint(); await f.settle(); f.paint(); f.paint();
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.mod.loading, false);
+  assert.equal(f.mod.items.length, 2);
+  f.mod.close();
+});
+
+test("project and agent filters, debounced query, and a late response from the previous project", async () => {
+  const old = pending();
+  const f = fixture(req => req.cwd === first.cwd ? old.promise : undefined);
+  f.paint();
+  f.move({ cwd: "/work", key: "work" }); f.paint();
+  old.resolve({ rows: [] });
+  await f.settle(); f.paint();
+  assert.equal(f.mod.items.length, 2);
+  assert.equal(f.requests[0].scope, "project");
+  f.click("sessions-all");
+  f.click("sessions-filter"); f.click("filter-pi");
+  f.input.set_value("du"); f.input.set_value("对话");
+  assert.equal(f.timers.size, 1);
+  f.expire(); await f.settle(); f.paint();
+  const req = f.requests.at(-1);
+  assert.equal(req.scope, "all");
+  assert.equal(req.agent, "pi");
+  assert.equal(req.query, "对话");
+  assert.equal(req.cwd, "/work");
+  f.click("sessions-clear"); f.expire(); await f.settle();
+  assert.equal(f.requests.at(-1).query, "");
+  f.mod.close();
+});
+
+test("one click previews without launching, handles a stale preview, expands and closes", async () => {
+  const old = pending();
+  const f = fixture(req => req.op === "preview" && req.id === first.id ? old.promise : undefined);
+  f.paint(); await f.settle(); f.paint();
+  f.pick(first.key); f.pick(second.key);
+  assert.equal(f.mod.preview.visible, false);
+  f.expire(); old.resolve({ messages: [], total: 0 });
+  await f.settle(); f.paint();
+  assert.equal(f.mod.preview.page.messages[0].text, second.id);
+  assert.equal(f.mod.preview.visible, true);
+  assert.ok(!("title" in f.requests.at(-1)));
+  f.click("session-expand");
+  assert.ok(f.mod.expanded);
+  f.click("session-close");
+  assert.equal(f.mod.preview, null);
+  assert.equal(f.launches.length, 0);
+  f.mod.close();
+});
+
+test("a row above the split previews immediately without moving the list", async () => {
+  const f = fixture();
+  f.mod.scroll.height = 600;
+  f.paint(); await f.settle(); f.paint();
+  f.pick(first.key);
+  assert.equal(f.mod.preview.visible, true);
+  assert.equal(f.timers.size, 0);
+  await f.settle(); f.mod.close();
+});
+
+test("double-click resumes once, including while the first preview is still loading", async () => {
+  const f = fixture();
+  f.paint(); await f.settle(); f.paint();
+  f.pick(first.key); f.pick(first.key); f.pick(first.key);
+  await f.settle(); f.expire(); f.paint();
+  f.click("session-resume"); await f.settle();
+  assert.deepEqual(f.launches, [first.key]);
+  assert.equal(f.requests.filter(req => req.op === "resume").length, 1);
+  f.mod.close();
+});
+
+test("a pending launch is cancelled after closing the preview or changing project", async () => {
+  for (const move of [false, true]) {
+    const gate = pending();
+    const f = fixture(req => req.op === "resume" ? gate.promise : undefined);
+    f.paint(); await f.settle(); f.paint();
+    f.pick(first.key); f.expire(); await f.settle(); f.paint();
+    f.click("session-resume");
+    if (move) f.move({ key: "another", cwd: "/other" });
+    else f.click("session-close");
+    gate.resolve({ ready: true }); await f.settle();
+    assert.equal(f.launches.length, 0);
+    f.mod.close();
+  }
+});
+
+test("partial scans advance their cursor and Show more adds distinct rows", async () => {
+  const rows = Array.from({ length: 100 }, (_, i) => ({ ...first, key: String(i) }));
+  const f = fixture(req => !req.before ? { rows: [], before: ["3", "cursor"] }
+    : req.before[0] === "3" ? { rows, before: ["2", "last"] } : { rows: [rows[0], second] });
+  f.paint(); await f.settle(); f.paint();
+  assert.equal(f.mod.items.length, 100);
+  f.click("session-more");
+  await f.settle(); f.paint();
+  assert.equal(f.mod.items.length, 101);
+  assert.equal(f.nodes.has("session-more"), false);
+  f.mod.close();
+});
