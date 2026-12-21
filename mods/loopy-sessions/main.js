@@ -388,7 +388,13 @@ export default class Sessions extends View {
     else start(cx);
   }
 
-  listRequest(before) {
+  historyWindow() {
+    // Match the visible rows and lookahead in visibleMessages. A new view
+    // can receive its first request before the scroll handle has a size.
+    return Math.min(24, Math.ceil((this.scroll.viewport_size().height || 720) / HISTORY_HEIGHT) + 2);
+  }
+
+  listRequest(before, loaded = 0) {
     const where = this.where;
     const scope = this.mode === "history" && where.cwd ? this.scope : "all";
     const args = { op: "list", cwd: where.cwd, scope, agent: this.agent, query: this.query, before };
@@ -399,6 +405,9 @@ export default class Sessions extends View {
     } else if (!before && this.mode === "recent") {
       args.limit = Math.min(100, RECENT_LIMIT + this.done.size);
       if (this.pinned.size) args.pinned = [...this.pinned.values()];
+    } else if (this.mode === "history") {
+      const remaining = this.historyWindow() - loaded;
+      if (remaining > 0) args.latestLimit = remaining;
     }
     return args;
   }
@@ -499,8 +508,9 @@ export default class Sessions extends View {
     // A budgeted scan can stop before finding even one project match.
     // Complete the first History page before replacing the visible rows.
     while (result.before && result.rows.length < 100 && this.auto === state && visible()) {
-      const next = await read(this.where, { ...this.listRequest(result.before), limit: 100 - result.rows.length });
+      const next = await read(this.where, { ...this.listRequest(result.before, result.rows.length), limit: 100 - result.rows.length });
       result.rows.push(...next.rows);
+      if (next.latest) Object.assign(result.latest ??= {}, next.latest);
       result.before = next.before;
     }
     return result;
@@ -516,13 +526,17 @@ export default class Sessions extends View {
       const prev = old.get(row.key);
       old.delete(row.key);
       const same = prev && prev.cwd === row.cwd && sessionId(prev) === sessionId(row);
-      if (same && prev.updated === row.updated && prev.title === row.title) return prev;
-      this.pages.delete(row.key);
-      // Keep the previous snippet on screen until its replacement arrives.
-      const snippet = this.snippets.get(row.key);
-      if (same && snippet) this.snippets.set(row.key, { ...snippet, stale: true });
-      else this.snippets.delete(row.key);
-      return row;
+      const unchanged = same && prev.updated === row.updated && prev.title === row.title;
+      if (!unchanged) this.pages.delete(row.key);
+      if (result.latest && Object.hasOwn(result.latest, row.key)) {
+        this.snippets.set(row.key, result.latest[row.key]);
+      } else if (!unchanged) {
+        // Keep the previous snippet on screen until its replacement arrives.
+        const snippet = this.snippets.get(row.key);
+        if (same && snippet) this.snippets.set(row.key, { ...snippet, stale: true });
+        else this.snippets.delete(row.key);
+      }
+      return unchanged ? prev : row;
     });
     // Keep pages already opened with Show more or Done and their cursor.
     // Rows that moved to the front have already been removed from old.
@@ -581,7 +595,7 @@ export default class Sessions extends View {
         // Deliver matches progressively. A slow search may finish one
         // outstanding slice, but cannot replace a newer search or project.
         do {
-          const result = await read(where, this.listRequest(this.more));
+          const result = await read(where, this.listRequest(this.more, this.items.length));
           if (!this.current(ticket)) return;
           if (!this.more) this.auto.stamp = result.stamp;
           else this.extended = true;
@@ -590,6 +604,10 @@ export default class Sessions extends View {
             if (keys.has(row.key)) continue;
             this.items.push(row);
             keys.add(row.key);
+            // Null means no visible message. Missing keys fall back to the
+            // usual viewport batch if the reader reached its time budget.
+            if (result.latest && Object.hasOwn(result.latest, row.key))
+              this.snippets.set(row.key, result.latest[row.key]);
           }
           this.more = result.before;
           this.rebuild();

@@ -129,6 +129,43 @@ test("History only fetches nearby snippets and keeps search hits and row positio
   f.mod.close();
 });
 
+test("History uses inline answers immediately, including empty ones, and reads only missing rows", async () => {
+  const third = { ...first, key: "three", id: "third" };
+  const f = fixture(req => req.op === "list" ? { rows: [first, second, third],
+    latest: { one: { role: "assistant", text: "inline" }, two: null } } :
+    { latest: { three: { role: "user", text: "late" } } });
+  f.paint(); await f.settle();
+  assert.equal(f.requests[0].latestLimit, undefined);
+  f.click("sessions-history"); await f.settle(); f.paint();
+  assert.equal(f.requests.at(-1).latestLimit, 5);
+  assert.ok(f.labels.includes("inline"));
+  assert.equal(f.mod.snippets.get("two"), null);
+  f.expire(); await f.settle(); f.paint();
+  assert.deepEqual(Array.from(f.requests.at(-1).rows, r => r.key), ["three"]);
+  assert.ok(f.labels.includes("You · late"));
+  f.mod.close();
+});
+
+test("History combines snippets across partial project scans and refreshes without a second reader", async () => {
+  const f = fixture(req => {
+    if (req.op !== "list") return;
+    if (req.before) return { rows: [second], latest: { two: { role: "user", text: req.before[1] } } };
+    const revision = req.since ? "changed" : "initial";
+    return { rows: [first], stamp: revision, before: ["100", revision],
+      latest: { one: { role: "assistant", text: revision } } };
+  });
+  f.paint(); f.click("sessions-history"); await f.settle(); f.paint();
+  assert.ok(f.labels.includes("initial"));
+  assert.ok(f.labels.includes("You · initial"));
+  f.expire(); await f.settle(); f.tick(); await f.settle(); f.paint();
+  assert.ok(f.labels.includes("changed"));
+  assert.ok(f.labels.includes("You · changed"));
+  f.expire(); await f.settle();
+  assert.deepEqual(f.requests.filter(r => r.scope === "project").map(r => r.latestLimit), [5, 4, 5, 4]);
+  assert.ok(f.requests.every(req => req.op === "list"));
+  f.mod.close();
+});
+
 test("History follows the pointer across dates, including a wheel offset applied one frame late", async () => {
   const rows = Array.from({ length: 50 }, (_, i) => ({ ...first, id: String(i), key: String(i),
     title: "History " + i, updated: first.updated - (i >= 2 ? 86400000 * 3 : 0) }));

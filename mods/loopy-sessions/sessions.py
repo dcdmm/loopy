@@ -14,6 +14,7 @@ if __name__ == "__main__":
     sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 import json_store
+import latest
 
 AGENTS = ("codex", "claude", "pi", "agy")
 PAGE = 100
@@ -149,6 +150,10 @@ def scan(req, home):
     limit = req.get("limit")
     if type(limit) is not int or not 0 < limit <= PAGE:
         limit = PAGE
+    latest_limit = req.get("latestLimit")
+    if type(latest_limit) is not int or not 0 < latest_limit <= latest.MAX_ROWS:
+        latest_limit = 0
+    samples = []
     before = req.get("before")
     # A pin is a hint into our own inventory, never a caller-supplied path.
     # After the first page only open the remaining pins, keeping its cursor
@@ -169,7 +174,8 @@ def scan(req, home):
             return {"unchanged": True, "stamp": result["stamp"]}
     end = time.monotonic() + (1.3 if query else 0.55)
     last = None
-    for modified, key, agent, path, sql in entries:
+    for entry in entries:
+        modified, key, agent, path, sql = entry
         if before and (modified, key) >= (int(before[0]), before[1]):
             continue
         if last and (more or ordinary >= limit or time.monotonic() >= end):
@@ -203,11 +209,17 @@ def scan(req, home):
                 match = " ".join(clean(match).split())[:210]
             rows.append(dict(key=key, id=sid, agent=agent, title=title, match=match, cwd=cwd,
                              updated=modified // 1000000))
+            if len(rows) <= latest_limit and not match:
+                samples.append((rows[-1], entry))
             if not pinned:
                 ordinary += 1
         except INVALID:
             continue
     result["before"] = more
+    # Reuse only entries accepted on this page. Read snippets after fixing
+    # the cursor so optional work never reduces the number of rows returned.
+    if latest_limit:
+        result["latest"] = latest.summaries(samples, read, local, clean, inline=True)
     return result
 
 
@@ -257,8 +269,7 @@ def request(req, home):
     if mode == "list":
         return scan(req, home)
     if mode == "latest":
-        from latest import batch
-        return batch(req, home, inventory, read, local, clean)
+        return latest.batch(req, home, inventory, read, local, clean)
     if mode == "running":
         from live_sessions import running
         gate = req.get("gate")

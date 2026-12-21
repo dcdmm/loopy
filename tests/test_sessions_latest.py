@@ -29,13 +29,112 @@ class LatestMessages(unittest.TestCase):
         isolate.start()
         self.addCleanup(isolate.stop)
 
-    def rows(self):
+    def page(self, **options):
         with patch.object(sys, "path", [str(MOD), *sys.path]):
-            return sessions.request({"op": "list", "scope": "all"}, self.home)["rows"]
+            return sessions.request({"op": "list", "scope": "all", **options}, self.home)
+
+    def rows(self):
+        return self.page()["rows"]
 
     def latest(self, rows):
         with patch.object(sys, "path", [str(MOD), *sys.path]):
             return sessions.request({"op": "latest", "rows": rows}, self.home)["latest"]
+
+    def conversations(self, count):
+        for i in range(count):
+            path = self.pi.with_name(sid(i) + ".jsonl")
+            write(path, dict(self.header, id=sid(i)),
+                  {"type": "message", "message": {"role": "user", "content": f"question {i}"}},
+                  {"type": "message", "message": {"role": "assistant", "content": f"reply {i}"}})
+            os.utime(path, (1700000000 + i,) * 2)
+
+    def test_list_samples_only_requested_rows_without_changing_pagination(self):
+        self.conversations(27)
+        first = self.page(limit=25)
+        with patch.object(sessions, "inventory", wraps=sessions.inventory) as inventory, \
+                patch.object(sessions, "read", wraps=sessions.read) as read, \
+                patch.object(sessions.latest, "monotonic", return_value=0):
+            page = self.page(limit=25, latestLimit=24)
+            inventory.assert_called_once()
+            self.assertEqual(sum(bool(c.kwargs.get("latest")) for c in read.call_args_list), 24)
+        self.assertEqual(page.pop("latest"), self.latest(first["rows"][:24]))
+        self.assertEqual(page, first)
+        rest = self.page(before=first["before"], latestLimit=1)
+        self.assertEqual(len(rest["rows"]), 2)
+        self.assertEqual(rest["latest"], self.latest(rest["rows"][:1]))
+
+    def test_invalid_limits_unchanged_lists_and_body_hits_skip_latest_reads(self):
+        self.conversations(2)
+        with patch.object(sessions, "read", wraps=sessions.read) as read:
+            bare = self.page()
+            self.assertNotIn("latest", bare)
+            for invalid in (None, True, 0, -1, 25, 2.0, "1", [1]):
+                self.assertEqual(self.page(latestLimit=invalid), bare)
+            same = self.page(since=bare["stamp"], latestLimit=1)
+            self.assertEqual(same, {"unchanged": True, "stamp": bare["stamp"]})
+            hits = self.page(query="reply", latestLimit=2)
+            self.assertEqual(hits["latest"], {})
+            self.assertEqual([r["match"] for r in hits["rows"]], ["reply 1", "reply 0"])
+            self.assertFalse(any(call.kwargs.get("latest") for call in read.call_args_list))
+
+    def test_project_sample_ignores_other_projects_and_changed_files(self):
+        (Path(self.cwd) / ".git").mkdir(parents=True)
+        self.conversations(3)
+        sibling = self.pi.with_name(sid(3) + ".jsonl")
+        write(sibling, dict(self.header, id=sid(3), cwd=self.cwd + " backup"),
+              {"type": "message", "message": {"role": "user", "content": "outside"}})
+        changed = self.pi.with_name(sid(2) + ".jsonl")
+        read = sessions.read
+        opened = []
+
+        def race(agent, path, sql, **options):
+            if options.get("latest"):
+                opened.append(path.stem)
+            elif path == changed:
+                os.utime(path, (1700000100,) * 2)
+            return read(agent, path, sql, **options)
+
+        with patch.object(sessions, "read", side_effect=race), \
+                patch.object(sessions.latest, "monotonic", return_value=0):
+            page = self.page(scope="project", cwd=self.cwd, latestLimit=2)
+        self.assertEqual([r["id"] for r in page["rows"]], [sid(2), sid(1), sid(0)])
+        self.assertEqual(opened, [sid(1)])
+        self.assertIsNone(page["latest"][page["rows"][0]["key"]])
+
+    def test_sample_failures_do_not_discard_the_page_or_neighboring_messages(self):
+        self.conversations(5)
+        plain = self.page()
+        read = sessions.read
+
+        def broken(agent, path, sql, **options):
+            if options.get("latest"):
+                if path.stem == sid(4):
+                    raise OSError("file is gone")
+                if path.stem == sid(3):
+                    return {"id": sid(3), "cwd": self.cwd, "messages": [{}]}
+                if path.stem == sid(2):
+                    return {"id": sid(2), "cwd": self.cwd + "/other", "messages": [{"role": "user", "text": "hidden"}]}
+                if path.stem == sid(1):
+                    return None
+            return read(agent, path, sql, **options)
+
+        with patch.object(sessions, "read", side_effect=broken), \
+                patch.object(sessions.latest, "monotonic", return_value=0):
+            page = self.page(latestLimit=5)
+        keys = {r["id"]: r["key"] for r in page["rows"]}
+        self.assertEqual(page.pop("latest"), {keys[sid(2)]: None, keys[sid(1)]: None,
+                                             keys[sid(0)]: {"role": "assistant", "text": "reply 0"}})
+        self.assertEqual(page, plain)
+
+    def test_slow_optional_samples_can_be_filled_in_later(self):
+        self.conversations(4)
+        with patch.object(sessions.latest, "monotonic", side_effect=[0, 1]), \
+                patch.object(sessions, "read", wraps=sessions.read) as read:
+            page = self.page(latestLimit=4)
+            self.assertEqual(sum(bool(c.kwargs.get("latest")) for c in read.call_args_list), 1)
+        self.assertEqual(len(page["rows"]), 4)
+        self.assertEqual(page["latest"], self.latest(page["rows"][:1]))
+        self.assertEqual(len(self.latest(page["rows"][1:])), 3)
 
     def test_preview_uses_only_visible_messages_and_limits_the_response(self):
         write(self.pi, self.header,
@@ -51,6 +150,8 @@ class LatestMessages(unittest.TestCase):
               {**meta, "message": {"content": "<system-reminder>hidden"}})
         rows = self.rows()
         result = self.latest(rows)
+        with patch.object(sessions.latest, "monotonic", return_value=0):
+            self.assertEqual(self.page(latestLimit=2)["latest"], result)
         keys = {r["agent"]: r["key"] for r in rows}
         self.assertEqual(result, {
             keys["pi"]: {"role": "assistant", "text": "结果 " + "好" * 177},
@@ -100,8 +201,10 @@ class LatestMessages(unittest.TestCase):
             db.commit()
         rows = self.rows()
         self.assertEqual(self.latest(rows)[rows[0]["key"]]["text"], "from JSONL")
+        self.assertEqual(self.page(latestLimit=1)["latest"], self.latest(rows))
         path.unlink()
         self.assertEqual(self.latest(rows), {})
+        self.assertEqual(self.page(latestLimit=1)["latest"], {rows[0]["key"]: None})
         with closing(sqlite3.connect(root / "thread_history_1.sqlite")) as db:
             db.executescript("""
               CREATE TABLE thread_items(thread_id,turn_id,item_id,rollout_ordinal,item_type,item_json);
@@ -116,6 +219,7 @@ class LatestMessages(unittest.TestCase):
             ])
             db.commit()
         self.assertEqual(self.latest(rows)[rows[0]["key"]], {"role": "assistant", "text": "visible"})
+        self.assertEqual(self.page(latestLimit=1)["latest"], self.latest(rows))
 
     def test_agy_latest_answer_skips_tool_steps_and_blank_planner_text(self):
         path = self.home / ".gemini/antigravity-cli/conversations" / f"{sid(1)}.db"
@@ -133,4 +237,5 @@ class LatestMessages(unittest.TestCase):
             db.commit()
         rows = self.rows()
         self.assertEqual(self.latest(rows), {rows[0]["key"]: {"role": "assistant", "text": "done"}})
+        self.assertEqual(self.page(latestLimit=1)["latest"], self.latest(rows))
         self.assertEqual(list(path.parent.iterdir()), [path])
