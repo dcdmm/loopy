@@ -38,6 +38,8 @@ class PeerTests(unittest.TestCase):
         if args[0] == "ls":
             return {"terminals": [dict(address=t["address"], agent=t["status"]["app"],
                                        state=t["state"], status=t["status"]["state"]) for t in self.terms.values()]}
+        if args[0] == "send":
+            return {"turn": 7, "status": "idle", "started": True}
         self.fail(args)
 
     def test_agent_sees_only_local_peers_without_prompts_or_paths(self):
@@ -73,3 +75,37 @@ class PeerTests(unittest.TestCase):
         self.terms["t1"]["pid"] += 1
         with self.assertRaises(peers.PeerError):
             peers.discover(self.source)
+
+    def test_distinct_agents_send_and_reply_with_no_implicit_followup(self):
+        body = "--flag \"quoted\"\n  你好 $HOME & $(echo hi)"
+        result = peers.send(self.source, self.target, body)
+        self.assertEqual(result, {"from": "t1", "to": "t2", "turn": 7, "delivered": True})
+        self.assertEqual(self.calls[-1][:-1], ("send", "--json", "--if", "idle", "--", "t2"))
+        self.assertTrue(self.calls[-1][-1].endswith(body))
+        self.assertIn(f"{self.target} reply {self.source} --", self.calls[-1][-1])
+        self.terms["t1"]["status"]["state"] = "idle"
+        with patch.dict(os.environ, HC_TERMINAL_ID="t2"):
+            peers.send(self.target, self.source, "result", reply=True)
+        self.assertEqual(self.calls[-1][-2], "t1")
+        self.assertNotIn("-- <answer>", self.calls[-1][-1])
+        self.assertEqual(len([a for a in self.calls if a[0] == "send"]), 2)
+
+    def test_send_rejects_stale_remote_self_busy_and_unknown_targets(self):
+        for target in (self.source, "remote/" + self.target, "pi", self.target + "0"):
+            with self.assertRaises(peers.PeerError):
+                peers.send(self.source, target, "check")
+        for state in ("working", "done", "blocked", "error", None):
+            self.terms["t2"]["status"]["state"] = state
+            with self.assertRaises(peers.PeerError):
+                peers.send(self.source, self.target, "check")
+        self.assertFalse(any(a[0] == "send" for a in self.calls))
+
+    def test_invalid_and_uncertain_messages_never_retry(self):
+        for body in ("", "\n", "x" * 8001, "x\x1b[20m", "x\r", "x\0", "\ud800", "🚅" * 4001):
+            with self.assertRaises(peers.PeerError):
+                peers.send(self.source, self.target, body)
+        self.assertFalse(self.calls)
+        with patch.object(peers, "core", side_effect=[self.terms["t1"], self.terms["t2"], {}]) as fake:
+            with self.assertRaisesRegex(peers.PeerError, "unconfirmed"):
+                peers.send(self.source, self.target, "check")
+        self.assertEqual(fake.call_count, 3)
