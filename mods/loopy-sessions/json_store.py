@@ -1,0 +1,300 @@
+"""Read the user-facing turns of local Codex, Claude Code and Pi JSONL logs."""
+
+import json
+import os
+import re
+import stat
+from collections import deque
+from pathlib import Path
+
+# A session can include hundreds of MiB of tool output or inline images.
+# Bound both the scan and retained text, keeping the start and newest turns.
+HEAD = 1024 * 1024
+SCAN = 16 * HEAD
+MAX_TEXT = 1024 * 1024
+MAX_MESSAGES = 1024
+ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}")
+UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$", re.I)
+HIDDEN = ("# AGENTS.md instructions", "<environment_context>", "<turn_aborted>",
+          "<send_user_message_question_reply>", "<permissions instructions>",
+          "<user_instructions>", "<skills_instructions>", "<collaboration_mode>",
+          "<subagent_notification>", "<user_shell_command>", "<local-command-caveat>",
+          "<local-command-stdout>", "<local-command-stderr>", "<command-name>",
+          "<command-message>", "<bash-stdout>", "<bash-stderr>", "<task-notification>",
+          "<system-reminder>", "<ide_opened_file>", "[Request interrupted by user")
+STORES = {
+    "codex": ("CODEX_HOME", ".codex", "sessions"),
+    "claude": ("CLAUDE_CONFIG_DIR", ".claude", "projects"),
+    "pi": ("PI_CODING_AGENT_DIR", ".pi/agent", "sessions"),
+}
+
+
+def _directory(path):
+    info = path.lstat()
+    return stat.S_ISDIR(info.st_mode) and not _reparse(info)
+
+
+def _reparse(info):
+    return getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def _safe_parents(path):
+    return (path.is_absolute() and ".." not in path.parts and
+            not (os.name == "nt" and path.drive.startswith("\\\\")) and
+            all(_directory(parent) for parent in reversed(path.parents)))
+
+
+def _walk(folder, depth):
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    if entry.is_symlink():
+                        continue
+                    if entry.name.endswith(".jsonl") and not entry.name.startswith(("agent-", ".")):
+                        if entry.is_file(follow_symlinks=False) and (
+                                os.name != "nt" or not _reparse(entry.stat(follow_symlinks=False))):
+                            yield Path(entry.path)
+                    elif depth and entry.is_dir(follow_symlinks=False) and _directory(Path(entry.path)):
+                        yield from _walk(Path(entry.path), depth - 1)
+                except OSError:
+                    continue
+    except OSError:
+        return
+
+
+def candidates(agent: str, home: Path):
+    """Claude subagents are nested below <project>/<session>/subagents/."""
+    if agent not in STORES:
+        return
+    env, relative, subdir = STORES[agent]
+    try:
+        root = Path(os.environ.get(env) or home / relative).expanduser() / subdir
+        if agent == "pi" and os.environ.get("PI_CODING_AGENT_SESSION_DIR"):
+            root = Path(os.environ["PI_CODING_AGENT_SESSION_DIR"]).expanduser()
+        if _safe_parents(root) and _directory(root):
+            yield from _walk(root, 3 if agent == "codex" else 1)
+    except (OSError, RuntimeError):
+        return
+
+
+def _lines(fp, size, metadata=False):
+    # Seek past the middle of oversized logs and discard the partial first
+    # line of the tail. Never feed partial JSON to the message reader.
+    ranges = [(0, min(size, HEAD if metadata else SCAN))]
+    if not metadata and size > SCAN:
+        ranges = [(0, HEAD), (size - SCAN + HEAD, size)]
+    for start, end in ranges:
+        fp.seek(start)
+        partial = start > 0
+        left = end - start
+        while left:
+            raw = fp.readline(min(left, HEAD))
+            if not raw:
+                break
+            left -= len(raw)
+            complete = raw.endswith(b"\n") or (left == 0 and end == size)
+            if complete and not partial:
+                yield raw
+            partial = not complete
+
+
+def _record(raw):
+    try:
+        row = json.loads(raw)
+        return row if isinstance(row, dict) else {}
+    except (ValueError, RecursionError):
+        return {}
+
+
+def _text(content):
+    if isinstance(content, str):
+        return content.strip()
+    if not isinstance(content, list):
+        return ""
+    parts = []
+    image = False
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        kind = part.get("type")
+        if kind in ("text", "Text", "input_text", "output_text") and isinstance(part.get("text"), str):
+            parts.append(part["text"])
+        elif kind in ("image", "input_image", "local_image", "localImage"):
+            image = True
+    return "\n".join(parts).strip() or ("[Image]" if image else "")
+
+
+def clean_prompt(text):
+    """Drop IDE context added before the prompt and non-interactive turns."""
+    text = text.strip()
+    if text.startswith("# Context from my IDE"):
+        _, marker, prompt = text.partition("## My request for Codex:")
+        if marker:
+            text = prompt.strip()
+    if text.startswith("<environment_context>"):
+        _, _, text = text.partition("</environment_context>")
+        text = text.strip()
+    return "" if text.startswith(HIDDEN) else text
+
+
+def _message(agent, row, events=False):
+    kind = row.get("type")
+    if agent == "codex":
+        body = row.get("payload")
+        if not isinstance(body, dict):
+            return
+        if events:
+            if kind != "event_msg":
+                return
+            if body.get("type") == "item_completed":
+                body = body.get("item")
+                if not isinstance(body, dict):
+                    return
+            role = body.get("type")
+            if role not in ("UserMessage", "AgentMessage", "user_message", "agent_message"):
+                return
+            role = "user" if role in ("UserMessage", "user_message") else "assistant"
+        elif kind == "response_item" and body.get("type") == "message":
+            role = body.get("role")
+        else:
+            return
+        if role == "assistant" and body.get("phase") not in (None, "final_answer"):
+            return
+        text = _text(body.get("content", body.get("message")))
+    else:
+        if (agent == "pi" and kind != "message") or (agent == "claude" and (
+                kind not in ("user", "assistant") or row.get("isSidechain") or row.get("agentId")
+                or row.get("isMeta") or "toolUseResult" in row or row.get("sourceToolAssistantUUID"))):
+            return
+        body = row.get("message")
+        if not isinstance(body, dict):
+            return
+        role = body.get("role", kind)
+        if agent == "claude" and role != kind:
+            return
+        text = _text(body.get("content"))
+    if role == "user":
+        text = clean_prompt(text)
+    if role in ("user", "assistant") and text:
+        return {"role": role, "text": text}
+
+
+def _metadata(agent, fp, size):
+    sid = cwd = fallback = None
+    modern = False
+    for raw in _lines(fp, size, metadata=True):
+        row = _record(raw)
+        kind = row.get("type")
+        if agent == "codex" and kind == "session_meta":
+            data = row.get("payload")
+            if not isinstance(data, dict):
+                return
+            source = data.get("source")
+            if (isinstance(source, dict) and "subagent" in source or source == "subagent"
+                    or data.get("thread_source") == "subagent" or data.get("parent_thread_id")):
+                return
+            if sid is None:
+                sid, cwd = data.get("id"), data.get("cwd")
+            continue
+        if agent == "pi" and kind == "session":
+            sid, cwd = row.get("id"), row.get("cwd")
+            continue
+        events = agent == "codex" and kind == "event_msg"
+        if events and isinstance(row.get("payload"), dict) and row["payload"].get("type") == "thread_settings_applied":
+            # Modern rollouts can contain injected user-role model context
+            # before the first real UserMessage, even in an empty session.
+            modern = True
+        msg = _message(agent, row, events)
+        if not msg or msg["role"] != "user":
+            continue
+        if agent == "claude":
+            sid, cwd = row.get("sessionId"), row.get("cwd")
+        if agent == "codex" and not events:
+            # Prefer the actual UI event over the model input, which may
+            # include the same user message plus injected environment data.
+            fallback = fallback or msg
+            continue
+        return sid, cwd, msg, events
+    if fallback and not modern:
+        return sid, cwd, fallback, False
+
+
+def _turns(fp, size, agent, events, query):
+    # Skip tool-heavy records before decoding. Escaped/non-ASCII strings
+    # still need JSON decoding for exact Unicode casefold matching.
+    token = query.encode()
+    for raw in _lines(fp, size):
+        if agent == "codex" and events and not (b'UserMessage' in raw or b'AgentMessage' in raw
+                or b'user_message' in raw or b'agent_message' in raw):
+            continue
+        if query and b'\\u' not in raw and b'\\' not in token and b'"' not in token:
+            if token.isascii() and raw.isascii() and token not in raw.lower():
+                continue
+            if not token.isascii() and raw.isascii():
+                continue
+        msg = _message(agent, _record(raw), events)
+        if msg:
+            yield msg
+
+
+def _scan(agent, path, full, query=""):
+    if agent not in STORES or path.suffix != ".jsonl" or not _safe_parents(path):
+        return
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or _reparse(info):
+        return
+    with path.open("rb", buffering=32768) as fp:
+        opened = os.fstat(fp.fileno())
+        if not os.path.samestat(info, opened):
+            return
+        size = opened.st_size
+        meta = _metadata(agent, fp, size)
+        if not meta:
+            return
+        sid, cwd, first, events = meta
+        if not isinstance(sid, str) or not ID.fullmatch(sid) or not isinstance(cwd, str):
+            return
+        if not os.path.isabs(cwd) or any(char in cwd for char in "\0\n\r"):
+            return
+        suffix = UUID.search(path.stem)
+        if suffix and suffix[0].lower() != sid.lower():
+            return
+        title = " ".join(first["text"].split())[:240]
+        item = {"id": sid, "cwd": cwd, "title": title, "messages": []}
+        if not full:
+            return item
+        turns = deque()
+        chars = 0
+        for msg in _turns(fp, size, agent, events, query):
+            text = msg["text"]
+            if query:
+                idx = text.casefold().find(query)
+                if idx >= 0:
+                    return text[max(0, idx - 42):idx + 158]
+                continue
+            if len(text) > 65536:
+                msg["text"] = text[:65535] + "…"
+            chars += len(msg["text"])
+            turns.append(msg)
+            while chars > MAX_TEXT or len(turns) > MAX_MESSAGES:
+                chars -= len(turns.popleft()["text"])
+        if not query:
+            item["messages"] = list(turns)
+            return item
+
+
+def read(agent: str, path: Path, *, full: bool = False):
+    try:
+        return _scan(agent, path, full)
+    except (OSError, ValueError, OverflowError):
+        return None
+
+
+def search(agent: str, path: Path, query: str):
+    query = query.strip().casefold()
+    if query:
+        try:
+            return _scan(agent, path, True, query)
+        except (OSError, ValueError, OverflowError):
+            return None
