@@ -11,13 +11,15 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 
 // Share the module across a persistent Files view and successive popups.
 function fixture(localWindows = false, ready = true) {
-  let menu, now = 1000, key, modifiers, paints = 0;
+  let menu, now = 1000, key, modifiers, paints = 0, stopped = 0;
   const reads = [], apps = [], dialogs = [], closed = [], clicks = new Map(), timers = [];
-  const requests = [], asked = [], visuals = new Map();
+  const requests = [], asked = [], visuals = new Map(), folders = [], terminals = [];
   const host = {
     window: () => ready ? { platform: localWindows ? "windows" : "linux" } : null,
     props: () => ({ menu, overlay: "test" }), theme: () => ({ ansi1: "red", foreground: "normal" }), Date: { now: () => now },
     askToDelete: (...args) => asked.push(args),
+    openTerminal: path => terminals.push(path),
+    run() {}, setShared: (_, r) => folders.push(r.folder),
     ScrollHandle: { new() {} }, appHome: () => "/app",
     readTextFile: () => new Promise(resolve => reads.push(resolve)),
     external: {
@@ -50,7 +52,7 @@ function fixture(localWindows = false, ready = true) {
   };
   const { Menu } = functionsFrom(source("menu"), host, ["Menu"]);
   const cx = {
-    focus_handle: () => ({ focus() {} }), notify: () => paints++, stop_propagation() {},
+    focus_handle: () => ({ focus() {} }), notify: () => paints++, stop_propagation() { stopped++; },
     spawn(fn) {
       let done = false;
       fn(cx).then(() => { done = true; });
@@ -74,7 +76,7 @@ function fixture(localWindows = false, ready = true) {
     popup.render();
     return popup;
   }
-  return { open, advance, reads, apps, dialogs, closed, clicks, requests, asked, visuals, paints: () => paints,
+  return { open, advance, reads, apps, dialogs, closed, clicks, requests, asked, visuals, paints: () => paints, folders, terminals, stopped: () => stopped,
     attach: () => { ready = true; },
     shift: shift => modifiers({ modifiers: { shift } }, cx),
     warm: () => Menu.preload(cx, null), press: (name, extra) => key({ key: name, ...extra }, cx) };
@@ -220,21 +222,97 @@ test("background, folder and file share groups without duplicate project actions
     const dir = !target.path || Boolean(target.dir);
     assert.equal(names.filter(l => l === "Open in VS Code").length, 1);
     assert.equal(popup.list.filter(row => row.section).length, 1);
-    assert.equal(names.includes("Find in Folder…"), dir);
-    assert.equal(names.includes("New Folder…"), dir);
-    assert.equal(names.includes("New File…"), dir);
-    if (dir) {
-      f.clicks.get("mi-1")({});
-      assert.equal(f.dialogs.at(-1).into, target.path ?? "");
-    } else {
+    assert.deepEqual(names.slice(0, 5), ["New File…", "New Folder…", "Open in VS Code", "Open in Integrated Terminal", "Find in Folder…"]);
+    f.clicks.get("mi-1")({});
+    assert.equal(f.dialogs.at(-1).into, target.dir ? target.path : "");
+    if (!dir) {
       const git = names.indexOf("Open Diff");
       assert.deepEqual(names.slice(git, git + 4), ["Open Diff", "Open History", "Git Blame", "Git Graph"]);
       assert.ok(popup.choices[git].rule);
       assert.ok(popup.choices.slice(git + 1, git + 4).every(r => !r.rule));
     }
     if (target.path) assert.deepEqual(names.slice(-5), ["Copy Path", "Copy Relative Path", "Rename…", "Duplicate", "Delete"]);
-    else assert.ok(!names.some(l => ["Delete", "Duplicate", "Rename…", "Copy Relative Path"].includes(l)));
+    else assert.deepEqual(names.slice(-2), ["Copy Path", "Copy Relative Path"]);
   }
+});
+
+test("the three Windows menus keep the same shared rows, separators and destination rules", async () => {
+  const f = fixture(true);
+  f.warm();
+  f.apps[0]("VS Code");
+  f.reads[0]("{}");
+  await f.advance(10);
+  const root = "/repo", base = { root, repo: root, tab: "t", transfer: true };
+  let pattern;
+  for (const [extra, into] of [[{}, ""], [{ path: "src/lib", dir: true }, "src/lib"], [{ path: "src/lib/a.js" }, "src/lib"]]) {
+    const popup = f.open({ ...base, ...extra });
+    const layout = Array.from(popup.list.slice(1), row => [row.icon, row.rule, row.label.replace(/^Paste in .*/, "Paste")]);
+    pattern ??= layout;
+    assert.deepEqual(layout, pattern);
+    const run = label => popup.choices.find(r => r.label.startsWith(label)).act();
+    for (const action of ["New File", "New Folder"]) {
+      run(action);
+      assert.equal(f.dialogs.at(-1).into, into);
+    }
+    for (const action of ["Paste in", "Add Files"]) {
+      run(action);
+      assert.equal(f.requests.at(-1).to, into);
+    }
+    run("Find in Folder");
+    run("Open in Integrated Terminal");
+    const destination = into ? root + "/" + into : root;
+    assert.equal(f.folders.at(-1), destination);
+    assert.equal(f.terminals.at(-1), destination);
+  }
+});
+
+test("background without a selection skips item actions with the pointer, arrows and shortcuts", async () => {
+  const f = fixture(true);
+  f.warm();
+  f.apps[0]("VS Code");
+  f.reads[0]("{}");
+  await f.advance(1);
+  const popup = f.open({ root: "/repo", tab: "t", shift: true });
+  const disabled = popup.list.filter(row => !row.section && !row.act);
+  assert.deepEqual(Array.from(disabled, r => r.label), ["Cut", "Copy", "Rename…", "Duplicate", "Delete"]);
+  for (const row of disabled) {
+    assert.equal(f.clicks.has("mi-" + popup.list.indexOf(row)), false);
+    assert.ok(!popup.choices.includes(row));
+    assert.equal(row.permanent, undefined);
+  }
+  f.press("up");
+  assert.equal(popup.choices[popup.at].label, "Copy Relative Path");
+  for (const key of ["x", "c"]) f.press(key, { modifiers: { control: true } });
+  f.press("delete");
+  f.press("delete", { modifiers: { shift: true } });
+  assert.equal(f.stopped(), 4);
+  assert.deepEqual([...f.asked, ...f.requests, ...f.closed], []);
+});
+
+test("background actions target the explicit selection, while paste and new still use the root", async () => {
+  const f = fixture(true);
+  f.warm();
+  f.apps[0]("VS Code");
+  f.reads[0]("{}");
+  await f.advance(1);
+  const base = { root: "/repo", tab: "t", transfer: true };
+  const selected = ["src/one.js"], selection = [{ path: selected[0], dir: false }];
+  const popup = f.open({ ...base, selected, selection });
+  assert.ok(popup.list.some(r => r.section === "Selected · src/one.js"));
+  for (const name of ["Rename…", "Duplicate", "Copy", "Delete", "Paste in “repo”", "New File…"])
+    popup.choices.find(r => r.label === name).act();
+  assert.equal(f.dialogs[0].path, selected[0]);
+  assert.equal(f.dialogs[1].into, "");
+  assert.deepEqual(f.requests.map(r => [r.op, r.from ?? r.to]), [["copy", selected[0]], ["clip", selected[0]],
+    ["trash", selected[0]], ["paste", ""]]);
+  const all = ["src", "src/one.js", "two.js"], outer = [{ path: "src", dir: true }, { path: "two.js" }];
+  const many = f.open({ ...base, selected: all, selection: outer });
+  for (const label of ["Rename…", "Duplicate"]) assert.ok(!labels(many).includes(label));
+  for (const label of ["Cut", "Delete", "Copy Relative Path"]) many.choices.find(r => r.label === label).act();
+  assert.deepEqual(f.requests.slice(-3).map(r => [r.op, Array.from(r.paths)]),
+    [["cut", ["src", "two.js"]], ["trash", ["src", "two.js"]], ["copy-path", all]]);
+  f.press("delete", { modifiers: { shift: true } });
+  assert.deepEqual(f.asked, [["/repo", undefined, outer]]);
 });
 
 test("a cold file popup publishes its clickable rows once, in either probe order", async () => {
@@ -253,7 +331,7 @@ test("a cold file popup publishes its clickable rows once, in either probe order
     await f.advance(40);
     popup.render();
     assert.equal(f.paints(), 1);
-    assert.deepEqual(labels(popup).slice(0, 5), ["Open in VS Code", "Open in Integrated Terminal", "Open History", "Git Blame", "Git Graph"]);
+    assert.deepEqual(labels(popup).slice(2, 8), ["Open in VS Code", "Open in Integrated Terminal", "Find in Folder…", "Open History", "Git Blame", "Git Graph"]);
     assert.equal(f.clicks.size, popup.choices.length);
   }
 });
@@ -282,7 +360,7 @@ test("a warm folder menu opens synchronously and a refresh never moves Rename or
   f.clicks.get(id)();
   assert.deepEqual(f.dialogs.map(d => d.path), ["themes", "themes"]);
   const next = f.open(file);
-  assert.equal(labels(next)[0], "Open in Another Editor");
+  assert.equal(labels(next)[2], "Open in Another Editor");
   assert.ok(!labels(next).includes("Git Graph"));
   assert.equal(next.list[0].section, "LICENSE");
 });
@@ -293,7 +371,7 @@ test("a slow probe cannot insert actions after the deadline or hide them on the 
   f.reads[0]("{}");
   await f.advance(500);
   const before = labels(popup);
-  assert.deepEqual(before.slice(0, 2), ["Open in Integrated Terminal", "Open History"]);
+  assert.deepEqual(before.slice(2, 5), ["Open in Integrated Terminal", "Find in Folder…", "Open History"]);
   f.apps[0]("VS Code");
   await f.advance(1000);
   assert.deepEqual(labels(popup), before);

@@ -24,7 +24,7 @@ test("a file's menu copies its path, absolute and under the folder shown, apart 
   const menu = { root: "/work/demo", path: "src/app.js", dir: false };
   const all = labels(menu);
   // Their own group, after the file clipboard's and before the Trash.
-  assert.deepEqual(all.slice(all.indexOf("Copy")), ["Copy", "Paste in “src”", "Copy Path", "Copy Relative Path", "Rename…", "Duplicate", "Move to Trash"]);
+  assert.deepEqual(all.slice(all.indexOf("Copy")), ["Copy", "Paste in “src”", "Add Files…", "Copy Path", "Copy Relative Path", "Rename…", "Duplicate", "Move to Trash"]);
   assert.equal(rows(menu).find(row => row.label === "Copy Path").rule, true);
   choose(menu, "Copy Path");
   choose(menu, "Copy Relative Path");
@@ -46,17 +46,18 @@ test("a folder on a connected machine copies its path as it is there, with no fi
   assert.deepEqual(clipboard, ["/srv/app/lib/util", "lib/util"]);
 });
 
-test("with nothing clicked, the menu copies the folder shown, and has no relative path", () => {
+test("the background copies the folder shown or its non-empty relative path", () => {
   const { labels, choose, clipboard, toasts } = setup();
   for (const root of ["/work/demo", "/"]) {
     const menu = { root, path: null, project: root };
     const all = labels(menu);
-    assert.equal(all.at(-1), "Copy Path");
-    assert.ok(!all.includes("Copy Relative Path"));
+    assert.deepEqual(all.slice(-2), ["Copy Path", "Copy Relative Path"]);
     choose(menu, "Copy Path");
+    choose(menu, "Copy Relative Path");
   }
-  assert.deepEqual(clipboard, ["/work/demo", "/"]);
-  assert.deepEqual(toasts.map(t => t.title), ["Copied the path of “demo”", "Copied the path of “/”"]);
+  assert.deepEqual(clipboard, ["/work/demo", ".", "/", "."]);
+  assert.deepEqual(toasts.map(t => t.title), ["Copied the path of “demo”", "Copied the relative path of “demo”",
+    "Copied the path of “/”", "Copied the relative path of “/”"]);
 });
 
 test("on Windows the relative path has `/` between its parts, as Search copies it", () => {

@@ -11,7 +11,7 @@ test("a file row requests a preview on one click and a permanent tab on double-c
   let focusedPane = "pane";
   const host = {
     shared: () => null,
-    focused: () => ({ tab: "tab", pane: focusedPane }),
+    focused: () => ({ tab: "tab", pane: focusedPane }), openOverlay() {},
     panes: () => [{ pane: "pane", tab: "tab", mod: "file-editor" }, { pane: "shell", tab: "tab", mod: null }],
     setShared: (key, request) => requests.push([key, request.temporary, request.keep === true]),
     run() {},
@@ -44,7 +44,15 @@ test("a file row requests a preview on one click and a permanent tab on double-c
   focusedPane = "pane";
   timers[1](cx);
   assert.equal(held, true);
+  // Opening a popup also cancels the pending focus handoff.
+  timers.length = 0;
+  panel.open("file", true, false, cx);
+  panel.menu();
+  held = false;
+  timers.forEach(f => f(cx));
+  assert.equal(held, false);
   // Escape gives the keyboard to the pane: a click's taking it back is over.
+  held = true;
   timers.length = 0;
   panel.drag = { path: "file" };
   panel.release(cx, "file", 1);
@@ -223,8 +231,8 @@ test("a file git has opens its history in the diff pane, by its checkout and its
   // The diff pane is not installed: nothing would show it.
   assert.equal(history(menuFor("clean.txt"), false), undefined);
   // A changed file has both, the diff first.
-  assert.deepEqual(labels(menuFor("both.txt")).slice(1, 3), ["Open Diff", "Open History"]);
-  assert.equal(labels(menuFor("clean.txt"))[1], "Open History");
+  assert.deepEqual(labels(menuFor("both.txt")).slice(4, 6), ["Open Diff", "Open History"]);
+  assert.equal(labels(menuFor("clean.txt"))[4], "Open History");
 
   history(menuFor("clean.txt")).act();
   assert.deepEqual(JSON.parse(JSON.stringify(commands.at(-1))), ["pane.split", { pane: "terminal", direction: "right", mod: "git-diff", props: { tab: "tab" } }]);

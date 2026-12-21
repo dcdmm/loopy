@@ -883,17 +883,30 @@ export default class Files extends View {
     });
   }
 
+  // Never infer an item from the initial keyboard cursor or active editor.
+  backgroundMenu(shift) {
+    const selected = this.selection?.size ? ordered(this.tree, this.selection)
+      : this.anchor && this.anchor === this.cursor && this.handle.is_focused() && this.tree.includes(this.cursor)
+        ? [this.cursor] : [];
+    this.menu(selected.length ? { selected } : null, shift);
+  }
+
   // A background click targets the folder shown. A row can belong to a nested checkout.
   menu(entry, shift = false) {
     this.pendingPreview = null;
+    this.opens = (this.opens ?? 0) + 1; // Pending preview focus timers must not steal popup keys.
     if (!this.root) return;
     const project = this.top ?? this.root;
+    const paths = entry?.paths ?? entry?.selected;
     const m = {
       root: this.root, on: this.on, path: entry?.path ?? null, dir: Boolean(entry?.dir), shift,
       transfer: Boolean(this.writing || this.cut),
       project, repo: entry?.repo ?? this.top, tab: focused()?.tab ?? null, diff: entry?.diff ?? null, history: entry?.history ?? null,
-      // Several selected: all of them (Copy Path), and the outermost (the Trash, Copy).
-      ...(entry?.paths ? { paths: entry.paths, selection: entry.selection } : {}),
+      // Keep every selected path for text copies, but move a folder with its children only once.
+      ...(paths ? {
+        [entry.selected ? "selected" : "paths"]: paths,
+        selection: outermost(paths).map(path => ({ path, dir: Boolean(this.entry(path)?.dir) })),
+      } : {}),
     };
     // A popup is as tall as its items; height is only the most.
     openOverlay({ mod: MOD, kind: "popup", width: 236, height: 620, props: { menu: m } });
@@ -1258,7 +1271,7 @@ export default class Files extends View {
 
   gone(path) {
     this.rowIndex = null;
-    if (this.cursor && ops.within(this.cursor, path)) this.cursor = ops.parent(path);
+    if (this.cursor && ops.within(this.cursor, path)) { this.cursor = ops.parent(path); this.anchor = null; }
     if (this.selection?.size) this.selection = new Set([...this.selection].filter(p => !ops.within(p, path)));
     this.take(path);
     for (const folder of [...this.folders]) if (ops.within(folder, path)) { this.folders.delete(folder); this.entries.delete(folder); }
@@ -1297,7 +1310,7 @@ export default class Files extends View {
       // A range begins at the anchor while something is selected, else at the keyboard's row.
       const from = sel.size && this.tree.includes(this.anchor) ? this.anchor : this.tree.includes(this.cursor) ? this.cursor : null;
       if (extend) { this.selection = range(this.tree, from, path); this.anchor = from ?? path; }
-      else { this.selection = toggle(sel, path, from); this.anchor = path; }
+      else { this.selection = toggle(sel, path, from); this.anchor = this.selection.size ? path : null; }
       this.cursor = path;
       this.drag = this.selection.has(path) ? { ...this.grab(path, entry), ...at, select: true } : null;
     } else {
@@ -1491,6 +1504,7 @@ export default class Files extends View {
     if (this.context?.exclude.matches(path)) return notify({ title: "Hidden by Files: Exclude" });
     for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) this.folders.add(path.slice(0, i));
     this.handle.focus();
+    this.anchor = null;
     this.cursor = this.scrollTo = path;
     this.refresh(cx, true);
     cx.notify();
@@ -1660,12 +1674,9 @@ export default class Files extends View {
         // gets here: on_drop runs first, and stops the release.
         .on_mouse_up("left", (e, cx) => { this.aim(into, cx); this.release(cx, path, e.click_count, Boolean(e.modifiers?.alt)); })
         .on_mouse_down("right", (e, cx) => {
-          // One of several selected: the menu is for all of them.
-          if (sel.size > 1 && sel.has(path)) {
-            const paths = ordered(this.tree, sel);
-            const selection = outermost(paths).map(p => ({ path: p, dir: Boolean(this.entry(p)?.dir) }));
-            return this.menu({ paths, selection }, e?.modifiers?.shift);
-          }
+          cx?.stop_propagation?.(); // Do not also open the surrounding tree's menu.
+          if (sel.size > 1 && sel.has(path))
+            return this.menu({ paths: ordered(this.tree, sel) }, e?.modifiers?.shift);
           // Any other row is selected alone, and has its own menu.
           if (this.selection?.size) this.selection = new Set();
           this.cursor = this.anchor = path;
@@ -1693,17 +1704,20 @@ export default class Files extends View {
     return out;
   }
 
-  // The room under the list: a drop there goes to the top folder. Right-click: the project.
+  // The room under the list: a drop there goes to the top folder.
   tail() {
     return div().id("files-tail").flex_1().min_h(24)
       // A press here drags nothing: it also ends a drag whose release was never seen.
-      .on_mouse_down("left", () => { this.pendingPreview = null; this.drag = null; this.over = null; })
+      .on_mouse_down("left", (_e, cx) => {
+        this.pendingPreview = null; this.drag = null; this.over = null;
+        this.selection = new Set(); this.anchor = null;
+        cx.notify();
+      })
       .on_mouse_move((e, cx) => { if (this.drag) { this.stir(e, cx); this.aim("", cx); } })
       .on_mouse_up("left", (_e, cx) => { this.aim("", cx); this.release(cx); })
       // Taken here, not left to the list around it: a drop from Finder is a release too, and this
       // element's own on_drop runs before its on_mouse_up, and stops it.
-      .on_drop((e, cx) => this.dropped(e.paths, "", cx))
-      .on_mouse_down("right", () => this.menu());
+      .on_drop((e, cx) => this.dropped(e.paths, "", cx));
   }
 
   // The pointer moved, anywhere in the window, with an entry pressed: on_window_mouse_move on
@@ -1802,7 +1816,10 @@ export default class Files extends View {
         cx.spawn(async cx => { await cx.sleep(0); notify({ title: "File is outside the visible tree", body: this.error || "The file is missing or the folder listing reached its limit." }); });
       }
     }
-    if (!this.scrollTo && !this.tree.includes(this.cursor)) this.cursor = this.tree.includes(shown) ? shown : this.tree[0] ?? null;
+    if (!this.scrollTo && !this.tree.includes(this.cursor)) {
+      this.anchor = null;
+      this.cursor = this.tree.includes(shown) ? shown : this.tree[0] ?? null;
+    }
     // Bare in the sheet, as Herdr's own Files: no frame of its own, a 32 px header with no line.
     // A window (`props().overlay`) is never in the sheet; `props().bare` says so outright.
     const p = props(), bare = this.bare = p?.bare === true || (!p?.overlay && inSheet());
@@ -1840,6 +1857,7 @@ export default class Files extends View {
           .on_click(() => run(`${SEARCH}.open`))
           .child(svg("mods/workspace-chrome/search.svg").size(15).flex_none().text_color(t.muted))))
       .child(v_flex().id("files-tree").track_scroll(this.scroll).flex_1().min_h(0).overflow_y_scrollbar().p(TREE_PAD).border_1().border_color(this.over?.dir === "" ? t.accent : CLEAR).rounded_b(10)
+        .on_mouse_down("right", e => this.backgroundMenu(e?.modifiers?.shift))
         .on_size_change((_size, cx) => {
           this.syncWindow(cx);
           // During init the window and its platform may not exist yet.

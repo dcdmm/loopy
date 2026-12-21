@@ -80,8 +80,9 @@ test("a request for several is run one item at a time, and taken back as one bat
 // What it asks for: `acted` (requests), `opened` (files for the editor), `asked` (the delete
 // question), `toasts`.
 function panel({ platform = "macos", wsl = null, trash = true, tree = ["a", "a/x", "a/y", "b", "c.txt"], dirs = ["a"] } = {}) {
-  const acted = [], opened = [], asked = [], toasts = [], toggled = [];
+  const acted = [], opened = [], asked = [], toasts = [], toggled = [], menus = [];
   const host = {
+    focused: () => ({ tab: "t" }), openOverlay: spec => menus.push(spec.props.menu),
     ...sel, shared: () => null, window: () => ({ platform }), settings: () => ({ wsl }), notify: t => toasts.push(t), askToDelete: (...args) => asked.push(args),
     ops: { ...PATHS, canTrash: () => trash, canShiftDelete: on => !on && platform === "windows", trashName: () => "Trash" },
   };
@@ -99,8 +100,35 @@ function panel({ platform = "macos", wsl = null, trash = true, tree = ["a", "a/x
     p.release(cx, path, count, false);
   };
   const key = (key, modifiers = {}) => p.treeKey({ key, modifiers }, cx);
-  return { p, cx, click, key, acted, opened, asked, toasts, toggled };
+  return { p, cx, click, key, acted, opened, asked, toasts, toggled, menus };
 }
+
+test("blank right-click distinguishes deliberate selection from startup, deselection and stale cursors", () => {
+  const { p, menus, click, key } = panel({ platform: "windows" });
+  function blank() { p.backgroundMenu(true); return plain(menus.at(-1)); }
+  p.cursor = "a";
+  assert.equal(blank().selected, undefined);
+  click("a/x");
+  assert.deepEqual(blank().selected, ["a/x"]);
+  p.menu();
+  assert.equal(menus.at(-1).selected, undefined); // header
+  p.handle.is_focused = () => false;
+  assert.equal(blank().selected, undefined);
+  p.handle.is_focused = () => true;
+  click("a", { control: true });
+  click("b", { control: true });
+  const multi = blank();
+  assert.deepEqual(multi.selected, ["a", "a/x", "b"]);
+  assert.deepEqual(multi.selection, [{ path: "a", dir: true }, { path: "b", dir: false }]);
+  assert.equal(multi.shift, true);
+  assert.equal(multi.paths, undefined);
+  for (const path of ["a", "b", "a/x"]) click(path, { control: true });
+  assert.equal(blank().selected, undefined);
+  key("down");
+  assert.deepEqual(blank().selected, ["a/y"]);
+  p.tree = ["b"];
+  assert.equal(blank().selected, undefined);
+});
 
 test("Cmd-click and Shift-click only select; a plain click clears the selection and opens as before", () => {
   const { p, click, opened, toggled } = panel();

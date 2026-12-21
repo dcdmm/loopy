@@ -141,7 +141,9 @@ test("a 4,410-row tree builds only nearby elements and preserves drag, drop and 
   let menu, into;
   panel.menu = e => { menu = e; };
   panel.dropped = (_, dir) => { into = dir; };
-  item.right();
+  let stopped = 0;
+  item.right({}, { notify() {}, stop_propagation: () => stopped++ });
+  assert.equal(stopped, 1);
   item.drop({ paths: ["/external"] });
   assert.equal(menu.path, path);
   assert.equal(into, "d5");

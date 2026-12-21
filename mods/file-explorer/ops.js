@@ -49,7 +49,7 @@ export const within = (path, dir) => path === dir || path.startsWith(`${dir}/`);
 // folder shown itself. Text needs no program, so the copy that asked writes it at once, with its
 // own `cx`, and on every system: a menu does it before it is gone.
 export function copyPath(cx, root, path, relative = false) {
-  const text = relative ? path : path ? under(root, path) : root;
+  const text = relative ? (path || ".") : path ? under(root, path) : root;
   cx.write_to_clipboard(text);
   // The folder shown is named as the header names it: on Windows its parts are split by `\`.
   const name = path ? base(path) : root.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || root;
@@ -507,9 +507,10 @@ export async function perform(r) {
     }
     if (r.op === "trash") {
       if (!canTrash(r.on)) return { error: `Only files on this computer can go to the ${trashName()}` };
+      if (!plainPath(r.from)) return { error: "Invalid trash path." };
       const path = abs(r.from);
       if (wsl()) {
-        if (!absolute(path) || !plainPath(path.slice(1)) || !plainPath(r.from)) return { error: "Invalid trash path." };
+        if (!absolute(path) || !plainPath(path.slice(1))) return { error: "Invalid trash path." };
         if (!mounted(path)) return await linuxTrash("trash", path);
       }
       if (windows() || wsl()) {

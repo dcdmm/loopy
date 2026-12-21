@@ -1,9 +1,10 @@
 // The panel's right-click menu, opened as a popup with props { menu: { root, on, path, dir,
-// project, repo, tab, diff, history, selection } }. `path` (under root) is the file or folder clicked, null for the header or
+// project, repo, tab, diff, history, selection, selected } }. `path` (under root) is the file or folder clicked, null for the header or
 // the room under the list. `project` is the repo's top folder, else the panel's own; `repo` only the former.
 // `diff` names a changed file by its own checkout root and Git-relative path, and `history` a
 // file git has, the same way. `selection` ([{ path, dir }], two or more): the rows selected,
-// when the one right-clicked is one of them; the menu is then for all of them.
+// when the one right-clicked is one of them. On the background, `selected` holds explicit
+// selection paths. Directory actions always use the folder shown.
 // ↑/↓ move, Enter runs, Esc closes. Drawn like Herdr's own menu.
 
 import { div, svg } from "gpui-kit";
@@ -18,7 +19,7 @@ const MOD = "file-explorer";
 const DIFF = "git-diff";
 // The Search panel: what it reads in shared state, and the command that shows it (its header).
 const SEARCH = "project-search";
-const ROW = 28;
+const ROW = 26;
 const ICON = {
   settings: "mods/workspace-chrome/settings.svg",
   open: `mods/${MOD}/open.svg`, trash: `mods/${MOD}/trash.svg`, copy: `mods/${MOD}/copy.svg`, paste: `mods/${MOD}/clipboard.svg`,
@@ -63,17 +64,18 @@ function rows(m, apps, diffInstalled, localCopy) {
   const windows = share && window()?.platform === "windows";
   const transfer = paths => {
     const copy = { label: "Copy", icon: "copy", key: windows && "Ctrl+C",
-      act: () => ops.request(paths.length === 1
+      act: !paths.length ? null : () => ops.request(paths.length === 1
         ? { op: "clip", root: m.root, on: m.on, from: paths[0] }
         : { op: "clip", root: m.root, on: m.on, paths }) };
     if (!windows) return [copy];
     return [{ label: "Cut", icon: "cut", key: "Ctrl+X",
-      act: () => ops.request({ op: "cut", root: m.root, on: m.on, paths }) }, copy];
+      act: !paths.length ? null : () => ops.request({ op: "cut", root: m.root, on: m.on, paths }) }, copy];
   };
   // Keep the same row and keyboard position when Shift changes its action.
   const remove = items => {
     const permanent = () => askToDelete(m.root, m.on, items);
     const row = { icon: "trash", rule: true };
+    if (!items.length) return { ...row, label: "Delete", key: windows && "Del" };
     if (!ops.canTrash(m.on)) return { ...row, label: "Delete Permanently…", act: permanent };
     const destination = "Move to " + ops.trashName(ops.under(m.root, items[0].path));
     const act = () => ops.request(items.length === 1
@@ -97,23 +99,22 @@ function rows(m, apps, diffInstalled, localCopy) {
     );
     return out;
   }
-  // Same order for a row and the background. A file can receive a
-  // paste next to it, but only a directory offers creation and search.
+  // Every target has a containing directory for creation, search and paste.
   const path = m.path || "", folder = !path || Boolean(m.dir);
   const abs = path ? ops.under(m.root, path) : m.root;
   const into = folder ? path : ops.parent(path);
   out.push({ section: ops.base(abs) || abs });
   function group(...items) {
     if (!items.length) return;
-    if (out.length > 1) items[0].rule = true;
+    if (!out.at(-1).section) items[0].rule = true;
     out.push(...items);
   }
 
-  if (folder) group(...create(into));
+  group(...create(into));
   const open = opening({ path: abs, dir: folder });
   if (m.tab) open.push({ label: "Open in Integrated Terminal", icon: "terminal",
     act: () => openTerminal(into ? ops.under(m.root, into) : m.root, m.on, m.tab) });
-  if (folder) open.push(find(into));
+  open.push(find(into));
   group(...open);
 
   const checkout = m.diff?.root ?? m.history?.root ?? m.repo;
@@ -137,21 +138,19 @@ function rows(m, apps, diffInstalled, localCopy) {
     group(...git);
   }
 
-  if (share) {
-    const clipboard = path ? transfer([path]) : [];
-    clipboard.push(paste(into));
-    if (folder) clipboard.push(add(into));
-    group(...clipboard);
-  }
-  group(copyPath([path], false));
-  if (path) {
-    out.push(copyPath([path], true));
-    group(
-      { label: "Rename…", icon: "rename", act: () => naming({ path }) },
-      { label: "Duplicate", icon: "duplicate", act: () => ops.request({ op: "copy", root: m.root, on: m.on, from: path, dir: m.dir }) },
-    );
-    group(remove([{ path, dir: m.dir }]));
-  }
+  // Never use the tree root or the auto-highlighted first row as an item.
+  const paths = path ? [path] : m.selected ?? [];
+  const items = path ? [{ path, dir: m.dir }] : m.selection ?? [];
+  const one = paths.length === 1 ? items[0] : null;
+  if (!path && paths.length) group({ section: one ? `Selected · ${one.path}` : `${paths.length} selected` });
+  if (share) group(...transfer(items.map(item => item.path)), paste(into), add(into));
+  const targets = paths.length ? paths : [""];
+  group(copyPath(targets, false), copyPath(targets, true));
+  group(
+    { label: "Rename…", icon: "rename", act: one && (() => naming({ path: one.path })) },
+    { label: "Duplicate", icon: "duplicate", act: one && (() => ops.request({ op: "copy", root: m.root, on: m.on, from: one.path, dir: one.dir })) },
+  );
+  group(remove(items));
   if (m.on && !folder && localCopy === abs) {
     const local = app => ops.request({ op: "open", app, path: abs, dir: false, on: null, localCopy: true });
     group(
@@ -271,7 +270,7 @@ export default class Menu {
       const danger = r.permanent && this.shift;
       return v_flex()
         .flex_none()
-        .when(Boolean(r.rule), (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+        .when(Boolean(r.rule), (el) => el.child(div().mx(7).my(3).h(1).bg(t.border)))
         .child(r.section
           ? div().px(8).pt(3).pb(4).text_size(11).text_color(t.dim).truncate().child(r.section)
           : h_flex()
@@ -283,14 +282,14 @@ export default class Menu {
             .items_center()
             .text_color(danger ? t.ansi1 : t.foreground)
             .when(choices[this.at] === r, (el) => el.bg(t.selected))
-            .hover((s) => s.bg(t.hover))
+            .when(!r.act, el => el.opacity(0.42))
+            .when(Boolean(r.act), el => el.hover(s => s.bg(t.hover)).on_click((e, cx) => choose(r, e, cx)))
             .when(Boolean(r.tip), el => el.tooltip(danger ? "Permanently delete after confirmation" : r.tip))
-            .on_click((e, cx) => choose(r, e, cx))
             .child(svg(ICON[r.icon]).size(14).flex_none().text_color(danger ? t.ansi1 : t.muted))
             .child(div().flex_1().min_w(0).truncate().child(danger ? "Delete Permanently" : r.label))
             .when(Boolean(r.key && !danger), el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(r.key))));
     };
-    const long = list.reduce((h, r) => h + (r.rule ? 9 : 0) + (r.section ? 24 : ROW), 10) > 620;
+    const long = list.reduce((h, r) => h + (r.rule ? 7 : 0) + (r.section ? 24 : ROW), 10) > 620;
     const items = list.map(draw);
     return v_flex()
       .id("menu")
@@ -307,17 +306,16 @@ export default class Menu {
         else if (e.key === "enter") { if (choices[this.at]) choose(choices[this.at], e, cx); }
         else if (e.modifiers?.control && !e.modifiers.shift && !e.modifiers.alt && !e.modifiers.platform &&
             (e.key === "x" || e.key === "c" || e.key === "v")) {
-          const item = choices.find(r => r.key === "Ctrl+" + e.key.toUpperCase());
+          const item = list.find(r => r.key === "Ctrl+" + e.key.toUpperCase());
           if (!item) return;
           cx.stop_propagation();
-          if (!e.is_held) choose(item, e, cx);
+          if (item.act && !e.is_held) choose(item, e, cx);
           return;
         }
         else if (e.key === "delete" && !e.modifiers?.alt && !e.modifiers?.control && !e.modifiers?.platform) {
           const remove = choices.find(r => r.permanent);
-          if (!remove) return;
           cx.stop_propagation();
-          if (!e.is_held) choose(remove, e, cx);
+          if (remove && !e.is_held) choose(remove, e, cx);
           return;
         }
         else if (e.key === "escape") closeOverlay(p.overlay);

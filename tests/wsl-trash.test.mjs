@@ -47,6 +47,17 @@ test("WSL menus distinguish recoverable and confirmed permanent actions, includi
   assert.equal(win.requests.length, 0);
 });
 
+test("no Windows or WSL trash request can target the tree root", async () => {
+  for (const distro of [null, "Ubuntu"]) {
+    const h = fixture(() => ok(""), distro);
+    for (const from of [null, "", ".", "..", "a/..", "/"]) {
+      const result = await h.perform({ op: "trash", root: distro ? "/home/repo" : "C:/repo", from });
+      assert.match(result.error, /Invalid trash path/);
+    }
+    assert.deepEqual(h.calls, []);
+  }
+});
+
 test("WSL panel passes an isolated receipt to Python and preserves a newer file", { skip: process.platform !== "linux" }, async t => {
   const root = mkdtempSync(join(tmpdir(), "loopy delete "));
   t.after(() => rmSync(root, { recursive: true, force: true }));
