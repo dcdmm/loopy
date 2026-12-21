@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -11,7 +12,8 @@ from unittest.mock import patch
 SPEC = importlib.util.spec_from_file_location(
     "live_sessions", Path(__file__).resolve().parents[1] / "mods/loopy-sessions/live_sessions.py")
 live = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(live)
+with patch.object(sys, "path", [str(Path(SPEC.origin).parent), *sys.path]):
+    SPEC.loader.exec_module(live)
 FIRST = "aaaad100-0001-4432-b121-123456780000"
 SECOND = "bbbbd200-0001-4432-b121-123456780000"
 
@@ -25,12 +27,16 @@ class LiveSessionTests(unittest.TestCase):
         self.cwd = str(self.home / "project")
         self.path = self.home / "pi saved.jsonl"
         for change in (patch.object(live, "_PROC", self.proc),
-                       patch.dict(os.environ, {"CODEX_HOME": "", "CLAUDE_CONFIG_DIR": ""})):
+                       patch.dict(os.environ, {"CODEX_HOME": "", "CLAUDE_CONFIG_DIR": "",
+                                               "PI_CODING_AGENT_DIR": "", "PI_CODING_AGENT_SESSION_DIR": ""})):
             change.start()
             self.addCleanup(change.stop)
 
     def locate(self, agent, *rows):
         return live.locate(agent, FIRST, self.path, self.cwd, rows, home=self.home)
+
+    def running(self, *rows):
+        return live.running(rows, home=self.home)
 
     def save(self, name, record):
         file = self.home / name
@@ -52,8 +58,46 @@ class LiveSessionTests(unittest.TestCase):
                 self.assertEqual(self.locate(agent, a), {"address": "t1"})
                 self.assertEqual(self.locate(agent, b), {"address": "t2"})
                 self.assertEqual(self.locate(agent, a, b), {"ambiguous": True})
-        self.assertTrue(live._explicit("pi", ["pi", "--session", "C:/Tmp/one.jsonl"], FIRST,
-                                      r"c:\tmp\one.jsonl"))
+        pi = dict(address="t1", argv=["pi", "--session", "C:/Tmp/one.jsonl"])
+        self.assertEqual(live.locate("pi", FIRST, r"c:\tmp\one.jsonl", self.cwd, [pi], home=self.home),
+                         {"address": "t1"})
+
+    def test_running_maps_distinct_agents_only_and_rejects_collisions(self):
+        a = dict(address="t1", foreground={"argv": ["node.exe", "codex.js", "resume", FIRST]})
+        b = dict(address="t2", agent="agy", argv=["agy", "--conversation=" + FIRST])
+        c = dict(address="t3", argv=["claude", "--resume", FIRST])
+        d = dict(address="t4", argv=["pi", "--session", "test_2"])
+        self.assertEqual(self.running(a, b, c, d), {
+            "t1": {"agent": "codex", "id": FIRST},
+            "t2": {"agent": "agy", "id": FIRST},
+            "t3": {"agent": "claude", "id": FIRST},
+            "t4": {"agent": "pi", "id": "test_2"},
+        })
+        self.assertEqual(self.running(a, dict(a, address="t5"), b, c, dict(c, address="t2")), {})
+        self.assertEqual(self.running(dict(c, state="dead"), dict(a, address="remote/t1"),
+                                      dict(d, agent="codex"), dict(b, argv=["echo", "agy", "-r", FIRST])), {})
+
+    def test_running_pi_uses_a_verified_header_in_the_local_store(self):
+        def row(path):
+            return dict(address="t1", argv=["pi", "--session", str(path)])
+
+        path = self.home / ".pi/agent/sessions/work" / "renamed 中文.jsonl"
+        record = {"type": "session", "id": FIRST, "cwd": self.cwd}
+        self.save(path, record)
+        with path.open("a", encoding="utf-8") as out:
+            print("", json.dumps({"type": "message", "message": {"role": "user", "content": "hello"}}), sep="\n", file=out)
+        self.assertEqual(self.running(row(path)), {"t1": {"agent": "pi", "id": FIRST}})
+        self.assertEqual(self.running(row(path.with_name(SECOND + ".jsonl"))), {})
+        self.path.write_bytes(path.read_bytes())
+        with patch.object(live.json_store, "read", side_effect=AssertionError("outside Pi store")):
+            self.assertEqual(self.running(row(self.path)), {})
+        if os.name != "nt":
+            link = path.with_name("linked.jsonl")
+            link.symlink_to(self.path)
+            self.assertEqual(self.running(row(link)), {})
+        with patch.dict(os.environ, {"PI_CODING_AGENT_SESSION_DIR": str(self.home)}):
+            self.assertEqual(self.running(row(self.path)), {"t1": {"agent": "pi", "id": FIRST}})
+            self.assertEqual(self.running(row(path)), {})
 
     def test_never_treat_prompts_shell_source_or_remote_rows_as_launches(self):
         base = dict(address="t1", agent="codex", argv=["codex", "resume", FIRST])
@@ -77,14 +121,25 @@ class LiveSessionTests(unittest.TestCase):
         row = dict(address="t3", agent="codex", title="✶ " + name + " | project", cwd=self.cwd)
         names(name, "Another task")
         self.assertEqual(self.locate("codex", row), {"address": "t3"})
+        other = dict(row, address="t4", title="Another task")
+        with patch.object(live, "_codex_index", wraps=live._codex_index) as scan:
+            self.assertEqual(self.running(row, other), {
+                "t3": {"agent": "codex", "id": FIRST, "cwd": self.cwd},
+                "t4": {"agent": "codex", "id": SECOND, "cwd": self.cwd},
+            })
+            scan.assert_called_once()
+        self.assertEqual(self.running(row, dict(row, address="t4")), {})
+        self.assertEqual(self.running(dict(row, cwd=None)), {})
         self.assertEqual(self.locate("codex", row, dict(row, address="t4")), {"ambiguous": True})
         self.assertEqual(self.locate("codex", dict(row, cwd="/different")), {})
         self.assertEqual(self.locate("codex", dict(row, agent="shell")), {})
         self.assertEqual(self.locate("codex", dict(row, title="previous title")), {})
         names(name, name)
         self.assertEqual(self.locate("codex", row), {"ambiguous": True})
+        self.assertEqual(self.running(row), {})
         names("继续", "Other")
         self.assertEqual(self.locate("codex", dict(row, title="继续")), {"ambiguous": True})
+        self.assertEqual(self.running(dict(row, title="继续")), {})
 
     def test_pi_uses_conversation_id_not_pipe_nonce_and_rejects_stale_pids(self):
         name = ".pi/agent/loopy-timeline/t5.json"
@@ -98,6 +153,8 @@ class LiveSessionTests(unittest.TestCase):
             self.assertEqual(self.locate("pi", row), {"address": "t5"})
             self.save(name, dict(pid=100, session=FIRST, conversationId=SECOND))
             self.assertEqual(self.locate("pi", dict(row, argv=["pi", "--session", str(self.path)])), {})
+            self.assertEqual(self.running(dict(row, argv=["pi", "--session", FIRST])),
+                             {"t5": {"agent": "pi", "id": SECOND}})
 
     def test_claude_checks_process_creation_time_and_current_session(self):
         row = dict(address="t1", agent="claude-code")
@@ -107,6 +164,8 @@ class LiveSessionTests(unittest.TestCase):
                                             (123, "456", SECOND, {})]:
                 self.save(".claude/sessions/123.json", dict(pid=pid, sessionId=sid, procStart=start))
                 self.assertEqual(self.locate("claude", row), result)
+                self.assertEqual(self.running(row), {"t1": {"agent": "claude", "id": sid}}
+                                 if pid == 123 and start == "456" else {})
 
     @unittest.skipUnless(os.name == "nt", "Windows process metadata")
     def test_windows_reads_the_test_process_creation_time(self):
@@ -141,8 +200,10 @@ class LiveSessionTests(unittest.TestCase):
         self.assertEqual(self.locate("codex", dict(row, argv=["codex", "resume", FIRST])), {})
         (foreground / "6").symlink_to(marker)
         self.assertEqual(self.locate("codex", row), {"ambiguous": True})
+        self.assertEqual(self.running(row), {})
         (foreground / "7").unlink()
         self.assertEqual(self.locate("codex", row), {"address": "t1"})
+        self.assertEqual(self.running(row), {"t1": {"agent": "codex", "id": FIRST}})
 
     @unittest.skipIf(os.name == "nt", "WSL process metadata")
     def test_agy_presence_must_be_held_by_the_foreground_process(self):
@@ -155,5 +216,8 @@ class LiveSessionTests(unittest.TestCase):
         self.assertEqual(self.locate("agy", row), {})
         (foreground / "9").symlink_to(path)
         self.assertEqual(self.locate("agy", row), {"address": "tc"})
+        self.assertEqual(self.running(row), {"tc": {"agent": "agy", "id": FIRST}})
         with patch.object(live, "_foreground", side_effect=[{88}, set()]):
             self.assertEqual(self.locate("agy", row), {})
+        with patch.object(live, "_foreground", side_effect=[{88}, set()]):
+            self.assertEqual(self.running(row), {})

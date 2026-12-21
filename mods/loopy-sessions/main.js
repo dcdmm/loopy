@@ -2,7 +2,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { checking, theme } from "herdr";
-import { agents, launch, localTerminals, location, read, reference } from "./reader.js";
+import { agents, identities, launch, liveRows, localTerminals, location, read, reference } from "./reader.js";
 
 const icon = (name, size = 14) => svg("mods/workspace-chrome/" + name + ".svg").size(size).flex_none();
 const logo = (agent, t) => {
@@ -51,6 +51,18 @@ function button(t, id, label, action, active = false) {
     .on_click((_e, cx) => action(cx)).child(label);
 }
 
+// Follow the same glyphs and theme roles as Projects. Herdr's "done" is an
+// unread reply, independent of whether the user put a thread away.
+function indicator(t, status) {
+  const color = t[status] ?? t.dim;
+  const label = { blocked: "Needs you", working: "Working", done: "New reply", idle: "Open" }[status];
+  return h_flex().w(14).flex_none().items_center().justify_center().text_color(color).accessibility_label(label)
+    .when(status === "blocked", el => el.child(div().text_size(12).font_semibold().child("!")))
+    .when(status === "working", el => el.child(icon("spinner", 12).spin(900)))
+    .when(status === "done", el => el.child(div().size(7).rounded_full().bg(color)))
+    .when(status === "idle", el => el.child(div().size(7).rounded_full().border_1().border_color(color)));
+}
+
 export default class Sessions extends View {
   init(_props, cx) {
     this.items = [];
@@ -59,6 +71,7 @@ export default class Sessions extends View {
     this.scope = "project";
     this.agent = null;
     this.generation = 0;
+    this.live = new Map();
     this.input = InputState.new({ placeholder: "Search sessions…" });
     this.scroll = VirtualListScrollHandle.new();
     this.input.on("change", (_e, cx) => {
@@ -97,6 +110,8 @@ export default class Sessions extends View {
     const where = checking() ? null : location();
     if (where?.key === this.where?.key) return;
     this.where = where;
+    this.watch = null;
+    this.live.clear();
     this.invalidate();
     this.items = this.rows = [];
     this.root = null;
@@ -104,9 +119,39 @@ export default class Sessions extends View {
     this.search(cx);
   }
 
+  observe(cx) {
+    const terminals = localTerminals(), refs = identities(terminals);
+    const signature = JSON.stringify(refs);
+    if (this.watch?.signature === signature) {
+      const statuses = terminals.map(t => t.status).join();
+      if (this.watch.statuses !== statuses) {
+        this.watch.statuses = statuses;
+        this.watch.terminals = terminals;
+        this.rebuild();
+      }
+      return;
+    }
+    const where = this.where;
+    const watch = this.watch = { signature, terminals, statuses: terminals.map(t => t.status).join(), running: {} };
+    this.rebuild();
+    if (!refs.length) return;
+    cx.spawn(async cx => {
+      try {
+        const reply = await read(where, { op: "running", terminals: refs });
+        if (this.closed || this.watch !== watch) return;
+        if (location()?.key !== where.key) { this.watch = null; return; }
+        watch.running = reply.running || {};
+        this.rebuild();
+        cx.notify();
+      } catch { /* History remains available even if no process can be identified. */ }
+    });
+  }
+
   rebuild() {
-    this.rows = this.mode === "history" ? grouped(this.items)
-      : this.query ? this.items : this.items.slice(0, RECENT_LIMIT);
+    const watch = this.watch;
+    this.live = liveRows(this.items, watch?.terminals || [], watch?.running || {}, this.where.windows);
+    this.rows = this.mode === "history" ? grouped(this.items) : this.query ? this.items
+      : this.items.filter((item, i) => i < RECENT_LIMIT || this.live.has(item.key));
     this.heights = this.rows.map(r => r.group ? GROUP_HEIGHT : ROW_HEIGHT);
   }
 
@@ -114,6 +159,7 @@ export default class Sessions extends View {
     if (!this.where || this.where.remote || this.closed) return;
     this.invalidate();
     this.items = this.rows = [];
+    this.live.clear();
     this.scroll.scroll_to_item(0);
     this.query = this.input.value().trim();
     this.loading = true;
@@ -231,7 +277,7 @@ export default class Sessions extends View {
       .when(this.mode === "history" && !!this.where.cwd && !this.expanded, el =>
         el.child(scope("project", "Project")).child(scope("all", "All")))
       .child(button(t, "refresh-sessions", svg("frame/settings/refresh.svg").size(14), cx => {
-        this.search(cx); cx.notify();
+        this.watch = null; this.search(cx); cx.notify();
       }).tooltip("Refresh sessions"));
   }
 
@@ -273,6 +319,7 @@ export default class Sessions extends View {
       .child(div().text_size(12).text_color(t.muted).font_semibold().child(row.group))
       .child(div().flex_1().h(1).bg(t.border));
     const active = this.preview?.row.key === row.key;
+    const live = this.live.get(row.key);
     const folder = row.cwd.split(/[\\/]/).filter(Boolean).pop() || row.cwd;
     return h_flex().h(ROW_HEIGHT).w_full().items_center().px(10).gap(9).rounded(5).cursor_pointer()
       .when(active, el => el.relative().bg(t.raised)
@@ -282,7 +329,8 @@ export default class Sessions extends View {
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(h_flex().gap(5).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(row.title))
-          .child(div().flex_none().text_size(11).text_color(t.dim).child(row.when || elapsed(row.updated))))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(row.when || elapsed(row.updated)))
+          .when(!!live, el => el.child(indicator(t, live.status))))
         .child(div().truncate().text_size(11.5).text_color(t.muted)
           .child(row.match || (this.mode === "recent" ? folder : agents[row.agent].label + " · " + folder))));
   }
@@ -336,6 +384,7 @@ export default class Sessions extends View {
     const t = theme();
     if (!this.where) return div();
     if (this.where.remote) return div().p(14).text_size(12).text_color(t.muted).child("Select a local project to browse sessions.");
+    this.observe(cx);
     return v_flex().id("loopy-sessions").size_full().min_h(0).min_w(0).text_size(12.5).text_color(t.foreground)
       .child(this.header(t))
       .when(!this.expanded, el => el.child(this.filters(t)))

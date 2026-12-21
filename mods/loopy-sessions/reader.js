@@ -1,4 +1,4 @@
-import { appHome, exec, focused, layout, panes, run, settings, spaces, terminals, window } from "herdr";
+import { agents as reportedAgents, appHome, exec, focused, layout, panes, run, settings, spaces, terminals, window } from "herdr";
 
 export const agents = {
   codex: { label: "Codex", icon: "codex" },
@@ -67,16 +67,40 @@ function resumeArgs(argv) {
 // of the request. The reader confirms identities, never just the folder.
 export function localTerminals() {
   const visible = new Map(panes().filter(p => p.terminal).map(p => [p.terminal, p]));
+  const reports = new Map(reportedAgents().map(r => [r.address, r]));
   return terminals().filter(t => t.state === "live" && /^t[0-9a-z]+$/i.test(t.address)).map(t => {
-    const pane = visible.get(t.address), fg = t.foreground ?? {};
-    const agent = [pane?.app, t.report?.app, t.program?.key, fg.name, pane?.program?.key]
-      .map(s => String(s || "").replace(/\.exe$/i, "").toLowerCase().replace(/^claude-code$/, "claude").replace(/^antigravity$/, "agy"))
+    const pane = visible.get(t.address), fg = t.foreground ?? {}, report = reports.get(t.address);
+    const agent = [report?.app, pane?.app, t.report?.app, t.program?.key, fg.name, pane?.program?.key]
+      .map(s => String(s || "").replace(/\.exe$/i, "").toLowerCase().replace(/^claude[ -]code$/, "claude")
+        .replace(/^antigravity(?:-cli)?$/, "agy").replace(/^pi-coding-agent$/, "pi").replace(/^codex-cli$/, "codex"))
       .find(key => Object.hasOwn(agents, key));
-    const title = agent === "codex" ? (pane?.title || t.title || "").trim()
+    const title = agent === "codex" ? (pane?.title || report?.title || t.title || "").trim()
       .replace(/^(?:\p{S}\ufe0f?|\[ [!.] \])\s+/u, "").replace(/ \| [^|]+$/, "").slice(0, 240) : undefined;
-    return { address: t.address, pid: t.pid, agent, title, cwd: fg.cwd || pane?.cwd || t.cwd,
+    const state = report?.status ?? pane?.status ?? t.status;
+    const status = ["blocked", "waiting", "error"].includes(state) ? "blocked"
+      : ["working", "done"].includes(state) ? state : "idle";
+    return { address: t.address, pid: t.pid, created: t.created_ms, agent, title, status, cwd: fg.cwd || pane?.cwd || t.cwd,
       argv: resumeArgs(t.argv), foreground: { pid: fg.pid, name: fg.name, cwd: fg.cwd, argv: resumeArgs(fg.argv) } };
-  });
+  }).filter(t => t.agent || t.argv.length || t.foreground.argv.length);
+}
+
+// Activity is live Herdr state. Don't run Python again for a badge change.
+export function identities(terminals) {
+  return terminals.map(({ status, ...ref }) => ref);
+}
+
+export function liveRows(items, terminals, running, windows) {
+  const byId = new Map(), result = new Map();
+  for (const t of terminals) {
+    const match = running[t.address];
+    if (match) byId.set(match.agent + "/" + match.id, { match, terminal: t });
+  }
+  for (const row of items) {
+    const link = byId.get(row.agent + "/" + row.id);
+    if (!link || (link.match.cwd && pathKey(link.match.cwd, windows) !== pathKey(row.cwd, windows))) continue;
+    result.set(row.key, link.terminal);
+  }
+  return result;
 }
 
 export function reference(row) {

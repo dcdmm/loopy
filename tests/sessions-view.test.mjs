@@ -16,7 +16,7 @@ const pending = () => {
 // Step delayed input and double-click handlers without any wall-clock timers.
 function fixture(read) {
   const { cx, settle } = events();
-  const timers = new Set(), nodes = new Map(), inputEvents = {}, requests = [], launches = [];
+  const timers = new Set(), nodes = new Map(), inputEvents = {}, requests = [], launches = [], terminals = [];
   let where = { key: "wsl", cwd: first.cwd }, query = "", pick;
   cx.timer.after = (delay, action) => {
     const task = { delay, action, cancel: () => timers.delete(task) };
@@ -40,8 +40,8 @@ function fixture(read) {
   const scroll = { height: 150, offset: () => ({ y: 0 }), viewport_size: () => ({ height: scroll.height }),
     scroll_to_item() {}, release() {} };
   const mod = view(main, {
-    ...functionsFrom(reader, {}, ["agents", "reference"]), checking: () => false,
-    location: () => where, localTerminals: () => [], launch: (_, item) => launches.push(item.key),
+    ...functionsFrom(reader, {}, ["agents", "reference", "liveRows", "identities"]), checking: () => false,
+    location: () => where, localTerminals: () => terminals.slice(), launch: (_, item) => launches.push(item.key),
     read: (_, req) => { requests.push(req); return read?.(req) ?? (req.op === "list" ? result : req.op === "resume" ?
       { ready: true } : { total: 1, messages: [{ role: "user", text: req.id }] }); },
     InputState: { new: () => input }, Input: { new: element }, theme: () => ({}),
@@ -57,7 +57,7 @@ function fixture(read) {
   mod.init({}, cx);
   const paint = () => { nodes.clear(); mod.render(cx); };
   const click = id => { nodes.get(id)({}, cx); paint(); };
-  return { mod, paint, click, pick: key => pick(key, cx), expire, settle, input, requests, launches, nodes, timers,
+  return { mod, paint, click, pick: key => pick(key, cx), expire, settle, input, requests, launches, nodes, timers, terminals,
     move(to) { where = to; } };
 }
 
@@ -93,6 +93,40 @@ test("compact timestamps stay short and tolerate clock skew", () => {
   const { elapsed } = functionsFrom(main, { View: class {} }, ["elapsed"]);
   const now = Date.now();
   assert.deepEqual([-1, 5, 83, 1441].map(n => elapsed(now - 60000 * n, now)), ["now", "5m", "1h", "1d"]);
+});
+
+const liveTerminal = { address: "t1", pid: 77, agent: "codex", status: "working", foreground: { pid: 99 } };
+const running = { t1: { agent: first.agent, id: first.id } };
+
+test("status badges track Herdr without restarting the reader or reordering rows", async () => {
+  const f = fixture(req => req.op === "running" ? { running } : undefined);
+  f.terminals.push(liveTerminal);
+  f.paint(); await f.settle();
+  for (const status of ["working", "blocked", "done", "idle"]) {
+    f.terminals[0] = { ...liveTerminal, status };
+    f.paint();
+    assert.equal(f.mod.live.get(first.key)?.status, status);
+    assert.equal(f.mod.live.has(second.key), false);
+    assert.equal(f.mod.rows[0].key, first.key);
+  }
+  f.terminals.length = 0;
+  f.paint();
+  assert.equal(f.mod.live.size, 0);
+  assert.deepEqual(f.requests.map(r => r.op), ["list", "running"]);
+  f.mod.close();
+});
+
+test("late process matches cannot attach a badge to a new terminal", async () => {
+  const gate = pending();
+  const f = fixture(req => req.op === "running" ? gate.promise : undefined);
+  f.terminals.push(liveTerminal);
+  f.paint();
+  f.terminals.length = 0;
+  f.paint();
+  gate.resolve({ running });
+  await f.settle();
+  assert.equal(f.mod.live.size, 0);
+  f.mod.close();
 });
 
 test("a hidden panel stays idle, reopens after a cancelled load and does not rescan every render", async () => {

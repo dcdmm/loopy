@@ -18,13 +18,26 @@ function fixture() {
   const run = [], exec = [], terminals = [], spaces = [space];
   const host = {
     layout: () => ({ children: [side] }), checking: () => false, focused: () => focus, panes: () => [pane],
-    spaces: () => spaces, terminals: () => terminals, settings: () => settings, window: () => ({ platform: "windows" }),
+    reportedAgents: () => [], spaces: () => spaces, terminals: () => terminals, settings: () => settings, window: () => ({ platform: "windows" }),
     run: (...args) => run.push(plain(args)), appHome: () => "\\\\?\\C:\\Herdr App",
     exec: async (...args) => { exec.push(plain(args)); return { code: 0, stdout: '{"rows":[]}' }; },
   };
-  const api = functionsFrom(source("reader"), host, ["agents", "reference", "location", "read", "launch", "localTerminals", "resumeArgs"]);
+  const api = functionsFrom(source("reader"), host, ["agents", "reference", "location", "read", "launch", "localTerminals", "resumeArgs", "liveRows"]);
   return { ...api, body, side, space, spaces, settings, pane, focus, run, exec, terminals, host };
 }
+
+test("reported status takes priority, an inferred Codex title also needs an exact local folder", () => {
+  const f = fixture();
+  f.terminals.push({ state: "live", address: "t1", status: "idle" }, { state: "live", address: "t2" });
+  f.host.reportedAgents = () => [{ address: "t1", app: "codex", status: "waiting" }];
+  const terminals = f.localTerminals();
+  assert.equal(terminals.length, 1);
+  assert.equal(terminals[0].status, "blocked");
+  const link = { t1: { agent: "codex", id, cwd: "C:/Project" } };
+  assert.equal(f.liveRows([row], terminals, link, false).size, 0);
+  assert.equal(f.liveRows([{ ...row, cwd: "c:/project" }], terminals, link, true).size, 1);
+  assert.equal(f.liveRows([{ ...row, cwd: "c:/project/sub" }], terminals, link, true).size, 0);
+});
 
 test("hidden, unrelated and remote panels never start the local session reader", async () => {
   const f = fixture();

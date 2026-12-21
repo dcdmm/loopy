@@ -195,6 +195,9 @@ def request(req, home):
     mode = req.get("op")
     if mode == "list":
         return scan(req, home)
+    if mode == "running":
+        from live_sessions import running
+        return {"running": running(req.get("terminals", []), home=home)}
     agent = req.get("agent")
     if mode not in ("preview", "resume") or agent not in AGENTS:
         return {"error": "Unknown session request."}
