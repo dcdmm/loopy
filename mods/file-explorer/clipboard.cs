@@ -30,6 +30,44 @@ public static class LoopyPaste
         IDataObject source = Clipboard.GetDataObject();
         return source == null ? null : (source as DataObject ?? new DataObject(source));
     }
+
+    // Read registered PNG formats as bounded bytes. Do not ask WinForms to
+    // deserialize an object supplied by another application.
+    [DllImport("user32.dll")]
+    static extern bool OpenClipboard(IntPtr window);
+    [DllImport("user32.dll")]
+    static extern bool CloseClipboard();
+    [DllImport("user32.dll")]
+    static extern IntPtr GetClipboardData(uint format);
+    [DllImport("kernel32.dll")]
+    static extern UIntPtr GlobalSize(IntPtr memory);
+    [DllImport("kernel32.dll")]
+    static extern IntPtr GlobalLock(IntPtr memory);
+    [DllImport("kernel32.dll")]
+    static extern bool GlobalUnlock(IntPtr memory);
+
+    static byte[] RawPng(string format)
+    {
+        uint id = (uint)DataFormats.GetFormat(format).Id;
+        if (!OpenClipboard(IntPtr.Zero)) return null;
+        try
+        {
+            IntPtr memory = GetClipboardData(id);
+            if (memory == IntPtr.Zero) return null;
+            ulong size = GlobalSize(memory).ToUInt64();
+            if (size < 45 || size > 128 * 1024 * 1024) return null;
+            IntPtr address = GlobalLock(memory);
+            if (address == IntPtr.Zero) return null;
+            try
+            {
+                var bytes = new byte[(int)size];
+                Marshal.Copy(address, bytes, 0, bytes.Length);
+                return bytes;
+            }
+            finally { GlobalUnlock(memory); }
+        }
+        finally { CloseClipboard(); }
+    }
     // End clipboard access
 
     static int Reply(string json)
@@ -94,6 +132,56 @@ public static class LoopyPaste
             }
             finally { first.UnlockBits(left); }
         }
+    }
+
+    static uint BigEndian(byte[] bytes, int i)
+    {
+        return (uint)(bytes[i] << 24 | bytes[i + 1] << 16 | bytes[i + 2] << 8 | bytes[i + 3]);
+    }
+
+    // HGLOBAL may be larger than the payload. Keep only a complete PNG,
+    // cap the decoded dimensions before GDI+ sees it, and require it to load.
+    static byte[] ReadPng(string format)
+    {
+        byte[] bytes = RawPng(format);
+        if (bytes == null || bytes.Length < 45 || BigEndian(bytes, 0) != 0x89504e47
+            || BigEndian(bytes, 4) != 0x0d0a1a0a || BigEndian(bytes, 8) != 13
+            || BigEndian(bytes, 12) != 0x49484452) return null; // IHDR
+        uint width = BigEndian(bytes, 16), height = BigEndian(bytes, 20);
+        if (width == 0 || height == 0 || width > 65535 || height > 65535
+            || (ulong)width * height > 64 * 1024 * 1024) return null;
+        int pos = 33;
+        while (pos <= bytes.Length - 12)
+        {
+            uint length = BigEndian(bytes, pos);
+            if (length > bytes.Length - pos - 12) return null;
+            uint type = BigEndian(bytes, pos + 4);
+            pos += 12 + (int)length;
+            if (type != 0x49454e44) continue; // IEND
+            if (length != 0 || BigEndian(bytes, pos - 4) != 0xae426082) return null;
+            if (pos != bytes.Length) Array.Resize(ref bytes, pos);
+            try
+            {
+                using (var stream = new MemoryStream(bytes, false))
+                using (var image = Image.FromStream(stream, false, true))
+                    return image.RawFormat.Guid == ImageFormat.Png.Guid && image.Width == width
+                        && image.Height == height ? bytes : null;
+            }
+            catch (ArgumentException) { return null; }
+            catch (ExternalException) { return null; }
+        }
+        return null;
+    }
+
+    static bool SamePng(string format, byte[] original)
+    {
+        DataObject next = Snapshot();
+        if (next == null || next.GetDataPresent("Loopy.Files.Cut", false)
+            || next.GetFileDropList().Count > 0 || !next.GetDataPresent(format, false)) return false;
+        byte[] other = ReadPng(format);
+        if (other == null || original.Length != other.Length) return false;
+        for (int i = 0; i < original.Length; ++i) if (original[i] != other[i]) return false;
+        return true;
     }
 
     static bool Absolute(string path)
@@ -177,7 +265,7 @@ public static class LoopyPaste
         return used;
     }
 
-    static int Save(Image image, string folder)
+    static int Save(Image image, byte[] png, string folder)
     {
         const uint Write = 0x40000000, CreateNew = 1, Normal = 0x80;
         const int FileExists = 80, AlreadyExists = 183;
@@ -189,7 +277,10 @@ public static class LoopyPaste
         {
             using (handle)
             using (var stream = new FileStream(handle, FileAccess.Write))
-                image.Save(stream, ImageFormat.Png);
+            {
+                if (png != null) stream.Write(png, 0, png.Length);
+                else image.Save(stream, ImageFormat.Png);
+            }
             bool[] used = null;
             for (int i = 0; i < NameLimit; ++i)
             {
@@ -238,22 +329,28 @@ public static class LoopyPaste
                     return 19;
                 return Files(paths, cut, revision);
             }
-            if (!data.ContainsImage()) return Reply("[]");
+            bool bitmap = data.ContainsImage();
+            string format = bitmap ? null : data.GetDataPresent("PNG", false) ? "PNG"
+                : data.GetDataPresent("image/png", false) ? "image/png" : null;
+            if (!bitmap && format == null) return Reply("[]");
             if (revision == 0) return 19;
-            using (Image image = data.GetImage())
+            failure = 18;
+            byte[] png = format == null ? null : ReadPng(format);
+            using (Image image = bitmap ? data.GetImage() : null)
             {
-                if (image == null) return 18;
+                if (image == null && png == null) return 18;
                 uint rendered = Revision();
                 if (revision != rendered)
                 {
-                    if (rendered == 0 || owner != Owner() || !SameImage(image) || rendered != Revision()) return 19;
+                    if (rendered == 0 || owner != Owner()
+                        || !(png != null ? SamePng(format, png) : SameImage(image)) || rendered != Revision()) return 19;
                     revision = rendered;
                 }
                 failure = 20;
                 if (!Authorized(args[0], args[1])) return 20;
                 if (revision != Revision()) return 19;
                 failure = 18;
-                return Save(image, args[1]);
+                return Save(image, png, args[1]);
             }
         }
         catch (Exception) { return failure; }

@@ -17,6 +17,18 @@ const fixture = String.raw`
     static string Gate = Environment.GetEnvironmentVariable("LOOPY_MOCK_GATE") ?? Environment.GetCommandLineArgs()[1];
     static string Mode = Path.GetFileName(Gate);
     static int reads;
+    static byte[] payload;
+    static byte[] RawPng(string format) {
+        if (format != (Mode == "png-mime" ? "image/png" : "PNG")) throw new ArgumentException();
+        if (Mode == "png-busy") return null;
+        if (Mode == "png-invalid") return new byte[64];
+        var bytes = (byte[])payload.Clone();
+        if (Mode == "png-large") bytes[16] = 127;
+        if (Mode == "png-overflow") bytes[33] = 255;
+        if (Mode == "png-truncated") Array.Resize(ref bytes, bytes.Length - 1);
+        else Array.Resize(ref bytes, bytes.Length + 12);
+        return bytes;
+    }
     static IntPtr Owner() { return new IntPtr(Mode == "lazy-owner" && reads > 0 ? 2 : 1); }
     static uint Revision() {
         if (Mode == "unstable") return (uint)(517 + reads);
@@ -27,8 +39,14 @@ const fixture = String.raw`
         reads++;
         var data = new DataObject();
         var bitmap = new Bitmap(7, 5);
-        bitmap.SetPixel(3, 2, Mode == "lazy-replaced" && reads > 1 ? Color.Blue : Color.Red);
-        data.SetImage(bitmap);
+        bitmap.SetPixel(3, 2, Mode.EndsWith("-replaced") && reads > 1 ? Color.Blue : Color.Red);
+        if (Mode.Contains("png")) {
+            using (var stream = new MemoryStream()) {
+                bitmap.Save(stream, ImageFormat.Png);
+                payload = stream.ToArray();
+            }
+            data.SetData(Mode == "png-mime" ? "image/png" : "PNG", false, new MemoryStream(payload));
+        } else data.SetImage(bitmap);
         if (Mode == "files" || Mode == "cut" || Mode.StartsWith("lazy-files") || Mode == "lazy-cut")
             data.SetFileDropList(new System.Collections.Specialized.StringCollection {
                 Mode == "lazy-files-replaced" && reads > 1 ? @"C:\different" : @"C:\图 'a'.png" });
@@ -89,7 +107,8 @@ test("compiled clipboard reader prioritizes files and only publishes approved, u
       const reply = await result;
       assert.equal(reply.code, code, reply.message || reply.stderr);
       assert.equal(existsSync(ready), !["files", "cut", "incomplete", "lazy-files", "lazy-files-replaced",
-        "lazy-cut", "lazy-replaced", "lazy-owner", "unstable"].includes(mode), mode);
+        "lazy-cut", "lazy-replaced", "lazy-owner", "unstable", "lazy-png-replaced"].includes(mode)
+        && code !== 18, mode);
       if (code) assert.deepEqual(readdirSync(into), before);
       else return JSON.parse(reply.stdout);
     }
@@ -117,6 +136,14 @@ test("compiled clipboard reader prioritizes files and only publishes approved, u
     assert.deepEqual(readdirSync(dest).sort(), ["image-1.png", "image-2.png", "image-3.png", "image.png"]);
     assert.deepEqual(await run("lazy-image"), { imageName: "image-4.png" });
     assert.deepEqual(readFileSync(join(dest, "image-4.png")), png);
+    for (const mode of ["png-busy", "png-invalid", "png-large", "png-overflow", "png-truncated"])
+      await run(mode, 18);
+    await run("lazy-png-replaced", 19);
+    for (const [i, mode] of ["png", "png-mime", "lazy-png"].entries()) {
+      const imageName = "image-" + (5 + i) + ".png";
+      assert.deepEqual(await run(mode, 0, folder, mode === "png-mime"), { imageName });
+      assert.deepEqual(readFileSync(join(dest, imageName)), png);
+    }
 
     // The authorization still receives the ordinary drive or WSL path, even
     // beyond MAX_PATH. Both hosts share the same collision and cleanup rules.
