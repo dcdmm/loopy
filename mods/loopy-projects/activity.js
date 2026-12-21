@@ -1,4 +1,4 @@
-// A single stack keeps the four views alive when switching tools. The rail
+// A single stack keeps the views alive when switching tools. The rail
 // stays outside the sidebar so it can always reopen a collapsed view.
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
@@ -9,6 +9,7 @@ import { formatShortcut } from "./shortcut.js";
 // Size by visible outline. The VS Code glyph fills its viewBox vertically.
 const tools = [
   { id: "projects", label: "Projects and sessions", glyph: () => icon("panel-left", 19) },
+  { id: "sessions", label: "Sessions", glyph: () => icon("clock", 20) },
   { id: "files", label: "Files", glyph: () => icon("files", 20) },
   { id: "search", label: "Search", glyph: () => icon("search", 25) },
   { id: "git", label: "Git", glyph: () => svg("mods/loopy-projects/source-control.svg").size(18).flex_none() },

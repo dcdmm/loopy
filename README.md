@@ -1,14 +1,14 @@
 # Loopy · Herdr 文件浏览器
 
-为 Windows 版 Herdr Desktop 添加项目侧栏、[彩色文件树](docs/files.png)、预览与编辑、项目搜索、[Git 源代码管理](docs/git.md) 和 AI 额度栏。**原生 Windows 和 WSL 模式共用一套配置，只需安装一次。**
+为 Windows 版 Herdr Desktop 添加项目侧栏、Agent 会话历史、[彩色文件树](docs/files.png)、预览与编辑、项目搜索、[Git 源代码管理](docs/git.md) 和 AI 额度栏。**原生 Windows 和 WSL 模式共用一套配置，只需安装一次。**
 
 ## 安装
 
 1. 启动一次 Herdr Desktop 后退出。
 2. 在仓库根目录运行 [安装脚本](install.py)。PowerShell 用 `py -3 install.py`，WSL 用 `python3 install.py`，任选一个。
-3. 重新打开 Herdr，在 PowerShell 运行 `herdr-app.exe do layout.switch --name loopy`，在左侧图标栏切换会话、文件、搜索和 Git。
+3. 重新打开 Herdr，在 PowerShell 运行 `herdr-app.exe do layout.switch --name loopy`，在左侧图标栏切换项目、会话历史、文件、搜索和 Git。
 
-脚本把 8 个模块、布局、主题和字体装入 `%USERPROFILE%\.config\herdr-app`，保留已有快捷键并备份到 `keys.json.bak-loopy`。遇到冲突会停止。
+脚本把 9 个模块、布局、主题和字体装入 `%USERPROFILE%\.config\herdr-app`，保留已有快捷键并备份到 `keys.json.bak-loopy`。遇到冲突会停止。
 
 Loopy 默认使用 [Loopy Monokai](themes/loopy-monokai.json) 深色主题和 **Loopy Lark Plus SC** 字体（14 px，含粗体）。[字体](fonts/) 随仓库提供，仅在 Herdr 内加载。关闭 **Settings → Look → Loopy Lark Plus SC** 可沿用 Herdr 的字体设置。
 
@@ -53,7 +53,9 @@ Windows 和 WSL 项目共用 `%USERPROFILE%\.config\herdr-app\loopy\settings.jso
 
 ## 使用
 
-- 左侧图标栏默认打开会话。再点当前图标收起侧栏，切回项目时恢复上次的视图。会话图标上的 **!** 表示有 Agent 正在等待。
+- 左侧图标栏默认打开 **Projects**。再点当前图标收起侧栏，切回项目时恢复上次的视图。项目图标上的 **!** 表示有 Agent 正在等待。
+- 左侧时钟 **Sessions** 按时间列出 Codex、Claude Code、Antigravity（agy）和 Pi 的本地对话。可切换 **Project** / **All**、筛选 Agent、搜索标题和正文。单击预览，双击或点 **Resume** 续聊，识别到运行中的会话时直接定位。
+- 会话历史按需读取，需 Python 3.9+。Windows 和各 WSL 发行版分别显示，**All** 仅包含当前环境。长会话的搜索和预览有读取上限，点击右上角刷新可重读。
 - **[对话时间轴](docs/timeline.png)** 支持 Codex、Claude Code、agy 和 Pi。右侧居中显示最多 50 条连续提问。悬停短线预览，点击短线原地跳转。在短线或预览卡片上滚动，可上下浏览整条时间轴。Codex 有本地记录时还会显示最多两行回答。
 - **Codex** 本地全屏会话保留原生输入框。能一次载入的短会话优先原生滚动，较长会话按轮折叠并在内存中缓存近期回复。点击 `▸ Worked for …` 展开，点 **↓ Back to bottom** 返回。需要 Python 3.9+ 和能唯一匹配的本地会话。分屏或旧版 `--no-alt-screen` 可点时间轴查看历史。
 - [**Projects**](docs/projects.png) 展开项目、工作树和子 Agent，点终端或 Agent 定位。点 **!** 跳到等待处理的 Agent。示例图使用模拟会话。

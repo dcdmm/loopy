@@ -63,8 +63,11 @@ class UpgradeTests(HerdrProfile):
         installer.install(self.app)
         self.record.unlink()
         layout = self.app / "layouts/loopy.json"
-        # Reproduce the old release's pane veil and compact link_handlers array.
+        # Reproduce the old four-tool layout, pane veil and compact link_handlers array.
         current = layout.read_text(encoding="utf-8").replace('"veil": 0,', '"veil": 0.2,')
+        start = current.index('            {\n              "id": "sessions",')
+        end = current.index('            {\n              "id": "files",', start)
+        current = current[:start] + current[end:]
         start = current.index('    "loopy_scroll":')
         end = current.index('    "pane_gaps":', start)
         layout.write_text(current[:start] + current[end:], encoding="utf-8")

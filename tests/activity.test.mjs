@@ -66,12 +66,24 @@ test("the only gear opens editable Files settings on first click and native sett
     f.space.machine = machine;
     f.paint();
     assert.deepEqual([...f.nodes.keys()], [
-      "activity-bar", "activity-projects", "activity-files", "activity-search", "activity-git", "activity-settings",
+      "activity-bar", "activity-projects", "activity-sessions", "activity-files", "activity-search", "activity-git", "activity-settings",
     ]);
     f.click("settings");
     f.nodes.get("activity-settings").right({}, { stop_propagation() {} });
   }
   assert.deepEqual(f.log, [["file-explorer", "dialog", true], "app.settings", ["file-explorer", "dialog", true], "app.settings"]);
+});
+
+test("Sessions has its own stack child, independent of Projects and file search", () => {
+  const f = fixture();
+  assert.equal(f.body.children.find(n => n.id === "sessions").content.mod, "loopy-sessions");
+  f.click("sessions");
+  assert.equal(f.body.active, "sessions");
+  f.click("sessions");
+  assert.ok(f.side.hidden);
+  f.click("projects");
+  assert.equal(f.body.active, "projects");
+  assert.equal(f.side.hidden, false);
 });
 
 test("the active tool collapses just the shared sidebar and opens it again at the saved width", () => {

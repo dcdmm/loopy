@@ -293,6 +293,16 @@
               }
             },
             {
+              "id": "sessions",
+              "type": "block",
+              "content": {
+                "mod": "loopy-sessions",
+                "props": {
+                  "bare": true
+                }
+              }
+            },
+            {
               "id": "files",
               "type": "block",
               "content": {

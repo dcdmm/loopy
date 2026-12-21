@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 MODS = ("better-icons", "file-editor", "project-search", "git-diff", "file-explorer",
-        "loopy-usage", "loopy-projects", "loopy-timeline")
+        "loopy-usage", "loopy-projects", "loopy-timeline", "loopy-sessions")
 PI_EXTENSION = ROOT / "pi/loopy-timeline.js"
 PI_TARGET = "extensions/loopy-timeline.js"
 # Pi files predate the Herdr manifest and can be installed independently.

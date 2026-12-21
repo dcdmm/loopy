@@ -92,6 +92,39 @@ class FilesSettingsTests(HerdrProfile):
             self.assertEqual(list(Path(other).iterdir()), [])
 
 
+class SessionsInstallTests(HerdrProfile):
+    def test_upgrade_adds_history_to_an_existing_layout_without_replacing_preferences(self):
+        layout = "layouts/loopy.json"
+        old = json.loads((installer.ROOT / layout).read_bytes())
+        sidebar = next(n for n in old["children"] if n["id"] == "sidebar")
+        body = next(n for n in sidebar["children"] if n["id"] == "panel-body")
+        body["children"] = [n for n in body["children"] if n["id"] != "sessions"]
+        original = json.dumps(old).encode()
+        bundle = installer.bundle
+
+        def previous():
+            for name, src, digest in bundle():
+                if name == layout:
+                    yield name, original, installer.digest(Path(name), original)
+                elif not name.startswith("mods/loopy-sessions/"):
+                    yield name, src, digest
+
+        with patch.object(installer, "bundle", previous):
+            installer.install(self.app)
+        settings = {"settings.json": b'{"wsl":"Ubuntu"}', "keys.json": b'{"global":{}}',
+                    "loopy/settings.json": b'{"files.exclude":{"**/out":false}}'}
+        for path, content in settings.items():
+            (self.app / path).write_bytes(content)
+        installer.install(self.app, upgrade=True)
+        self.assertEqual(json.loads((self.app / layout).read_bytes()), json.loads((installer.ROOT / layout).read_bytes()))
+        manifest = json.loads((self.app / installer.MANIFEST).read_bytes())["files"]
+        for name in ("main.js", "reader.js", "mod.json", "sessions.py", "json_store.py", "codex_store.py",
+                     "live_sessions.py", "agy_store.py"):
+            path = "mods/loopy-sessions/" + name
+            self.assertEqual(installer.fingerprint(self.app / path), manifest[path])
+        self.assertEqual({path: (self.app / path).read_bytes() for path in settings}, settings)
+
+
 class CodexLaunchTests(HerdrProfile):
     def setUp(self):
         super().setUp()
