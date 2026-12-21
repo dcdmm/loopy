@@ -161,6 +161,35 @@ function verifiedTypes({ paths, dirs, stamps }) {
     });
 }
 
+// Local cuts keep their source identities in the panel only. Verify the
+// entire batch (including hidden destinations) before moving the first item.
+export async function cutStamps(root, paths, targets = []) {
+  if (window()?.platform !== "windows" || !absolute(root) || !paths.length ||
+      !paths.every(plainPath) || !targets.every(plainPath)) throw Error("Invalid cut selection.");
+  const script = DELETE_STAT + `
+while [ "$1" != "" ]; do
+  if [ -e "$1" ] || [ -L "$1" ]; then exit 17; fi
+  shift
+done
+shift
+stamp "$@"`;
+  const args = [...targets.map(p => under(root, p)), "", ...paths.map(p => under(root, p))];
+  const done = await sh(["-c", script, "file-explorer", ...args]);
+  if (done.code === 17) throw Error("A file with the same name already exists in the destination.");
+  const stamps = done.stdout.trimEnd().split(/\r?\n/);
+  if (done.code !== 0 || stamps.length !== paths.length || stamps.some(s => !s))
+    throw Error("A selected file could not be verified. Cut the selection again.");
+  return stamps;
+}
+
+// On the local GNU shells (WSL and Git for Windows), refuse collisions
+// even if another program creates the destination after the preflight.
+const CUT_MOVE = DELETE_STAT + `
+current=$(stamp "$1") && [ "$current" = "$3" ] || exit 19
+mv -nT -- "$1" "$2" || exit 1
+if [ -e "$1" ] || [ -L "$1" ]; then exit 17; fi
+stamp "$2" || :`;
+
 // Run once before enabling confirmation. Keep this off the directory listing path.
 export async function prepareDelete(r) {
   if (!deleteTargets(r)) throw new Error("Nothing to delete");
@@ -370,15 +399,11 @@ try { [IO.File]::Delete($record) } catch {}`);
 const recordOf = (trashed) => trashed.replace(/([\\/])\$R([^\\/]*)$/, "$1$$I$2");
 const inRecycleBin = (path) => /[\\/]\$Recycle\.Bin[\\/]/i.test(path);
 
-// Files on Windows' clipboard, as File Explorer puts them there and takes them (a file drop
-// list): `write` replaces what it holds and prints "true", `read` prints the paths as JSON.
-const WIN_CLIP_WRITE = (paths) => `Add-Type -AssemblyName System.Windows.Forms
-$c = New-Object System.Collections.Specialized.StringCollection
-${paths.map((p) => `[void]$c.Add([IO.Path]::GetFullPath(${psQuote(p)}))`).join("\n")}
-[System.Windows.Forms.Clipboard]::SetFileDropList($c)
-[Console]::Out.Write('true')`;
-const WIN_CLIP_READ = `Add-Type -AssemblyName System.Windows.Forms
-[Console]::Out.Write((ConvertTo-Json -Compress -InputObject @([System.Windows.Forms.Clipboard]::GetFileDropList())))`;
+// A standard file drop list. Cut also returns the Windows clipboard revision.
+const WIN_CLIP_WRITE = (paths, cut) => `Add-Type -AssemblyName System.Windows.Forms
+$files = New-Object System.Collections.Specialized.StringCollection
+${paths.map((p) => `[void]$files.Add([IO.Path]::GetFullPath(${psQuote(p)}))`).join("\n")}
+${cut ? wslFiles.CUT_WRITE : "[System.Windows.Forms.Clipboard]::SetFileDropList($files)\n[Console]::Out.Write('true')"}`;
 
 // Files on the clipboard, as Finder puts them there and takes them: `write <path>…` replaces
 // what it holds, anything else prints the paths it holds as JSON. Text is not enough for this,
@@ -389,9 +414,7 @@ const CLIP = 'ObjC.import("AppKit"); function run(argv) { const pb = $.NSPastebo
   + 'const urls = pb.readObjectsForClassesOptions($.NSArray.arrayWithObject($.NSURL), $()), out = []; '
   + 'for (let i = 0; i < (urls.isNil() ? 0 : urls.count); i++) { const u = urls.objectAtIndex(i); if (u.isFileURL) out.push(ObjC.unwrap(u.path)); } '
   + 'return JSON.stringify(out); }';
-const clip = (...args) => windows()
-  ? powershell(args[0] === "write" ? WIN_CLIP_WRITE(args.slice(1)) : WIN_CLIP_READ)
-  : exec("osascript", ["-l", "JavaScript", "-e", CLIP, ...args]);
+const macClip = (...args) => exec("osascript", ["-l", "JavaScript", "-e", CLIP, ...args]);
 
 // Drops and picker selections come from the desktop. Clipboard paths are
 // already normalized by clipboardFiles() and must not be translated twice.
@@ -402,12 +425,18 @@ export async function importSources(paths, on) {
   return { paths };
 }
 
-// The files on the clipboard: { paths } (absolute), or { error }.
+// The files on the clipboard: { paths, cutToken? } (absolute), or { error }.
 export async function clipboardFiles(on) {
   if (!canShare(on)) return { error: "Only folders on this computer can take files from it" };
   try {
     if (wsl()) return await wslFiles.readClipboard(settings().wsl);
-    const done = await clip("read");
+    if (windows()) {
+      const data = await wslFiles.readWindowsClipboard();
+      if (data.error) return data;
+      if (data.cutToken && !data.paths.every(absolute)) return { error: "Invalid clipboard selection." };
+      return { ...data, paths: data.paths.filter(absolute) };
+    }
+    const done = await macClip("read");
     if (done.code !== 0) return { error: done.stderr.trim() || "The clipboard could not be read" };
     const paths = JSON.parse(done.stdout || "[]");
     return { paths: Array.isArray(paths) ? paths.filter(absolute) : [] };
@@ -432,7 +461,10 @@ export async function perform(r) {
     const taken = (path) => ({ error: `“${base(path)}” already exists in ${parent(path) || "the top folder"}` });
     if (r.op === "move") {
       const recase = r.from !== r.to && r.from.toLowerCase() === r.to.toLowerCase() && parent(r.from) === parent(r.to);
-      const done = await sh(["-c", MOVE, "file-explorer", abs(r.from), abs(r.to), recase ? "case" : "move"], { on: r.on });
+      const done = await sh(["-c", r.cutStamp ? CUT_MOVE : MOVE, "file-explorer", abs(r.from), abs(r.to),
+        r.cutStamp || (recase ? "case" : "move")], { on: r.on });
+      if (done.code === 0 && r.cutStamp) return { movedStamp: done.stdout.trimEnd() };
+      if (done.code === 19) return { error: "The selected file changed. It was not moved." };
       if (done.code === 17) return taken(r.to);
       if (done.code === 18) return { error: `“${base(r.from)}” is no longer there` };
       return done.code === 0 ? {} : { error: done.stderr.trim() || "It could not be moved" };
@@ -466,11 +498,11 @@ export async function perform(r) {
       if (!canShare(r.on)) return { error: "Only files on this computer can go on its clipboard" };
       // Several at once: Finder's and File Explorer's clipboards both hold a list of files.
       const paths = Array.isArray(r.paths) ? r.paths : [r.from];
-      if (wsl()) {
-        if (!paths.every(plainPath)) return { error: "Invalid clipboard selection." };
-        return await wslFiles.writeClipboard(paths.map(abs), settings().wsl);
-      }
-      const done = await clip("write", ...paths.map(abs));
+      if (!paths.length || !paths.every(plainPath)) return { error: "Invalid clipboard selection." };
+      if (r.cut && !windows() && !wsl()) return { error: "Cut is only available on Windows and WSL." };
+      if (wsl()) return await wslFiles.writeClipboard(paths.map(abs), settings().wsl, r.cut);
+      const done = windows() ? await powershell(WIN_CLIP_WRITE(paths.map(abs), r.cut)) : await macClip("write", ...paths.map(abs));
+      if (r.cut) return wslFiles.cutResult(done);
       return done.code === 0 && done.stdout.trim() === "true" ? {} : { error: done.stderr.trim() || "The clipboard didn't take it" };
     }
     if (r.op === "trash") {

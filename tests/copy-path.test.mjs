@@ -12,7 +12,7 @@ function setup({ share = true } = {}) {
   const host = { notify: toast => toasts.push(toast), window: () => ({ platform: "macos" }), settings: () => ({}) };
   const ops = functionsFrom(source("ops"), host, ["copyPath", "copyPaths", "under", "base", "parent", "within", "trashName", "filesApp", "canShiftDelete"]);
   Object.assign(ops, { canShare: () => share, canTrash: () => share, request() {}, openPane() {} });
-  const { rows } = functionsFrom(source("menu"), { ops, external: { choices: () => [], isReveal: () => false } }, ["rows"]);
+  const { rows } = functionsFrom(source("menu"), { window: host.window, ops, external: { choices: () => [], isReveal: () => false } }, ["rows"]);
   const cx = { write_to_clipboard: text => clipboard.push(text) };
   const labels = menu => Array.from(rows(menu)).filter(row => row.act).map(row => row.label);
   const choose = (menu, label) => rows(menu).find(row => row.label === label).act(cx);

@@ -19,7 +19,7 @@ function fixture(exec, distro = "Ubuntu") {
     exec: (name, args) => { calls.push([name, ...args]); return exec(name, args); },
   }, ["perform", "canTrash", "canShiftDelete", "canShare", "trashName", "wsl", "request", "under", "base", "parent"]);
   const { rows } = functionsFrom(src("menu"), {
-    ops, external: { choices: () => [] }, askToDelete: (...args) => asked.push(args),
+    window: () => ({ platform: "windows" }), ops, external: { choices: () => [] }, askToDelete: (...args) => asked.push(args),
   }, ["rows"]);
   return { ...ops, rows, requests, asked, calls };
 }

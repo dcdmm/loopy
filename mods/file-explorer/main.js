@@ -123,7 +123,11 @@ const secondary = (m) => Boolean(window()?.platform === "macos" ? m?.platform : 
 // The request that takes `r` back, once it has been done (`done`: what ops.perform said), or null.
 function reverse(r, done) {
   if (r.undo) return null;
-  if (r.op === "move") return { op: "move", root: r.root, on: r.on, from: r.to, to: r.from, undo: true };
+  if (r.op === "move") {
+    if (r.cutStamp && !done.movedStamp) return null;
+    return { op: "move", root: r.root, on: r.on, from: r.to, to: r.from, undo: true,
+      ...(r.cutStamp ? { cutStamp: done.movedStamp } : {}) };
+  }
   if (r.op === "trash" && done.trashed) return { op: "restore", root: r.root, on: r.on, trashed: done.trashed, to: r.from, undo: true };
   return null;
 }
@@ -767,7 +771,7 @@ export default class Files extends View {
       this.pending = new Set(); this.git = EMPTY_GIT; this.nestedGit = new Map(); this.error = null; this.limited = false;
       this.inIgnored = false; this.top = null; this.drag = null; this.over = null;
       // What undo takes back, and what was selected, are of the folder that was shown.
-      this.last = null;
+      this.last = this.cut = this.writing = null;
       this.turn++;
       this.selection = new Set(); this.anchor = null;
       this.loading = false; this.again = false;
@@ -886,6 +890,7 @@ export default class Files extends View {
     const project = this.top ?? this.root;
     const m = {
       root: this.root, on: this.on, path: entry?.path ?? null, dir: Boolean(entry?.dir), shift,
+      transfer: Boolean(this.writing || this.cut),
       project, repo: entry?.repo ?? this.top, tab: focused()?.tab ?? null, diff: entry?.diff ?? null, history: entry?.history ?? null,
       // Several selected: all of them (Copy Path), and the outermost (the Trash, Copy).
       ...(entry?.paths ? { paths: entry.paths, selection: entry.selection } : {}),
@@ -898,8 +903,25 @@ export default class Files extends View {
   // it. A request for several items (several moves, several to the Trash, a batch to take back)
   // is run one item at a time (selection.js `steps()`), and undo takes all of it back at once.
   act(r, cx) {
-    // These change no file: the tree, and what undo takes back, stay as they are.
-    const quiet = r.op === "open" || r.op === "clip";
+    if (this.writing && ["clip", "cut", "copy-path", "paste"].includes(r.op)) {
+      if (r.op === "paste") this.writing.paste = r;
+      else {
+        // A newer copy/cut supersedes both the old intent and its queued paste.
+        this.cut = null;
+        this.writing.next = r;
+        this.writing.paste = null;
+      }
+      return;
+    }
+    if (r.op === "copy-path") {
+      if (r.root !== this.root || (r.on ?? null) !== (this.on ?? null)) return;
+      this.cut = null;
+      ops.copyPaths(cx, r.root, r.paths, r.relative);
+      cx.notify();
+      return;
+    }
+    if (r.op === "clip" || r.op === "cut") return this.writeFiles(r, cx);
+    const quiet = r.op === "open";
     // One change at a time: one begun while another runs could act on a name the first is
     // about to change, and the editor would hear of the two out of order (tellEditor() tells it
     // of a batch's moves once they are all done).
@@ -925,7 +947,10 @@ export default class Files extends View {
       done.push({ step, result });
       if (quiet) continue;
       if (step.root === this.root && (step.on ?? null) === (this.on ?? null)) {
-        if (step.op === "move") this.moved(step.from, step.to); else if (step.op === "trash") this.gone(step.from);
+        if (step.op === "move") {
+          this.moved(step.from, step.to);
+          if (step.cutStamp && ops.parent(step.to)) this.folders.add(ops.parent(step.to));
+        } else if (step.op === "trash") this.gone(step.from);
         else if (step.op === "delete") for (const path of step.paths) this.gone(path);
         else if (step.op === "make") this.made(step.to, Boolean(step.dir));
       }
@@ -938,12 +963,7 @@ export default class Files extends View {
       if (list.length === 1) notify({ title: result.title ?? failed(step), body: result.error, level: "error" });
       else notify({ title: failedMany(step, missed.length, list.length), body: `“${ops.base(step.from ?? step.to ?? "")}”: ${result.error}`, level: "error" });
     }
-    if (quiet) {
-      if (done.length && r.op === "clip") notify(r.paths?.length > 1
-        ? { title: `Copied ${r.paths.length} items`, body: `Paste them in ${ops.filesApp()}, or in a folder here` }
-        : { title: `Copied “${ops.base(r.from ?? r.paths?.[0] ?? "")}”`, body: `Paste it in ${ops.filesApp()}, or in a folder here` });
-      return cx.notify();
-    }
+    if (quiet) return cx.notify();
     // Only the last thing done can be taken back: after a duplicate, nothing can.
     if (turn === this.turn) {
       // A name conflict may be resolved outside Files. Retry only the failed
@@ -1002,6 +1022,84 @@ export default class Files extends View {
     setShared(`${EDITOR}.moved`, { ...moves[0], moves, on: moved[0].on ?? null, at: this.toldAt });
   }
 
+  // Clipboard writes cross the Windows boundary asynchronously. Queue a
+  // quick Paste behind the current write so it cannot paste the old files.
+  writeFiles(r, cx) {
+    const { context, root, on } = this;
+    if (!root || r.root !== root || (r.on ?? null) !== (on ?? null) || !ops.canShare(on)) return;
+    const cut = r.op === "cut";
+    if (cut && window()?.platform !== "windows") return;
+    const paths = r.paths ?? [r.from];
+    if (!paths.length) return;
+    const job = this.writing = {};
+    this.cut = cut ? { paths, marked: new Set(paths) } : null;
+    const intent = this.cut;
+    if (cut) this.handle.focus();
+    cx.notify();
+    cx.spawn(async cx => {
+      let ok = false;
+      try {
+        if (cut) {
+          intent.items = paths.map(path => ({ path, name: ops.base(path), dir: Boolean(this.entry(path)?.dir) }));
+          intent.stamps = await ops.cutStamps(root, paths);
+          if (this.closed || this.context !== context || this.cut !== intent) return;
+        }
+        const result = await ops.perform({ op: "clip", root, on, paths, cut });
+        if (this.closed || this.context !== context || this.cut !== intent) return;
+        if (result.error) throw Error(result.error);
+        if (cut) {
+          if (!result.cutToken) throw Error("The clipboard could not be verified.");
+          intent.token = result.cutToken;
+        } else notify({ title: paths.length > 1 ? `Copied ${paths.length} items` : `Copied “${ops.base(paths[0])}”`,
+          body: `Paste in ${ops.filesApp()}, or in a folder here` });
+        ok = true;
+      } catch (e) {
+        if (this.context === context && this.cut === intent) {
+          this.cut = null;
+          notify({ title: cut ? "Couldn't cut" : "Couldn't copy", body: String(e?.message ?? e), level: "error" });
+        }
+      } finally {
+        if (this.writing === job) this.writing = null;
+        if (!this.closed && this.context === context) {
+          if (job.next) {
+            this.act(job.next, cx);
+            if (this.writing) this.writing.paste = job.paste;
+          } else if (ok && job.paste) this.act(job.paste, cx);
+          cx.notify();
+        }
+      }
+    });
+  }
+
+  // Only paths captured by this very panel can move. A file list supplied
+  // by another application, even one with the same names, is a copy.
+  async pasteCut(cut, r, got, context, cx) {
+    const { root, on, to } = r;
+    const matches = got.paths.length === cut.paths.length && cut.paths.every((p, i) =>
+      ops.slashes(got.paths[i]) === ops.slashes(ops.under(root, p)));
+    if (!matches) {
+      this.cut = null;
+      return notify({ title: "Couldn't move files", body: "The clipboard selection changed. Cut the files again." });
+    }
+    const { error, moves } = plan(cut.items, to, this.entries.get(to), !settings()?.wsl);
+    if (error) return notify({ title: "Couldn't move files", body: error, level: "error" });
+    if (!moves.length) { this.cut = null; return; }
+    const stamps = await ops.cutStamps(root, cut.paths, moves.map(m => m.to));
+    if (this.closed || this.context !== context || this.cut !== cut) return;
+    if (stamps.some((stamp, i) => stamp !== cut.stamps[i])) {
+      this.cut = null;
+      return notify({ title: "Couldn't move files", body: "The cut selection changed. Cut it again.", level: "error" });
+    }
+    const byPath = new Map(cut.paths.map((path, i) => [path, stamps[i]]));
+    const move = { op: "move", root, on, dropped: true };
+    const list = moves.map(m => ({ ...move, ...m, cutStamp: byPath.get(m.from) }));
+    const before = this.last;
+    this.last = this.cut = null;
+    // bring() already holds the change lock. Reuse the drag/drop batch
+    // runner, including editor path updates and one undo for the whole move.
+    await this.runSteps(move, list, false, before, ++this.turn, cx);
+  }
+
   // Copies files from elsewhere on this computer into the folder `r.to`: the ones dropped from
   // Finder or File Explorer (`r.sources`), the ones on the clipboard ("paste"), or the ones picked
   // in the system's file picker ("pick"). Each keeps its name, and is refused if taken.
@@ -1012,16 +1110,20 @@ export default class Files extends View {
     const context = this.context;
     cx.spawn(async cx => {
       try { await this.importFiles(r, context, cx); }
-      catch (e) { notify({ title: "Couldn't copy files", body: String(e?.message ?? e), level: "error" }); }
-      finally { this.changing = false; }
+      catch (e) { notify({ title: r.op === "paste" ? "Couldn't paste" : "Couldn't copy files", body: String(e?.message ?? e), level: "error" }); }
+      finally { this.changing = false; cx.notify(); }
     });
   }
 
   async importFiles(r, context, cx) {
     let sources = r.sources ?? [];
     if (r.op === "paste") {
+      const cut = this.cut;
       const got = await ops.clipboardFiles(r.on);
+      if (this.closed || this.context !== context || cut !== this.cut) return;
       if (got.error) return notify({ title: "Couldn't paste", body: got.error, level: "error" });
+      if (cut?.token && got.cutToken === cut.token) return this.pasteCut(cut, r, got, context, cx);
+      this.cut = null;
       if (!got.paths.length) return notify({ title: "Nothing to paste", body: `The clipboard holds no files: copy some in ${ops.filesApp()} first` });
       sources = got.paths;
     }
@@ -1088,7 +1190,9 @@ export default class Files extends View {
   copySelected(cx, relative) {
     if (!this.root || !this.handle.is_focused()) return;
     const paths = this.chosen(false);
-    if (paths.length) ops.copyPaths(cx, this.root, paths, relative);
+    if (!paths.length) return;
+    if (this.cut || this.writing) this.act({ op: "copy-path", root: this.root, on: this.on, paths, relative }, cx);
+    else ops.copyPaths(cx, this.root, paths, relative);
   }
 
   // Plain Delete uses the Trash when available. Every permanent removal
@@ -1402,14 +1506,15 @@ export default class Files extends View {
       if (!e.is_held) this.removeSelected(cx, true);
       return;
     }
-    // Keep Ctrl+C and Ctrl+V local to the focused Windows file tree. Do
+    // Keep clipboard shortcuts local to the focused Windows file tree. Do
     // not rebind terminal interrupts or editor shortcuts at the app level.
-    if (m.control && !m.alt && !m.shift && !m.platform && (e.key === "c" || e.key === "v") &&
+    if (m.control && !m.alt && !m.shift && !m.platform && (e.key === "x" || e.key === "c" || e.key === "v") &&
         this.root && window()?.platform === "windows" && ops.canShare(this.on)) {
       cx.stop_propagation();
-      if (e.key === "c") {
+      if (e.is_held) return;
+      if (e.key === "c" || e.key === "x") {
         const paths = this.chosen(true);
-        if (paths.length) this.act({ op: "clip", root: this.root, on: this.on, paths }, cx);
+        if (paths.length) this.act({ op: e.key === "x" ? "cut" : "clip", root: this.root, on: this.on, paths }, cx);
       } else {
         const to = path ? (this.entry(path)?.dir ? path : ops.parent(path)) : "";
         this.act({ op: "paste", root: this.root, on: this.on, to }, cx);
@@ -1432,6 +1537,13 @@ export default class Files extends View {
     if (Object.values(m).some(Boolean)) return;
     let next = path;
     if (e.key === "escape") {
+      if (this.cut || this.writing?.next?.op === "cut") {
+        this.cut = null;
+        if (this.writing) this.writing.next = this.writing.paste = null;
+        cx.stop_propagation();
+        cx.notify();
+        return;
+      }
       // The keyboard goes to the pane: a single click's taking it back (holdKeys()) is over.
       this.opens = (this.opens ?? 0) + 1;
       const pane = focused()?.pane;
@@ -1536,7 +1648,7 @@ export default class Files extends View {
         .when(!target && picked, el => el.bg(t.selection))
         .when(!target && !picked && path === s.highlight, el => el.bg(s.focused ? t.selected : t.list_selection ?? t.selected))
         .when(!target && !picked && path !== s.highlight, el => el.hover(st => st.bg(t.hover)))
-        .when(dragged.has(path), el => el.opacity(0.5))
+        .when(dragged.has(path) || this.cut?.marked.has(path), el => el.opacity(0.5))
         // Herdr's file drag: the name follows the pointer, and a terminal takes it as a path:
         // all those selected, from one of them. The move within the list is this panel's own,
         // on the same press.

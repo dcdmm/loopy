@@ -28,7 +28,7 @@ function fixture(localWindows = false, ready = true) {
     openOverlay: spec => dialogs.push(spec.props.naming), closeOverlay: id => closed.push(id),
   };
   const ops = functionsFrom(source("ops"), {}, ["under", "base", "parent"]);
-  host.ops = { ...ops, canShare: () => false, canTrash: on => localWindows && !on,
+  host.ops = { ...ops, canShare: on => localWindows && !on, canTrash: on => localWindows && !on,
     canShiftDelete: on => localWindows && !on, request: r => requests.push(r), trashName: () => "Trash" };
   host.div = host.svg = host.v_flex = host.h_flex = () => {
     let id;
@@ -94,6 +94,29 @@ test("a multi-select popup opened before its window never defaults to permanent 
     }
     assert.deepEqual(f.asked, []);
     assert.deepEqual(f.requests, []);
+  }
+});
+
+test("Ctrl+X, C and V in the popup use the clicked row without reaching the terminal", async () => {
+  for (const [key, op] of [["x", "cut"], ["c", "clip"], ["v", "paste"]]) {
+    const f = fixture(true);
+    f.warm();
+    f.apps[0]("VS Code");
+    f.reads[0]("{}");
+    await f.advance(1);
+    const popup = f.open({ ...file, path: "src/example.js" });
+    const i = popup.list.findIndex(row => row.key === "Ctrl+" + key.toUpperCase());
+    assert.ok(f.visuals.get("mi-" + i).text.includes("Ctrl+" + key.toUpperCase()));
+    f.press(key, { modifiers: { control: true, shift: true } });
+    f.press(key, { modifiers: { control: true }, is_held: true });
+    assert.equal(f.requests.length, 0);
+    f.press(key, { modifiers: { control: true } });
+    assert.deepEqual(f.closed, ["test"]);
+    assert.equal(f.requests.length, 1);
+    const [request] = f.requests;
+    assert.equal(request.op, op);
+    if (op === "paste") assert.equal(request.to, "src");
+    else assert.equal(request.paths?.[0] ?? request.from, "src/example.js");
   }
 });
 

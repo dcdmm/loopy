@@ -21,7 +21,7 @@ function panel({ on = null, wsl = distro, read, copy, pickFiles } = {}) {
       "clipboardFiles", "filesApp", "trashName", "importSources"]);
   const selection = functionsFrom(src("selection"), ops, ["ordered", "outermost", "steps"]);
   const p = view(src("main"), { window, ops, ...selection, pickFiles, notify: n => toasts.push(n) });
-  const { rows } = functionsFrom(src("menu"), { ops, external: { choices: () => [] } }, ["rows"]);
+  const { rows } = functionsFrom(src("menu"), { window, ops, external: { choices: () => [] } }, ["rows"]);
   Object.assign(p, {
     root, on, context: {}, tree: ["a", "a/x", "b"], selection: new Set(), cursor: "a", turn: 0,
     entry: path => ({ dir: path === "a" }), folders: new Set(), handle: { is_focused: () => true }, refresh() {},

@@ -1,5 +1,5 @@
-// Windows file-drop lists for the local WSL machine. Keep Linux paths inside
-// Files and translate the entire selection before starting any copy.
+// Windows file-drop lists, shared by native Windows and WSL. Keep Linux
+// paths inside Files and translate a complete selection before copying.
 import { exec } from "herdr";
 
 const INVALID = "Choose files on a local Windows drive or in the current WSL distribution.";
@@ -72,7 +72,34 @@ const CLIPBOARD = `$ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName System.Windows.Forms
 `;
-const READ = CLIPBOARD + `[Console]::Out.Write((ConvertTo-Json -Compress -InputObject @([System.Windows.Forms.Clipboard]::GetFileDropList())))`;
+// A cut is still a regular file copy to other applications. Check only the
+// presence of our private format, never deserialize arbitrary clipboard data.
+// Bind the Files panel's temporary intent to this exact clipboard revision.
+const MARK = "Loopy.Files.Cut";
+const SEQUENCE = `Add-Type -Namespace Loopy -Name Clipboard -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();'`;
+export const CUT_WRITE = `${SEQUENCE}
+$data = [System.Windows.Forms.DataObject]::new()
+$data.SetFileDropList($files)
+$data.SetData('${MARK}', $false, [IO.MemoryStream]::new([byte[]]@(1)))
+[System.Windows.Forms.Clipboard]::SetDataObject($data, $true)
+[Console]::Out.Write([Loopy.Clipboard]::GetClipboardSequenceNumber())`;
+
+const READ = CLIPBOARD + `$data = [System.Windows.Forms.Clipboard]::GetDataObject()
+$revision = 0
+if ($null -ne $data -and $data.GetDataPresent('${MARK}', $false)) {
+  ${SEQUENCE}
+  $revision = [Loopy.Clipboard]::GetClipboardSequenceNumber()
+  $data = [System.Windows.Forms.Clipboard]::GetDataObject()
+  if (!$revision -or $null -eq $data -or !$data.GetDataPresent('${MARK}', $false)) { exit 1 }
+}
+$paths = @()
+if ($null -ne $data) { $paths = @($data.GetFileDropList()) }
+if ($revision) {
+  if ($revision -ne [Loopy.Clipboard]::GetClipboardSequenceNumber()) { exit 1 }
+  [Console]::Out.Write((ConvertTo-Json -Compress -InputObject @{paths=$paths;cutToken=[string]$revision}))
+} else {
+  [Console]::Out.Write((ConvertTo-Json -Compress -InputObject $paths))
+}`;
 
 // No filenames in PowerShell code or its command line. A counted UTF-8 stream
 // keeps long selections and quotes intact and rejects a truncated pipe.
@@ -81,23 +108,42 @@ $items = $reader.ReadToEnd().Split([char]0)
 if ($items.Length -lt 3 -or $items[-1] -ne '' -or [int]$items[0] -ne ($items.Length - 2)) { exit 1 }
 $files = New-Object System.Collections.Specialized.StringCollection
 $files.AddRange($items[1..($items.Length - 2)])
-[System.Windows.Forms.Clipboard]::SetFileDropList($files)
-[Console]::Out.Write('true')`;
+`;
 
-export async function readClipboard(distro) {
+const revision = value => typeof value === "string" && /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 0xffffffff;
+
+export function cutResult(result) {
+  const cutToken = result.stdout?.trim();
+  return result.code === 0 && revision(cutToken) ? { cutToken } : { error: "The Windows clipboard did not accept the cut." };
+}
+
+export async function readWindowsClipboard() {
   try {
     const result = await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", READ], { timeout: 10000 });
     if (result.code !== 0) throw Error("The Windows clipboard could not be read.");
-    return guestPaths(JSON.parse(result.stdout), distro);
+    const value = JSON.parse(result.stdout);
+    if (Array.isArray(value)) return { paths: value };
+    if (!Array.isArray(value?.paths) || !value.paths.length || !revision(value.cutToken)) throw Error(INVALID);
+    return { paths: value.paths, cutToken: value.cutToken };
   } catch (e) { return { error: String(e.message ?? e) }; }
 }
 
-export async function writeClipboard(paths, distro) {
+export async function readClipboard(distro) {
+  const data = await readWindowsClipboard();
+  if (data.error) return data;
+  const result = await guestPaths(data.paths, distro);
+  if (data.cutToken && result.paths) result.cutToken = data.cutToken;
+  return result;
+}
+
+export async function writeClipboard(paths, distro, cut = false) {
   try {
     const files = await translate(paths, distro, true);
     if (!files.length) throw Error("Select at least one file to copy.");
     const pipe = 'script=$1; shift; printf "%s\\000" "$#" "$@" | powershell.exe -NoProfile -NonInteractive -STA -Command "$script"';
-    const result = await exec("sh", ["-c", pipe, "loopy-clipboard", WRITE, ...files], { timeout: 10000 });
+    const script = WRITE + (cut ? CUT_WRITE : "[System.Windows.Forms.Clipboard]::SetFileDropList($files)\n[Console]::Out.Write('true')");
+    const result = await exec("sh", ["-c", pipe, "loopy-clipboard", script, ...files], { timeout: 10000 });
+    if (cut) return cutResult(result);
     if (result.code !== 0 || result.stdout.trim() !== "true") throw Error("The Windows clipboard did not accept the files.");
     return {};
   } catch (e) { return { error: String(e.message ?? e) }; }

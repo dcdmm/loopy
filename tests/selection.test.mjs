@@ -412,7 +412,7 @@ test("the menu of several selected acts on all of them, and nothing for one alon
   const make = share => {
     const ops = functionsFrom(source("ops"), { notify: t => toasts.push(t) }, ["copyPath", "copyPaths", "under", "base", "parent", "within"]);
     Object.assign(ops, { canShare: () => share, canTrash: () => share, canShiftDelete: () => false, trashName: () => "Trash", request: r => requests.push(r), openPane() {} });
-    return functionsFrom(source("menu"), { ops, external: { choices: () => [{ id: "code", label: "VS Code" }], isReveal: () => false }, askToDelete: (...a) => asked.push(a) }, ["rows"]).rows;
+    return functionsFrom(source("menu"), { window: () => ({ platform: "macos" }), ops, external: { choices: () => [{ id: "code", label: "VS Code" }], isReveal: () => false }, askToDelete: (...a) => asked.push(a) }, ["rows"]).rows;
   };
   const cx = { write_to_clipboard: text => clipboard.push(text) };
   const menu = { root: "/p", path: null, project: "/p", paths: ["a", "a/x", "b"], selection: [{ path: "a", dir: true }, { path: "b", dir: false }] };

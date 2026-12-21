@@ -22,7 +22,7 @@ const ROW = 28;
 const ICON = {
   settings: "mods/workspace-chrome/settings.svg",
   open: `mods/${MOD}/open.svg`, trash: `mods/${MOD}/trash.svg`, copy: `mods/${MOD}/copy.svg`, paste: `mods/${MOD}/clipboard.svg`,
-  file: `mods/${MOD}/file-plus.svg`, folder: "mods/workspace-chrome/folder-plus.svg",
+  cut: `mods/${MOD}/cut.svg`, file: `mods/${MOD}/file-plus.svg`, folder: "mods/workspace-chrome/folder-plus.svg",
   rename: "mods/workspace-chrome/square-pen.svg", duplicate: "mods/workspace-chrome/layers.svg", reveal: "mods/workspace-chrome/folder.svg",
   find: "mods/workspace-chrome/search.svg", history: "mods/workspace-chrome/clock.svg", add: "mods/workspace-chrome/files.svg", diff: "mods/workspace-chrome/git-compare.svg",
   graph: "mods/workspace-chrome/git-branch.svg", terminal: "mods/workspace-chrome/terminal.svg",
@@ -36,7 +36,7 @@ function rows(m, apps, diffInstalled, localCopy) {
     act: () => ops.request({ op: "open", app: id, repo: m.repo, on: m.on, ...target }),
   }));
   // `to`: the folder, under root, that takes what is on the clipboard ("": root itself).
-  const paste = (to) => ({ label: `Paste in “${ops.base(to || m.root) || m.root}”`, icon: "paste", act: () => ops.request({ op: "paste", root: m.root, on: m.on, to }) });
+  const paste = (to) => ({ label: `Paste in “${ops.base(to || m.root) || m.root}”`, icon: "paste", key: windows && "Ctrl+V", act: () => ops.request({ op: "paste", root: m.root, on: m.on, to }) });
   // The same, for files picked in the system's file picker, which the panel opens: this copy is
   // gone before the person has picked anything.
   const add = (to) => ({ label: "Add Files…", icon: "add", act: () => ops.request({ op: "pick", root: m.root, on: m.on, to }) });
@@ -51,13 +51,25 @@ function rows(m, apps, diffInstalled, localCopy) {
     setShared(`${SEARCH}.ask`, { folder: folder ? ops.under(m.root, folder) : m.root, on: m.on ?? null, at: Date.now() });
     run(`${SEARCH}.open`);
   } });
-  // The path as text, as Search's menu words and copies it: written here, with the click's `cx`,
-  // on every system and for every machine. Its own group, apart from Copy (the file itself).
-  const copyPath = (path, relative, rule) => ({
+  // A text copy supersedes Cut. Let the panel serialize it with any
+  // pending file write. Otherwise copy synchronously from the popup.
+  const copyPath = (paths, relative, rule) => ({
     label: relative ? "Copy Relative Path" : "Copy Path", icon: "copy", rule,
-    act: (cx) => ops.copyPath(cx, m.root, path, relative),
+    act: cx => m.transfer
+      ? ops.request({ op: "copy-path", root: m.root, on: m.on, paths, relative })
+      : ops.copyPaths(cx, m.root, paths, relative),
   });
   const share = ops.canShare(m.on);
+  const windows = share && window()?.platform === "windows";
+  const transfer = paths => {
+    const copy = { label: "Copy", icon: "copy", key: windows && "Ctrl+C",
+      act: () => ops.request(paths.length === 1
+        ? { op: "clip", root: m.root, on: m.on, from: paths[0] }
+        : { op: "clip", root: m.root, on: m.on, paths }) };
+    if (!windows) return [copy];
+    return [{ label: "Cut", icon: "cut", key: "Ctrl+X",
+      act: () => ops.request({ op: "cut", root: m.root, on: m.on, paths }) }, copy];
+  };
   // Keep the same row and keyboard position when Shift changes its action.
   const remove = items => {
     const permanent = () => askToDelete(m.root, m.on, items);
@@ -68,7 +80,7 @@ function rows(m, apps, diffInstalled, localCopy) {
       ? { op: "trash", root: m.root, on: m.on, from: items[0].path }
       : { op: "trash", root: m.root, on: m.on, paths: items.map(i => i.path) });
     if (!ops.canShiftDelete(m.on)) return { ...row, label: destination, act };
-    return { ...row, label: "Delete", act, permanent,
+    return { ...row, label: "Delete", act, permanent, key: "Del",
       tip: destination + "\nShift + Delete to permanently delete" };
   };
   // Several rows selected (`paths`, two or more, in the order drawn): what can be done to all of
@@ -78,12 +90,9 @@ function rows(m, apps, diffInstalled, localCopy) {
   if (m.paths?.length > 1) {
     const paths = m.paths, outer = m.selection ?? paths.map(path => ({ path, dir: false }));
     out.push({ section: `${paths.length} items` });
-    if (share) out.push({ label: "Copy", icon: "copy", act: () => ops.request(outer.length === 1
-      ? { op: "clip", root: m.root, on: m.on, from: outer[0].path }
-      : { op: "clip", root: m.root, on: m.on, paths: outer.map(i => i.path) }) });
+    if (share) out.push(...transfer(outer.map(i => i.path)));
     out.push(
-      { label: "Copy Path", icon: "copy", rule: share, act: (cx) => ops.copyPaths(cx, m.root, paths, false) },
-      { label: "Copy Relative Path", icon: "copy", act: (cx) => ops.copyPaths(cx, m.root, paths, true) },
+      copyPath(paths, false, share), copyPath(paths, true),
       remove(outer),
     );
     return out;
@@ -129,15 +138,14 @@ function rows(m, apps, diffInstalled, localCopy) {
   }
 
   if (share) {
-    const clipboard = [];
-    if (path) clipboard.push({ label: "Copy", icon: "copy", act: () => ops.request({ op: "clip", root: m.root, on: m.on, from: path }) });
+    const clipboard = path ? transfer([path]) : [];
     clipboard.push(paste(into));
     if (folder) clipboard.push(add(into));
     group(...clipboard);
   }
-  group(copyPath(path, false));
+  group(copyPath([path], false));
   if (path) {
-    out.push(copyPath(path, true));
+    out.push(copyPath([path], true));
     group(
       { label: "Rename…", icon: "rename", act: () => naming({ path }) },
       { label: "Duplicate", icon: "duplicate", act: () => ops.request({ op: "copy", root: m.root, on: m.on, from: path, dir: m.dir }) },
@@ -271,7 +279,7 @@ export default class Menu {
             .on_click((e, cx) => choose(r, e, cx))
             .child(svg(ICON[r.icon]).size(14).flex_none().text_color(danger ? t.ansi1 : t.muted))
             .child(div().flex_1().min_w(0).truncate().child(danger ? "Delete Permanently" : r.label))
-            .when(Boolean(r.permanent && !danger), el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child("Del"))));
+            .when(Boolean(r.key && !danger), el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(r.key))));
     };
     const long = list.reduce((h, r) => h + (r.rule ? 9 : 0) + (r.section ? 24 : ROW), 10) > 620;
     const items = list.map(draw);
@@ -288,6 +296,14 @@ export default class Menu {
         if (e.key === "down") this.at = (this.at + 1) % choices.length;
         else if (e.key === "up") this.at = (this.at + choices.length - 1) % choices.length;
         else if (e.key === "enter") { if (choices[this.at]) choose(choices[this.at], e, cx); }
+        else if (e.modifiers?.control && !e.modifiers.shift && !e.modifiers.alt && !e.modifiers.platform &&
+            (e.key === "x" || e.key === "c" || e.key === "v")) {
+          const item = choices.find(r => r.key === "Ctrl+" + e.key.toUpperCase());
+          if (!item) return;
+          cx.stop_propagation();
+          if (!e.is_held) choose(item, e, cx);
+          return;
+        }
         else if (e.key === "delete" && !e.modifiers?.alt && !e.modifiers?.control && !e.modifiers?.platform) {
           const remove = choices.find(r => r.permanent);
           if (!remove) return;

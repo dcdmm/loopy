@@ -36,6 +36,24 @@ test("WSL paste reads only a file-drop list and translates it as one selection",
   assert.equal(empty.calls.length, 1);
 });
 
+test("WSL keeps the cut revision through a complete file-drop translation only", async () => {
+  const h = host(fields(windows), success("517"), success(JSON.stringify({ paths: windows, cutToken: "517" })), fields(linux));
+  const cut = await h.writeClipboard(linux, distro, true);
+  assert.equal(cut.cutToken, "517");
+  const write = h.calls[1][4];
+  assert.match(write, /SetFileDropList/);
+  assert.match(write, /Loopy\.Files\.Cut/);
+  assert.doesNotMatch(write, /local-intent|Preferred DropEffect|hello/);
+  assert.deepEqual(h.calls[1].slice(5), windows);
+  const pasted = await h.readClipboard(distro);
+  assert.equal(pasted.cutToken, cut.cutToken);
+  assert.deepEqual(Array.from(pasted.paths), linux);
+  const bad = host(success(JSON.stringify({ paths: windows, cutToken: "518" })), fields([linux[0]]));
+  const failed = await bad.readClipboard(distro);
+  assert.ok(failed.error);
+  assert.equal(failed.cutToken, undefined);
+});
+
 test("a drop accepts drive letters and both WSL UNC aliases, including extended-length paths", async () => {
   const h = host(fields([...linux, "/home/me"]));
   const drop = ["//?/C:/docs/" + name, "//?/UNC/wsl.localhost/Ubuntu-22.04/home/me/folder/", "//wsl$/ubuntu-22.04/home/me"];
