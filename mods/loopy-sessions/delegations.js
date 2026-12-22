@@ -131,16 +131,16 @@ export class Delegations {
       () => { this.selected = items[(index + offset + items.length) % items.length].token; }, t);
     return v_flex().mx(9).my(4).px(8).py(5).gap(1).flex_none().rounded(6).bg(t.raised).text_color(t.muted)
       .child(h_flex().items_center().gap(2)
-        .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().text_color(t.foreground)
+        .child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().text_color(t.foreground)
           .tooltip(job.route).child(job.route))
         .when(items.length > 1, el => el.child(step(1, "left", "Older delegation"))
-          .child(div().text_size(11).child((items.length - index) + "/" + items.length))
+          .child(div().text_size(12).child((items.length - index) + "/" + items.length))
           .child(step(-1, "right", "Newer delegation")))
         .child(control("delegate-dismiss", glyph("x"), "Dismiss without stopping the agents", () => {
           globalThis[jobs] = globalThis[jobs].filter(item => item !== job);
           this.clear();
         }, t)))
-      .child(h_flex().items_center().gap(5).text_size(11.5)
+      .child(h_flex().items_center().gap(5).text_size(12)
         .child(glyph(job.ready ? "circle-check" : "branch").text_color(job.ready ? t.done : t.muted))
         .child(div().flex_1().min_w(0).truncate().child(status))
         .child(control("delegate-view", job.ready ? "Compare" : "View", "View both replies", () => {

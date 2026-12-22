@@ -76,7 +76,7 @@ function visibleMessages(rows, heights, scroll, cache) {
 
 function button(t, id, label, action, active = false) {
   return h_flex().id(id).flex_none().items_center().justify_center().px(7).gap(4).h(25).rounded(5)
-    .text_size(12).text_color(active ? t.foreground : t.muted).cursor_pointer()
+    .text_size(13).text_color(active ? t.foreground : t.muted).cursor_pointer()
     .when(active, el => el.bg(t.raised))
     .hover(s => s.bg(t.hover).text_color(t.foreground))
     .on_click((e, cx) => action(cx, e)).child(label);
@@ -946,7 +946,7 @@ export default class Sessions extends View {
     const tab = (mode, label) => {
       const selected = this.mode === mode;
       return h_flex().id("sessions-" + mode).h(31).px(3).items_center().cursor_pointer()
-        .text_size(12.5).text_color(selected ? t.foreground : t.dim)
+        .text_size(13).text_color(selected ? t.foreground : t.dim)
         .hover(s => s.text_color(t.foreground))
         .when(selected, el => el.font_semibold().border_b(2).border_color(t.accent))
         .on_click((_e, cx) => {
@@ -960,7 +960,7 @@ export default class Sessions extends View {
       .child(h_flex().h(30).items_center().px(8).gap(7).rounded(5).bg(t.background)
         .border_1().border_color(t.input)
         .child(icon("search", 16).text_color(t.dim))
-        .child(Input.new(this.input).flex_1().min_w(0).text_size(13).text_color(t.foreground))
+        .child(Input.new(this.input).flex_1().min_w(0).text_size(14).text_color(t.foreground))
         .when(!!this.input.value(), el => el.child(button(t, "sessions-clear", icon("x", 12), cx => {
           this.input.set_value(""); this.input.focus();
           if (this.query) this.search(cx); // set_value may already have fired change
@@ -983,11 +983,11 @@ export default class Sessions extends View {
 
   row(t, row) {
     if (row.key === "done") return h_flex().h(GROUP_HEIGHT).items_center().gap(6).px(9).rounded(4)
-      .cursor_pointer().text_size(12).text_color(t.muted).hover(s => s.bg(t.hover))
+      .cursor_pointer().text_size(13).text_color(t.muted).hover(s => s.bg(t.hover))
       .child(icon(this.doneOpen ? "chevron-down" : "chevron-right", 12))
       .child(div().flex_1().child("Done")).child(div().text_color(t.dim).child(String(row.count)));
     if (row.group) return h_flex().h(GROUP_HEIGHT).items_center().px(10).gap(9)
-      .child(div().text_size(12).text_color(t.muted).font_semibold().child(row.group))
+      .child(div().text_size(13).text_color(t.muted).font_semibold().child(row.group))
       .child(div().flex_1().h(1).bg(t.border));
     const active = (this.menu?.row.key || this.hoverKey || this.starting || this.preview?.row.key) === row.key;
     const live = row.terminal || this.live.get(row.key);
@@ -1005,16 +1005,16 @@ export default class Sessions extends View {
         .when(history, el => el.self_start().mt(7)).child(logo(row.agent, t)))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(h_flex().gap(5).items_center()
-          .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground)
+          .child(div().flex_1().min_w(0).truncate().text_size(14).line_height("20px").text_color(t.foreground)
             .child(this.rowName(row, live)))
           .when(flags && this.done.has(sessionId(row)),
             el => el.child(icon("check", 12).text_color(t.dim)))
           .when(flags && this.pinned.has(sessionId(row)),
             el => el.child(icon("pin", 12).text_color(t.muted)))
-          .child(div().flex_none().text_size(11).text_color(t.dim).child(running ? live.address : row.when || elapsed(row.updated)))
+          .child(div().flex_none().text_size(12).text_color(t.dim).child(running ? live.address : row.when || elapsed(row.updated)))
           .when(!!live, el => el.child(indicator(t, live.status))))
-        .when(history, el => el.child(div().h(16).truncate().text_size(12).text_color(t.muted).child(summary)))
-        .child(div().truncate().text_size(11.5).text_color(history ? t.dim : t.muted)
+        .when(history, el => el.child(div().h(18).truncate().text_size(13).line_height("18px").text_color(t.muted).child(summary)))
+        .child(div().truncate().text_size(12).line_height("16px").text_color(history ? t.dim : t.muted)
           .child(history ? agents[row.agent].label + " · " + folder : row.match || folder)));
   }
 
@@ -1039,7 +1039,7 @@ export default class Sessions extends View {
       cx.notify();
     };
     return v_flex().id("session-menu").absolute().top(top).right(10).w(168).bg(t.popover)
-      .border_1().border_color(t.border).rounded(6).shadow_md().p(4).text_size(12)
+      .border_1().border_color(t.border).rounded(6).shadow_md().p(4).text_size(13)
       .on_mouse_down_out((_e, cx) => { this.menu = null; cx.notify(); })
       .when(!row.terminal, el => el.child(entry("session-preview", "file-text", "Preview", cx => this.show(row, cx))))
       .when(!!live, el => el.child(entry("session-delegate", "branch", "Delegate…", delegate)))
@@ -1061,10 +1061,10 @@ export default class Sessions extends View {
       .when(!docked, el => el.w(316).rounded(8).border_1().bg(t.popover).shadow_md())
       .child(h_flex().gap(6).items_center().flex_none()
         .child(logo(row.agent, t))
-        .child(div().min_w(0).flex_1().truncate().text_color(t.foreground).font_semibold().text_size(13).child(name)))
+        .child(div().min_w(0).flex_1().truncate().text_color(t.foreground).font_semibold().text_size(14).child(name)))
       .when(!!text, el => el.child(div().max_h(docked ? 180 : 72).overflow_hidden()
-        .whitespace_normal().text_size(12.5).line_height("18px").text_color(t.muted).child(text)))
-      .child(div().truncate().text_size(11.5).text_color(t.dim).child(row.cwd || row.terminal?.address || ""));
+        .whitespace_normal().text_size(13).line_height("18px").text_color(t.muted).child(text)))
+      .child(div().truncate().text_size(12).text_color(t.dim).child(row.cwd || row.terminal?.address || ""));
   }
 
   list(t, glance) {
@@ -1082,7 +1082,7 @@ export default class Sessions extends View {
         .on_mouse_down("left", (e, cx) => this.pressRow(e, cx))
         .on_scroll_wheel((e, cx) => this.wheel(e, cx))
         .on_mouse_up("left", (_e, cx) => this.queueMessages(cx))
-        .when(!rows.length, el => el.child(div().px(10).pt(14).text_size(12).text_color(t.dim).child(empty)))
+        .when(!rows.length, el => el.child(div().px(10).pt(14).text_size(13).text_color(t.dim).child(empty)))
         .when(rows.length > 0, el => el.child(div().absolute().inset_0()
           .child(v_virtual_list("session-list", rows.length, this.heights, i => rows[i].key,
             range => rows.slice(range.start, range.end).map(row => this.row(t, row)))
@@ -1136,7 +1136,7 @@ export default class Sessions extends View {
       })
       .child(h_flex().gap(3).items_center().flex_none()
         .child(logo(row.agent, t))
-        .child(div().flex_1().truncate().min_w(0).text_size(12).font_semibold().child(label))
+        .child(div().flex_1().truncate().min_w(0).text_size(13).font_semibold().child(label))
         .child(control("session-resume", this.starting ? "Opening…" : "Resume", cx => this.resume(row, cx), true)
           .tooltip("Resume or focus the running terminal"))
         .child(control("session-mark", icon(done ? "clock" : "check", 14), cx => this.mark(row, cx))
@@ -1146,16 +1146,16 @@ export default class Sessions extends View {
         .child(control("session-close", icon("x", 13), cx => {
           this.preview = this.click = null; this.expanded = false; cx.notify();
         }).tooltip("Close preview")))
-      .child(div().flex_none().id("session-cwd").truncate().text_size(11.5).text_color(t.muted)
+      .child(div().flex_none().id("session-cwd").truncate().text_size(12).text_color(t.muted)
         .tooltip(row.cwd).child(row.cwd))
       .child(v_flex().id("session-" + row.key + "-" + page?.start).flex_1().min_h(0).gap(9)
         .overflow_y_scrollbar().pr(6).py(5)
         .when(!page || !page.total, el => el.child(div().text_color(t.muted).child(error || (page ? "No messages" : "Loading…"))))
         .when(page?.earlier != null, el => el.child(control("session-earlier", "Earlier messages", go(page.earlier))))
         .children((page?.messages ?? []).map(msg => v_flex().flex_none().gap(4).w_full()
-          .child(div().text_size(11.5).font_semibold().text_color(msg.role === "user" ? t.accent : t.muted)
+          .child(div().text_size(12).font_semibold().text_color(msg.role === "user" ? t.accent : t.muted)
             .child(msg.role === "user" ? "You" : agents[row.agent].label))
-          .child(div().w_full().text_size(12.5).line_height("18px").child(msg.text))))
+          .child(div().w_full().text_size(14).line_height("20px").child(msg.text))))
         .when(page?.later != null, el => el.child(control("session-later", "Later messages", go(page.later)))));
   }
 
@@ -1169,18 +1169,18 @@ export default class Sessions extends View {
     this.sync(cx);
     const t = theme();
     if (!this.where) return div();
-    if (this.where.remote) return div().p(14).text_size(12).text_color(t.muted).child("Select a local project to browse sessions.");
+    if (this.where.remote) return div().p(14).text_size(13).text_color(t.muted).child("Select a local project to browse sessions.");
     this.observe(cx);
     this.scheduleRefresh(cx);
     if (this.hoverKey && messaging()) this.cancelHover();
     const card = !this.expanded && this.mode === "recent" && !this.query &&
       this.delegations.card(t, cx, this.where, this.watch?.terminals || []);
     const glance = !this.menu && !this.expanded && this.hoverKey && this.rows.find(r => r.key === this.hoverKey);
-    return v_flex().id("loopy-sessions").size_full().min_h(0).min_w(0).text_size(12.5).text_color(t.foreground)
+    return v_flex().id("loopy-sessions").size_full().min_h(0).min_w(0).text_size(14).text_color(t.foreground)
       .child(this.header(t))
       .when(!this.expanded, el => el.child(this.filters(t)))
       .when(!!card, el => el.child(card))
-      .when(!!this.error, el => el.child(div().px(12).py(5).text_size(12).text_color(t.blocked).child(this.error)))
+      .when(!!this.error, el => el.child(div().px(12).py(5).text_size(13).text_color(t.blocked).child(this.error)))
       .when(!this.expanded, el => el.child(this.list(t, glance)))
       .when(!!this.preview?.visible, el => el.child(glance ? this.glance(t, glance, true) : this.details(t)));
   }
