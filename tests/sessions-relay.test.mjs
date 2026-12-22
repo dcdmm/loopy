@@ -83,6 +83,60 @@ test("desktop relay uses each agent's actual response and delivers only one roun
   assert.doesNotMatch(JSON.stringify([f.notices, f.job]), /answer from B|context from A|请审查/);
 });
 
+test("only a verified Codex conversation can change its title after a marked reply", async () => {
+  async function route({ linked = true, before, after } = {}) {
+    const calls = [];
+    const terminals = ["codex", "pi"].map((agent, index) => ({
+      pid: 100 + index, address: "t" + (index + 1), state: "live", created_ms: 10 + index,
+      foreground: { name: agent, pid: 200 + index, argv: [agent], cwd: "/repo" },
+      title: agent, turn: 0, status: "idle",
+    }));
+    const [lead] = terminals;
+    const owner = { agent: "codex", id: "original", cwd: "/repo" };
+    const reader = functionsFrom(file("reader"), {
+      terminals: () => terminals, reportedAgents: () => [], panes: () => [], spaces: () => [],
+      settings: () => ({}), window: () => ({ platform: "linux" }),
+    }, ["agents", "localTerminals", "liveRows", "identities", "environment"]);
+    const read = async (_, req) => {
+      if (req.op === "running") return { running: { t1: owner } };
+      if (req.agent === "codex") {
+        lead.title = "Inspect model";
+        after?.(lead, owner);
+      }
+      return { answer: "marked answer" };
+    };
+    const hc = async args => {
+      if (args[0] === "get") {
+        const t = terminals.find(t => t.address === args[2]);
+        return { code: 0, stdout: JSON.stringify({ ...t, status: { state: t.status, app: t.foreground.name } }) };
+      }
+      const terminal = args.at(-2), t = terminals.find(t => t.address === terminal);
+      calls.push(terminal);
+      t.status = "done";
+      const turn = t.turn++, wait = { reason: "status", status: t.status, terminal, turn: t.turn };
+      return { code: 0, stdout: JSON.stringify({ turn, started: true, wait }) };
+    };
+    const { choices, recheck, verify } = functionsFrom(file("message"), { ...reader, hc, read },
+      ["choices", "recheck", "verify"]);
+    const { startRelay } = functionsFrom(file("relay"), { hc, read, randomUUID, notify() {} }, ["startRelay"]);
+    const [from, to] = choices(reader.localTerminals());
+    if (linked) Object.assign(from, { key: "row", id: owner.id, cwd: owner.cwd });
+    const where = reader.environment(), snapshots = {}, { cx, settle } = events();
+    assert.equal(await verify(where, [from, to], snapshots), null);
+    before?.(lead);
+    startRelay(cx, where, from, to, "task", snapshots, recheck(where), { token: "a".repeat(32) });
+    await settle();
+    return calls;
+  }
+  assert.deepEqual(await route(), ["t1", "t2", "t1"]);
+  assert.deepEqual(await route({ before: t => t.title = "another" }), []);
+  assert.deepEqual(await route({ linked: false }), ["t1"]);
+  for (const after of [
+    (_, owner) => owner.id = "another", t => t.foreground.pid++, t => t.foreground.cwd = "/elsewhere",
+    t => t.foreground.argv = ["codex", "resume", "other"], t => t.turn++,
+  ]) assert.deepEqual(await route({ after }), ["t1"], String(after));
+});
+
 test("a missing recorded reply starts the reader once and cannot trigger a resubmission", async () => {
   const f = fixture({ missing: true });
   f.start();

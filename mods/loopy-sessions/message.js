@@ -22,12 +22,12 @@ function draftError(text, delegate) {
 // Never retarget a draft if a CLI resumes another conversation in place.
 // Leave transient status and user-editable pane names out of the snapshot.
 function signature(t) {
-  return JSON.stringify([t.cwd, t.title, t.argv, t.foreground?.name, t.foreground?.argv]);
+  return JSON.stringify([t.cwd, t.argv, t.foreground?.name, t.foreground?.argv]);
 }
 
 function matches(target, t) {
   return t && t.address === target.address && t.agent === target.agent &&
-    t.pid === target.pid && t.created === target.created &&
+    t.pid === target.pid && t.created === target.created && t.title === target.title &&
     t.foreground?.pid === target.foreground && target.signature === signature(t);
 }
 
@@ -40,7 +40,7 @@ export function eligible(t) {
 function choices(terminals) {
   return terminals.filter(eligible).map(t => ({
     address: t.address, agent: t.agent, pid: t.pid, created: t.created, foreground: t.foreground?.pid,
-    signature: signature(t), status: t.status,
+    signature: signature(t), title: t.title, status: t.status,
     name: t.name || t.title || t.cwd?.split(/[\\/]/).filter(Boolean).pop() || "",
   }));
 }
@@ -83,9 +83,8 @@ function readiness(target, term, allowDone) {
   }
 }
 
-async function verify(where, targets, snapshots) {
+async function verify(where, targets, snapshots, current = localTerminals()) {
   if (!sameHost(where)) return changed;
-  const current = localTerminals();
   if (targets.some(target => !current.some(t => eligible(t) && matches(target, t)))) return changed;
   // One lookup covers both linked conversations. New terminals need only
   // the live Herdr checks below. Never reuse a lookup across turns.
@@ -115,9 +114,15 @@ function sameHost(where) {
 }
 
 function recheck(where) {
-  return async (target, turn) => {
-    const snapshots = {};
-    if (await verify(where, [target], snapshots) || !sameHost(where) ||
+  return async (target, turn, afterReply = false) => {
+    const snapshots = {}, current = localTerminals();
+    // Codex may name a thread on its first reply. Accept the new title only
+    // for a linked session and pin it throughout the fresh ID and turn checks.
+    if (afterReply && target.agent === "codex" && target.id) {
+      const live = current.find(t => t.address === target.address);
+      target = { ...target, title: live?.title };
+    }
+    if (await verify(where, [target], snapshots, current) || !sameHost(where) ||
         !localTerminals().some(t => matches(target, t)) || snapshots[target.address].turn !== turn) throw Error();
     return snapshots[target.address];
   };
@@ -176,7 +181,7 @@ export class AgentMessage {
     const { initiator } = agentMessage, terminals = localTerminals();
     if (initiator) {
       const current = terminals.find(t => t.address === initiator.address);
-      this.initiator = { ...initiator, signature: current && signature(current) };
+      this.initiator = { ...initiator, signature: current && signature(current), title: current?.title };
     }
     this.source = (agentMessage.source || "").replace(/[\x00-\x1f\x7f]/g, " ");
     this.options = this.peers(terminals);
