@@ -3,12 +3,14 @@
 import { focused, run, shared, setShared } from "herdr";
 
 export const NAV = "loopy-git.navigate";
-export const WORK_LIST = "loopy-git.work-list";
+export const SIDEBAR_LIST = "loopy-git.sidebar-list";
 
-// A reviewed commit, another machine or a hidden sidebar needs its own list.
-export function hasWorkList(tree, panel, req, wsl) {
-  if (!panel || req?.source?.kind !== "work" || req.root !== panel.root
+// A merge can show different files depending on which parent is being reviewed.
+export function hasSidebarList(tree, panel, req, wsl) {
+  const source = req?.source;
+  if (!panel || !source || source.kind !== panel.kind || req.root !== panel.root
     || (req.on ?? null) !== panel.on || (wsl ?? null) !== panel.wsl) return false;
+  if (source.kind === "commit" && (source.sha !== panel.sha || (source.parent ?? null) !== panel.parent)) return false;
   const visible = node => {
     if (!node || node.hidden) return false;
     if (node.content?.mod === "git-diff" && node.content.props?.scm) return true;

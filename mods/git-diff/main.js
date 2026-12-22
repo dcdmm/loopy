@@ -51,7 +51,7 @@ import PaneHeader from "./pane-header.js";
 import GitDialog from "./git-dialog.js";
 import MergeEditor from "./merge-editor.js";
 import Blame from "./blame.js";
-import { hasWorkList, navigate, WORK_LIST } from "./navigation.js";
+import { hasSidebarList, navigate, SIDEBAR_LIST } from "./navigation.js";
 import { needsGit, sh } from "./sh.js";
 import { WorkingTreeChanges } from "./working-tree.js";
 
@@ -244,7 +244,10 @@ export default class GitDiff extends View {
     this.reviewKey = o.source.kind === "branch" ? review.storeKey(this.req) : null;
     this.want = { path: o.path ?? null, group: o.group ?? null };
     this.remember("last", JSON.stringify({ ...this.req, path: o.path ?? null, group: o.group ?? null }));
-    if (!same) { this.groups = []; this.cur = null; this.doc = null; this.whole = false; this.loaded = false; this.hist = null; this.stepId = null; }
+    if (!same) {
+      this.groups = []; this.cur = null; this.doc = null; this.whole = false; this.loaded = false;
+      this.hist = null; this.stepId = null; this.showBoth = false;
+    }
     // The commit to show: the one asked for, else the one shown, else the newest.
     this.wantStep = past ? o.pick ?? o.source.at ?? this.stepId : null;
     if (past) this.keepStep(this.wantStep);
@@ -1647,8 +1650,9 @@ export default class GitDiff extends View {
     this.arrived(cx);
     this.refreshFromPanel(shared("loopy-git.status"), cx);
     this.refreshChanges(cx);
-    this.sharedList = !this.graphOpen && this.req?.source?.kind === "work"
-      && hasWorkList(layout(), shared(WORK_LIST), this.req, settings()?.wsl);
+    const kind = this.req?.source?.kind;
+    this.sharedList = !this.graphOpen && (kind === "work" || kind === "commit")
+      && hasSidebarList(layout(), shared(SIDEBAR_LIST), this.req, settings()?.wsl);
     const t = reviewColors(theme());
     t.mono = settings()?.font_family ?? "JetBrains Mono";
     const root = v_flex().id("git-diff").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(12.5)

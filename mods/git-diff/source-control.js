@@ -21,7 +21,7 @@ import { fileIcon, followFileIcons, isLight } from "./file-icons.js";
 import { fileLabel, lineCounts } from "./file-row.js";
 import { groups, progress, worktrees, selectFiles, byFolder } from "./workflow.js";
 import { confirm, promptFor } from "./git-dialog.js";
-import { NAV, WORK_LIST, navigate } from "./navigation.js";
+import { NAV, SIDEBAR_LIST, navigate } from "./navigation.js";
 import { v_flex, h_flex, TextareaState, Textarea, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, props, openOverlay, nextCommand, run, shared, setShared, layout, checking, window as app } from "herdr";
 import Menu, { any, height } from "./menu.js";
@@ -2309,16 +2309,24 @@ export default class GitPanel {
     cx.notify();
   }
 
-  // Publish only changes of checkout or view. A filtered file tree is not
-  // a substitute for the full list in the editor.
+  // The review pane still needs its list if the sidebar filters or truncates it.
+  listSource() {
+    if (this.view === "work" && !this.filtering) return { kind: "work" };
+    const s = this.sel;
+    if (this.view !== "graph" || s?.kind !== "commit" || s.other) return null;
+    const c = this.commits[this.index.get(s.sha)], detail = this.details.get(s.sha);
+    if (!c || detail?.loading || detail?.error || !detail?.files?.length || detail.files.length > FILES) return null;
+    return { kind: "commit", sha: c.sha, parent: c.parents[0] ?? null };
+  }
+
   publishList(cx) {
-    const root = this.view === "work" && !this.filtering && this.context === this.key() ? this.root : null;
-    const next = root ? { root, on: this.on ?? null, wsl: this.wsl ?? null } : null;
+    const source = this.root && this.context === this.key() && this.listSource();
+    const next = source ? { root: this.root, on: this.on ?? null, wsl: this.wsl ?? null, ...source } : null;
     const key = JSON.stringify(next);
     if (this.listKey === key) return;
     this.listKey = key;
     this.after(cx, () => {
-      if (this.listKey === key && JSON.stringify(shared(WORK_LIST) ?? null) !== key) setShared(WORK_LIST, next);
+      if (this.listKey === key && JSON.stringify(shared(SIDEBAR_LIST) ?? null) !== key) setShared(SIDEBAR_LIST, next);
     });
   }
 

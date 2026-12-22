@@ -7,7 +7,7 @@ import * as review from "../mods/git-diff/review.js";
 import * as workflow from "../mods/git-diff/workflow.js";
 
 const src = name => new URL("../mods/git-diff/" + name + ".js", import.meta.url);
-const { hasWorkList, WORK_LIST } = functionsFrom(src("navigation"), {}, ["hasWorkList", "WORK_LIST"]);
+const { hasSidebarList, SIDEBAR_LIST } = functionsFrom(src("navigation"), {}, ["hasSidebarList", "SIDEBAR_LIST"]);
 const { graphLayout } = functionsFrom(src("graph-view"), { DISPLAY_LANES: 48 }, ["graphLayout"]);
 
 function fixture() {
@@ -38,7 +38,7 @@ function fixture() {
   const elements = { div: element, h_flex: element, v_flex: element, svg: element, image: element };
   const fileRows = functionsFrom(src("file-row"), elements, ["fileLabel", "lineCounts"]);
   const panel = view(src("source-control"), {
-    ...elements, ...workflow, ...fileRows, git, WORK_LIST, checking: () => false,
+    ...elements, ...workflow, ...fileRows, git, SIDEBAR_LIST, checking: () => false, settings: () => ({}),
     shared: key => data.get(key), setShared: (key, value) => data.set(key, value),
     fileIcon: () => null, isLight: () => false, Scrollbar: { vertical: element },
     Textarea: { new: element }, Input: { new: element },
@@ -60,7 +60,7 @@ function fixture() {
     panel.head({});
     panel.work({});
   };
-  return { panel, nodes, labels, textNodes, fileRows, data, requests, draw, settle, cx };
+  return { panel, nodes, labels, textNodes, fileRows, data, requests, draw, settle, cx, elements };
 }
 
 test("sidebar file labels stay readable beside hover actions without resizing the review list", () => {
@@ -171,14 +171,19 @@ test("the compact Git header can expose remote commands without starting a sync"
   assert.equal(requests[0].op, "fetch");
 });
 
-test("only a visible, unfiltered working tree from the same checkout replaces the review list", async () => {
-  const { panel, settle, cx, data } = fixture();
+function gitLayout() {
   const tree = JSON.parse(readFileSync(new URL("../layouts/loopy.json", import.meta.url)));
   const side = tree.children.find(n => n.id === "sidebar");
   const stack = side.children.find(n => n.id === "panel-body");
   stack.active = "git";
+  return { tree, side, stack };
+}
+
+test("only a visible, unfiltered working tree from the same checkout replaces the review list", async () => {
+  const { panel, settle, cx, data } = fixture();
+  const { tree, side, stack } = gitLayout();
   const req = { root: "/repo", source: { kind: "work" } };
-  const matches = (request = req, wsl = "Ubuntu") => hasWorkList(tree, data.get(WORK_LIST), request, wsl);
+  const matches = (request = req, wsl = "Ubuntu") => hasSidebarList(tree, data.get(SIDEBAR_LIST), request, wsl);
   const publish = async () => { panel.publishList(cx); await settle(); };
   await publish();
   assert.equal(matches(), true);
@@ -199,6 +204,57 @@ test("only a visible, unfiltered working tree from the same checkout replaces th
   panel.view = "graph";
   await publish();
   assert.equal(matches(), false);
+});
+
+test("opening a Graph file reuses the visible list for that commit and parent only", async () => {
+  const { panel, nodes, data, settle, cx, elements } = fixture();
+  const { tree, side } = gitLayout();
+  const sha = "a".repeat(40), parent = "b".repeat(40), other = "c".repeat(40);
+  const files = ["docs/guide.md", "src/main.js", "tests/main.test.mjs"].map(path => ({ path, mark: "M" }));
+  panel.view = "graph";
+  panel.commits = [{ sha, parents: [parent, other], subject: "Update guide", time: 1 }];
+  panel.index.set(sha, 0);
+  panel.sel = { kind: "commit", sha };
+  panel.details.set(sha, { files });
+  const viewer = view(src("main"), {
+    ...elements, review, hasSidebarList, SIDEBAR_LIST, layout: () => tree, shared: key => data.get(key),
+    settings: () => ({ wsl: "Ubuntu" }), panes: () => [], theme: () => ({}), localStorage: { setItem() {} },
+  });
+  Object.assign(viewer, { size: { width: 1100 }, pending: {}, viewed: {}, handle: { focus() {} },
+    watch() {}, lists() { this.groups = [{ files }]; }, bar() {}, list() {}, table() {} });
+  panel.pane = (_, req) => viewer.take(req, cx);
+  const width = async () => {
+    panel.publishList(cx);
+    await settle();
+    viewer.render(cx);
+    return viewer.diffWidth();
+  };
+  panel.detail({});
+  nodes.get("git-c-0").on_click({}, cx);
+  assert.equal(viewer.want.path, files[0].path);
+  assert.equal(await width(), 1100);
+  nodes.get("gd-toggle-list").on_click({}, cx);
+  assert.equal(await width(), 850);
+  nodes.get("git-c-1").on_click({}, cx);
+  assert.equal(await width(), 850);
+  viewer.take({ root: panel.root, source: { kind: "commit", sha, parent: other } }, cx);
+  assert.equal(await width(), 850);
+  nodes.get("git-c-0").on_click({}, cx);
+  assert.equal(await width(), 1100);
+  side.hidden = true;
+  assert.equal(await width(), 850);
+  side.hidden = false;
+  viewer.take({ root: panel.root, source: { kind: "commit", sha: other, parent } }, cx);
+  assert.equal(await width(), 850);
+  nodes.get("git-c-0").on_click({}, cx);
+  assert.equal(await width(), 1100);
+  panel.sel.other = other;
+  assert.equal(await width(), 850);
+  delete panel.sel.other;
+  panel.details.set(sha, { loading: true });
+  assert.equal(await width(), 850);
+  panel.details.set(sha, { files: Array(301).fill(files[0]) });
+  assert.equal(await width(), 850);
 });
 
 test("manually opening both file lists leaves the standalone review preference alone", () => {
