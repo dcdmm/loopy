@@ -54,7 +54,7 @@ def project(cwd):
     return root
 
 
-def inventory(home, agents, *, versions=None):
+def inventory(home, agents, *, versions=None, previous=None):
     for agent in agents:
         try:
             if agent == "codex":
@@ -66,24 +66,38 @@ def inventory(home, agents, *, versions=None):
             # if there is also a legacy JSONL rollout.
             threads = {r["id"]: r for r in codex_store.records(home)} if agent == "codex" else {}
             paired = set()
-            paths = agy_store.candidates(home) if agent == "agy" else json_store.candidates(agent, home)
-            for path in paths:
+            paths = agy_store.candidates(home) if agent == "agy" else json_store.entries(agent, home)
+            for entry in paths:
                 try:
-                    info = path.lstat()
+                    if agent == "agy":
+                        name, info = str(entry), entry.lstat()
+                    else:
+                        name = entry.path
+                        # Windows supplies size and time with the directory
+                        # listing, but a snapshot comparison also needs file IDs.
+                        info = (os.lstat(name) if os.name == "nt" and versions
+                                else entry.stat(follow_symlinks=False))
                     if (not stat.S_ISREG(info.st_mode) or not info.st_size or
                             getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
                         continue
                     # UI requests use an opaque key. The path is always looked
                     # up again inside the selected agent's own session store.
-                    suffix = path.stem[-36:]
-                    if suffix in paired:
-                        continue
-                    sql = threads.pop(suffix, None) if threads else None
-                    if sql:
-                        paired.add(suffix)
+                    sql = None
+                    if threads or paired:
+                        suffix = entry.name.removesuffix(".jsonl")[-36:]
+                        if suffix in paired:
+                            continue
+                        sql = threads.pop(suffix, None)
+                        if sql:
+                            paired.add(suffix)
+                    old = previous.get((agent, name)) if previous and not sql else None
+                    path = old[3] if old else Path(name)
                     if versions and not sql and (agent, path) in versions:
                         versions[agent, path] = info
                     modified = sql["updated"] * 1000000 if sql else info.st_mtime_ns
+                    if old and old[0] == modified:
+                        yield old
+                        continue
                     token = "codex:" + sql["id"] if sql else str(path)
                     key = hashlib.sha256(os.fsencode(token)).hexdigest()[:32]
                     yield (modified, key, agent, path, sql)
@@ -94,6 +108,37 @@ def inventory(home, agents, *, versions=None):
                 yield (sql["updated"] * 1000000, key, agent, None, sql)
         except INVALID:
             continue
+
+
+class ListIndex:
+    """Reuse verified file rows and their order between requests from one panel."""
+    MAX_FILES = 16384
+    REBUILD = 120
+
+    def __init__(self):
+        self.files = {}
+        self.rows = self.ordered = None
+        self.until = 0
+
+    def collect(self, home, stores, versions):
+        now = time.monotonic()
+        if now >= self.until:
+            self.files.clear()
+            self.rows = self.ordered = None
+            self.until = now + self.REBUILD
+        rows = list(inventory(home, stores, versions=versions, previous=self.files))
+        if rows == self.rows:
+            return self.ordered
+        ordered = sorted(rows, key=lambda it: it[:2], reverse=True)
+        # SQL rows can contain prompts. Always project them afresh and
+        # retain only filesystem metadata for the last listing.
+        self.files = {}
+        self.rows = self.ordered = None
+        if len(rows) <= self.MAX_FILES:
+            self.files = {(row[2], str(row[3])): row for row in rows if row[4] is None}
+            if len(self.files) == len(rows):
+                self.rows, self.ordered = rows, ordered
+        return ordered
 
 
 def read(agent, path, sql, full=False, *, latest=False, delegation=False):
@@ -139,7 +184,7 @@ def list_stamp(entries, root, stores, limit, pins):
     return stamp.hexdigest()[:32]
 
 
-def scan(req, home, *, cache=None):
+def scan(req, home, *, cache=None, index=None):
     root = project(req.get("cwd")) if req.get("scope") == "project" else None
     if req.get("scope") == "project" and root is None:
         return {"error": "Select a local project first."}
@@ -166,10 +211,11 @@ def scan(req, home, *, cache=None):
     ordinary = 0
     rows = []
     more = None
-    # A large inventory is rebuilt once per request. Budget the actual
-    # message reads separately so a slow directory cannot force one row per process.
+    # Budget the actual message reads separately so a slow directory
+    # cannot force one row per process.
     versions = dict.fromkeys(cache.entries) if query and cache is not None else None
-    entries = sorted(inventory(home, stores, versions=versions), key=lambda it: it[:2], reverse=True)
+    entries = (index.collect(home, stores, versions) if index is not None else
+               sorted(inventory(home, stores, versions=versions), key=lambda it: it[:2], reverse=True))
     if versions:
         cache.validate(versions, stores)
         del versions

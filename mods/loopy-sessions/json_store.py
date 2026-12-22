@@ -55,7 +55,7 @@ def _walk(folder, depth):
                     if entry.name.endswith(".jsonl") and not entry.name.startswith(("agent-", ".")):
                         if entry.is_file(follow_symlinks=False) and (
                                 os.name != "nt" or not _reparse(entry.stat(follow_symlinks=False))):
-                            yield Path(entry.path)
+                            yield entry
                     elif depth and entry.is_dir(follow_symlinks=False) and _directory(Path(entry.path)):
                         yield from _walk(Path(entry.path), depth - 1)
                 except OSError:
@@ -64,7 +64,7 @@ def _walk(folder, depth):
         return
 
 
-def candidates(agent: str, home: Path):
+def entries(agent: str, home: Path):
     """Claude subagents are nested below <project>/<session>/subagents/."""
     if agent not in STORES:
         return
@@ -77,6 +77,11 @@ def candidates(agent: str, home: Path):
             yield from _walk(root, 3 if agent == "codex" else 1)
     except (OSError, RuntimeError):
         return
+
+
+def candidates(agent: str, home: Path):
+    for entry in entries(agent, home):
+        yield Path(entry.path)
 
 
 # A large tool result can occur between a marked request and its answer.

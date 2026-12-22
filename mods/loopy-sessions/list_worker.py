@@ -38,6 +38,7 @@ def serve(listener, home, address, idle=IDLE):
         import sessions
 
         cache = sessions.json_store.SearchCache()
+        index = sessions.ListIndex()
         conn.settimeout(idle)
         while True:
             raw = reader.readline(MAX_REQUEST + 1)
@@ -47,7 +48,7 @@ def serve(listener, home, address, idle=IDLE):
             if not isinstance(req, dict) or req.get("op") != "list":
                 return
             # Never dispatch resume, preview, or terminal identity checks here.
-            result = sessions.scan(req, home, cache=cache)
+            result = sessions.scan(req, home, cache=cache, index=index)
             data = json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode("ascii")
             if len(data) > MAX_REPLY:
                 return

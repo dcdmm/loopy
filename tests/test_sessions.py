@@ -238,6 +238,60 @@ class SessionRequests(unittest.TestCase):
             self.assertTrue(fresh["rows"])
             self.assertNotIn("stamp", fresh)
 
+    def test_list_index_reuses_only_unchanged_rows_and_detects_every_file_change(self):
+        index = sessions.ListIndex()
+        older, newest = self.pi(1), self.pi(2)
+        os.utime(older, (1700000000,) * 2)
+        os.utime(newest, (1700000001,) * 2)
+
+        def check(**options):
+            request = {"op": "list", "agent": "pi", **options}
+            result = sessions.scan(request, self.home, index=index)
+            self.assertEqual(result, sessions.request(request, self.home))
+            return result
+
+        initial = check()
+        saved = index.ordered
+        self.assertTrue(check(since=initial["stamp"])["unchanged"])
+        self.assertIs(index.ordered, saved)
+        self.assertIn("rows", check(since=initial["stamp"], limit=1))
+        with older.open("a", encoding="utf-8") as fp:
+            fp.write("\n" + json.dumps({"type": "message", "message": {"role": "assistant", "content": "new"}}))
+        os.utime(older, (1700000002,) * 2)
+        changed = check(since=initial["stamp"])
+        self.assertEqual(changed["rows"][0]["id"], sid(1))
+        self.assertIs(index.ordered[1], saved[0])
+        renamed = older.rename(older.with_name("renamed.jsonl"))
+        moved = check(since=changed["stamp"])
+        self.assertNotEqual(changed["rows"][0]["key"], moved["rows"][0]["key"])
+        renamed.unlink()
+        removed = check(since=moved["stamp"])
+        self.assertEqual(len(removed["rows"]), 1)
+        self.pi(3)
+        self.assertEqual(len(check(since=removed["stamp"])["rows"]), 2)
+        old = index.ordered
+        index.until = 0
+        check()
+        self.assertIsNot(index.ordered[0], old[0])
+        index.MAX_FILES = 1
+        index.until = 0
+        check()
+        self.assertEqual(index.files, {})
+        self.assertIsNone(index.ordered)
+
+    def test_index_never_reuses_body_data_on_a_same_timestamp_file_replacement(self):
+        index = sessions.ListIndex()
+        cache = sessions.json_store.SearchCache()
+        path = self.pi(texts=("prompt", "before"))
+        req = {"agent": "pi", "query": "before"}
+        self.assertTrue(sessions.scan(req, self.home, cache=cache, index=index)["rows"])
+        version = path.stat()
+        other = path.with_suffix(".new")
+        other.write_bytes(path.read_bytes().replace(b"before", b"latest"))
+        os.utime(other, ns=(version.st_atime_ns, version.st_mtime_ns))
+        os.replace(other, path)
+        self.assertFalse(sessions.scan(req, self.home, cache=cache, index=index)["rows"])
+
     def test_refresh_detects_old_edits_and_replacements_even_with_same_latest_time(self):
         empty = self.request(limit=1)["stamp"]
         old = self.pi(1)
@@ -261,11 +315,17 @@ class SessionRequests(unittest.TestCase):
             db.execute("INSERT INTO threads VALUES (?,?,?,?,?)", (sid(1), str(self.repo), "old", "first", 1720000000))
             db.commit()
             stamp = self.request(agent="codex")["stamp"]
+            index = sessions.ListIndex()
+            refresh = dict(agent="codex", since=stamp)
+            self.assertTrue(sessions.scan(refresh, self.home, index=index)["unchanged"])
             with patch.object(sessions, "read", side_effect=AssertionError("opened a session")):
                 self.assertTrue(self.request(agent="codex", since=stamp)["unchanged"])
             db.execute("UPDATE threads SET name='renamed'")
             db.commit()
         renamed = self.request(agent="codex", since=stamp)
+        self.assertEqual(sessions.scan(refresh, self.home, index=index), renamed)
+        self.assertFalse(index.files)
+        self.assertIsNone(index.ordered)
         self.assertEqual(renamed["rows"][0]["title"], "renamed")
         self.assertNotEqual(renamed["stamp"], stamp)
         self.assertFalse((store / "thread_history_1.sqlite").exists())
