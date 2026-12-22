@@ -1,0 +1,53 @@
+// Run by test_peer_core.py in its verified, disposable Herdr Core.
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { events, functionsFrom } from "../mod-view.mjs";
+
+const { HC_SESSION, HOME, HC_SOCKET, HC_TERMINAL_ID } = process.env;
+assert.match(HC_SESSION, /^loopy-test-[\w-]+$/);
+assert.equal(HOME, "/tmp/" + HC_SESSION);
+assert.equal(process.cwd(), HOME);
+assert.ok(!HC_SOCKET && !HC_TERMINAL_ID);
+
+const [codex, claude, pi, draft] = process.argv.slice(2);
+const roster = [codex, claude, pi].map(ref => {
+  const [address, agent, pid, created] = ref.split(".");
+  return { address, agent, pid: Number(pid), created: Number(created), status: "idle" };
+});
+const selected = [roster[0].address, roster[2].address];
+const sent = [], closed = [];
+const run = promisify(execFile);
+const mod = name => new URL("../../mods/loopy-sessions/" + name + ".js", import.meta.url);
+const { agents } = functionsFrom(mod("reader"), {}, ["agents"]);
+const { AgentMessage } = functionsFrom(mod("message"), {
+  agents, localTerminals: () => roster, window: () => ({ platform: "linux" }), settings: () => ({}),
+  checking: () => false, closeOverlay: id => closed.push(id), notify() {},
+  TextareaState: { new: () => ({ value: () => draft, on() {}, focus() {}, release() {} }) },
+  hc: async args => {
+    if (args[0] === "send") {
+      const address = args.at(-2);
+      sent.push(address);
+      assert.ok(selected.includes(address));
+      assert.deepEqual([...args], ["send", "--json", "--if", "idle", "--", address, draft]);
+    } else {
+      assert.equal(args[0], "get");
+    }
+    const { stdout } = await run("hc", args, { timeout: 12000 });
+    return { code: 0, stdout };
+  },
+}, ["AgentMessage"]);
+
+const { cx, settle } = events();
+const view = new AgentMessage({ overlay: "selection", agentMessage: { text: "original", source: "demo.js:1" } });
+assert.equal(view.options.length, 3);
+// Leave the middle terminal unchecked. Repeated submits must not duplicate a paste.
+view.choose(view.options[0], cx);
+view.choose(view.options[2], cx);
+assert.deepEqual(sent, []);
+view.send(cx);
+view.send(cx);
+await settle();
+assert.deepEqual(sent.sort(), selected.sort());
+assert.deepEqual(closed, ["selection"]);
+view.close();

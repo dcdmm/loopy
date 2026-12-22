@@ -9,7 +9,7 @@ const target = { address: "t7", key: "one", name: "review", agent: "codex", pid:
 
 function dialog(options = {}) {
   const { cx, settle } = events();
-  const cli = [], reads = [], notices = [], closed = [], handlers = {}, clicks = new Map();
+  const cli = [], reads = [], notices = [], closed = [], labels = [], handlers = {}, clicks = new Map();
   const settings = { wsl: options.windows ? null : "Ubuntu" };
   const state = { text: "", focused: 0, released: 0 };
   const input = {
@@ -29,6 +29,7 @@ function dialog(options = {}) {
       if (method === "id") id = args[0];
       if (method === "when" && args[0]) args[1](el);
       if (method === "on_click") clicks.set(id, args[0]);
+      if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
       return el;
     } });
     return el;
@@ -54,7 +55,7 @@ function dialog(options = {}) {
         await Promise.resolve();
         return { code: 0, stdout: JSON.stringify(options.cores?.[args[2]] ?? core) };
       }
-      return options.send?.() ?? { code: 0, stdout: '{"turn":0,"started":true}' };
+      return options.send?.(args.at(-2)) ?? { code: 0, stdout: '{"turn":0,"started":true}' };
     },
     TextareaState: { new: opts => { state.text = opts.value ?? ""; return input; } },
     Textarea: { new: element }, div: element, image: element, svg: element, h_flex: element, v_flex: element,
@@ -62,13 +63,13 @@ function dialog(options = {}) {
   const view = new AgentMessage({ overlay: "sheet", agentMessage: options.message ?? {
     links: { t7: { key: target.key, agent: target.agent, id: target.id, cwd: target.cwd } },
   } });
-  const paint = () => { clicks.clear(); view.render({}); };
+  const paint = () => { clicks.clear(); labels.length = 0; view.render({}); };
   paint();
   if (!options.message) {
     clicks.get("message-to-t7")({}, cx);
     paint();
   }
-  return { view, term, terminals, running, core, state, settings, cli, reads, closed, notices, clicks, settle, paint,
+  return { view, term, terminals, running, core, state, settings, cli, reads, closed, notices, labels, clicks, settle, paint,
     type(text) { input.set_value(text); paint(); },
     submit(secondary = true) { handlers.submit({ secondary }, cx); },
     click(id) { clicks.get(id)({}, cx); },
@@ -226,7 +227,7 @@ test("a selection opens an editable draft, requires a target, and sends only the
     f.click("message-to-t7");
     f.type(message.text + "\n请审查");
     assert.ok(f.clicks.has("message-send"));
-    f.click("message-change"); f.paint();
+    f.click("message-to-t7"); f.paint();
     assert.ok(!f.clicks.has("message-send"));
     f.submit(); await f.settle();
     assert.deepEqual(f.cli, []);
@@ -273,10 +274,101 @@ test("identically named targets stay distinct and include the four supported loc
     f.core.address = address;
     f.core.status.app = app;
     f.core.foreground = { pid: 456, name, argv };
-    f.click("message-to-t7"); f.paint(); f.click("message-change"); f.paint();
+    f.click("message-to-t7"); f.paint(); f.click("message-to-t7"); f.paint();
     f.click("message-to-" + address); f.submit(); await f.settle();
     assert.deepEqual(f.cli.at(-1), ["send", "--json", "--if", "idle", "--", address, message.text]);
   }
+});
+
+function broadcast(send, windows = false, count = 4) {
+  const terminals = Array.from({ length: count }, (_, i) => {
+    const agent = ["codex", "pi", "claude", "agy"][i % 4];
+    return { name: "work", address: "t" + i, agent, created: 200 + i, pid: 300 + i, status: "idle",
+      foreground: { name: agent, pid: 400 + i } };
+  });
+  const cores = Object.fromEntries(terminals.map(t => [t.address, { ...t, state: "live",
+    foreground: { ...t.foreground }, created_ms: t.created, status: { app: t.agent, state: "idle" } }]));
+  const f = dialog({ message, windows, send, terminals, cores });
+  return { ...f, cores, sends: () => f.cli.filter(a => a[0] === "send"), toggle(i) {
+    f.click("message-to-t" + i); f.paint();
+  } };
+}
+
+test("multiple checked agents get the edited draft concurrently once, excluding unchecked rows", async () => {
+  for (const windows of [true, false]) {
+    let resolve;
+    const gate = new Promise(done => { resolve = done; });
+    const f = broadcast(id => id === "t0" ? gate : undefined, windows, 5);
+    f.toggle(0); f.toggle(1); f.toggle(2); f.toggle(1); f.toggle(4);
+    assert.ok(f.labels.includes("Send to 3"));
+    assert.deepEqual(f.cli, []);
+    f.type("请检查\r\n--demo 🎈");
+    f.click("message-send"); f.submit(); f.paint();
+    assert.equal(f.clicks.has("message-send"), false);
+    assert.equal(f.clicks.has("message-to-t1"), false);
+    await new Promise(done => setImmediate(done));
+    assert.deepEqual(f.sends().map(a => a.at(-2)), ["t0", "t2", "t4"]);
+    for (const args of f.sends())
+      assert.deepEqual(args, ["send", "--json", "--if", "idle", "--", args.at(-2), "请检查\n--demo 🎈"]);
+    assert.deepEqual(f.closed, []);
+    resolve({ code: 0, stdout: '{"turn":2,"started":true}' });
+    await f.settle(); f.submit(); await f.settle();
+    assert.equal(f.sends().length, 3);
+    assert.deepEqual(f.closed, ["sheet"]);
+    assert.equal(f.notices.length, 1);
+    assert.ok(!JSON.stringify(f.notices).includes("请检查"));
+  }
+});
+
+test("only definitively unsent recipients remain selected after a partial send", async () => {
+  let blocked = true;
+  const f = broadcast(id => {
+    if (id === "t1") throw Error("private");
+    if (id === "t2" && blocked) return { code: 1, stderr: '{"error":{"kind":"status_mismatch"}}' };
+    if (id === "t3") return { code: 0, stdout: '{"started":false,"turn":4}' };
+  });
+  for (const i of [0, 1, 2, 3]) f.toggle(i);
+  f.submit(); await f.settle(); f.paint();
+  assert.deepEqual(f.closed, []);
+  assert.ok(f.labels.includes("1 sent · 1 not sent · 2 unconfirmed"));
+  assert.ok(f.labels.includes("Retry"));
+  assert.ok(!JSON.stringify(f.labels).includes("private"));
+  for (const i of [0, 1, 3]) assert.ok(!f.clicks.has("message-to-t" + i));
+  assert.ok(f.clicks.has("message-to-t2"));
+  blocked = false;
+  f.submit(); await f.settle(); f.paint(); f.submit(); await f.settle();
+  assert.deepEqual(f.sends().map(a => a.at(-2)), ["t0", "t1", "t2", "t3", "t2"]);
+  assert.ok(!f.clicks.has("message-send"));
+  assert.ok(f.labels.includes("2 sent · 2 unconfirmed"));
+});
+
+test("offline, busy and replaced agents are skipped independently and verified again on retry", async () => {
+  const f = broadcast();
+  for (const i of [0, 1, 2, 3]) f.toggle(i);
+  f.cores.t1.status.state = "working";
+  f.cores.t2.foreground.pid++;
+  f.terminals.pop();
+  f.submit(); await f.settle(); f.paint();
+  assert.deepEqual(f.sends().map(a => a.at(-2)), ["t0"]);
+  assert.ok(f.labels.includes("1 sent · 3 not sent"));
+  f.cores.t1.status.state = "idle";
+  f.submit(); await f.settle();
+  assert.deepEqual(f.sends().map(a => a.at(-2)), ["t0", "t1"]);
+  assert.equal(f.state.text, message.text);
+});
+
+test("closing a large selection while sending leaves queued recipients untouched", async () => {
+  let resolve;
+  const gate = new Promise(done => { resolve = done; });
+  const f = broadcast(() => gate, false, 8);
+  for (let i = 0; i < 8; i++) f.toggle(i);
+  f.submit(); await new Promise(done => setImmediate(done));
+  assert.equal(f.sends().length, 4);
+  f.view.close();
+  resolve({ code: 0, stdout: '{"turn":2,"started":true}' });
+  await f.settle();
+  assert.equal(f.sends().length, 4);
+  assert.deepEqual(f.notices, []);
 });
 
 test("unconfirmed sends are never repeated and do not leak diagnostics or message text", async () => {

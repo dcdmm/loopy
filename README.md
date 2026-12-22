@@ -58,7 +58,7 @@ Windows 和 WSL 项目共用 `%USERPROFILE%\.config\herdr-app\loopy\settings.jso
 - 已识别的运行中会话会显示状态，单击即可定位。其他会话单击预览，双击或点 **Resume** 续聊。**History** 按日期分组，显示最近一条消息，支持 **Project** / **All**、Agent 筛选和标题、正文搜索。
 - **Recent** 和 **History** 打开时自动检查新会话和回复。滑动、右键操作时延后刷新，指针移出列表后再重排。搜索中、切走面板或最小化窗口时暂停自动检查。
 - **Recent → Running** 直接列出本机在线 Agent 和终端编号，尚无历史也可单击定位。
-- 在本地终端、文件编辑器或 Markdown 预览中选中文字，右键 **Add to Agent…**，选择当前环境的空闲 Agent，编辑草稿后点 **Send** 或按 `Ctrl+Enter` 发送。`Enter` 换行，最多 12,000 字符。终端程序接管鼠标时用 `Shift+右键`。
+- 在本地终端、文件编辑器或 Markdown 预览中选中文字，右键 **Add to Agent…**，勾选当前环境的一个或多个空闲 Agent，编辑草稿后点发送或按 `Ctrl+Enter`。每个会话收到相同正文，分别回复。部分失败时只保留明确未发送的勾选项。`Enter` 换行，最多 12,000 字符。终端程序接管鼠标时用 `Shift+右键`。
 - **跨会话委托** 在 **Sessions → Recent → Running** 右键发起方 A，选 **Delegate…**，选 B，写下任务并点 **Delegate**。例如“让 Pi 只读复核刚改的搜索逻辑，你核实后汇总”。若有已完成的回复，确认后点 **Continue**。结果回到 A。
 - 两端需在同一 Windows 或同一 WSL 发行版运行并保留本地会话记录。普通 Codex 由 Loopy 转交一轮 A → B → A，期间保持 Herdr 打开。直接调用协作工具的 Agent 需能执行 `hc`，按需确认工具权限。插件不监听普通终端输入。
 - 会话需 Python 3.9+。在 **Recent** 和 **History** 中划过会话或滚动列表，预览会跟随指针。移开后恢复原来的视图，点击才会跳转。Windows 和各 WSL 发行版分别显示，**All** 仅包含当前环境。长会话的搜索和预览有读取上限，点击右上角刷新可重读。

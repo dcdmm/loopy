@@ -61,7 +61,13 @@ def fixture(agent, session, scenario):
     print("\033[?2004h", end="", flush=True)
     report(agent, "idle")
     publish(home / f"{agent}.json", os.environ["HC_TERMINAL_ID"])
-    if agent == "codex" and scenario == "direct":
+    if scenario == "multi":
+        message = receive()
+        report(agent, "working")
+        publish(home / f"{agent}.inbox", message)
+        time.sleep(0.15)
+        report(agent, "done")
+    elif agent == "codex" and scenario == "direct":
         for action in ("list", "send", "ask"):
             request = home / f"{action}.request"
             wait_for(request.exists, 60)
@@ -213,6 +219,26 @@ class PeerCoreTest(unittest.TestCase):
         self.assertIn("[Loopy result from pi " + target.split(".")[0] + "]", returned)
         self.assertIn(answer, returned)
         self.assertNotIn(question, returned)
+
+    def test_add_to_agent_delivers_the_same_draft_only_to_selected_terminals(self):
+        node = shutil.which("node")
+        self.assertIsNotNone(node, "Install Node.js to run the multi-recipient test")
+        refs = [self.launch(agent, "multi") for agent in ("codex", "claude", "pi")]
+        addresses = [ref.split(".")[0] for ref in refs]
+        self.assertEqual(len(set(addresses)), 3)
+        untouched = self.idle(addresses[1])
+        draft = "--检查 $HOME && 你好\n只读复核 ✅ " + uuid.uuid4().hex
+        self.verify_core()
+        run = subprocess.run([node, HERE.parent / "helpers/peer-multi.mjs", *refs, draft],
+                             cwd=self.home, env=self.env, stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=45)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        for agent in ("codex", "pi"):
+            inbox = self.home / f"{agent}.inbox"
+            wait_for(inbox.exists)
+            self.assertEqual(json.loads(inbox.read_text()), draft)
+        self.assertFalse((self.home / "claude.inbox").exists())
+        self.assertEqual(self.idle(addresses[1])["turn"], untouched["turn"])
 
 
 if __name__ == "__main__":
