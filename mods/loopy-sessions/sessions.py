@@ -306,7 +306,7 @@ def _scan(req, home, cache, index, interrupted):
     # intact so later pages (e.g. Done) can still visit the intervening rows.
     wanted = req.get("pinned")
     pins = {k for k in wanted if isinstance(k, str)} if (
-        isinstance(wanted, list) and not (before or root or query)) else set()
+        isinstance(wanted, list) and not (before or query)) else set()
     ordinary = 0
     rows = []
     more = None

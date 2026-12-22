@@ -35,17 +35,19 @@ function elapsed(updated, now = Date.now()) {
   return months[date.getMonth()] + " " + date.getDate();
 }
 
-function grouped(items, now = new Date()) {
+function grouped(items, now = new Date(), folded = new Set()) {
   const rows = [], today = day(now);
-  let previous;
+  let heading;
   for (const item of items) {
     const date = new Date(item.updated), age = today - day(date);
     const group = age <= 0 ? "Today" : age === 1 ? "Yesterday" : age < 7 ? "Previous 7 days"
       : months[date.getMonth()] + " " + date.getFullYear();
-    if (group !== previous) {
-      rows.push({ key: "group-" + group, group });
-      previous = group;
+    if (group !== heading?.group) {
+      heading = { key: "group-" + group, group, count: 0 };
+      rows.push(heading);
     }
+    heading.count++;
+    if (folded.has(heading.key)) continue;
     const when = age <= 1 ? pad(date.getHours()) + ":" + pad(date.getMinutes())
       : months[date.getMonth()] + " " + date.getDate();
     rows.push({ ...item, when });
@@ -113,6 +115,8 @@ export default class Sessions extends View {
     this.rows = [];
     this.mode = "recent";
     this.scope = "project";
+    this.recentScope = "all";
+    this.folded = new Set();
     this.agent = null;
     this.generation = 0;
     this.live = new Map();
@@ -167,6 +171,7 @@ export default class Sessions extends View {
     this.pressed = this.prefetch = this.warmJump = null;
     this.preview = this.click = this.more = this.error = this.menu = null;
     this.doneOpen = false;
+    this.folded.clear();
     this.expanded = this.picker = this.loading = false;
   }
 
@@ -243,12 +248,25 @@ export default class Sessions extends View {
     });
   }
 
+  listScope() {
+    return !this.where.cwd ? "all" : this.mode === "recent" ? this.recentScope : this.scope;
+  }
+
+  // Terminals without history have no row from the project-filtered reader.
+  inProject(cwd) {
+    if (this.listScope() === "all") return true;
+    if (!cwd) return false;
+    const normalize = p => (this.where.windows ? p.replaceAll("\\", "/").toLowerCase() : p).replace(/\/+$/, "");
+    const base = normalize(this.root || this.where.cwd), path = normalize(cwd);
+    return path === base || path.startsWith(base + "/");
+  }
+
   // Recent used to include active rows anywhere in the first 100 results.
   // Read beyond the small first page only if a verified row is actually missing.
   needLive() {
     return this.mode === "recent" && !this.query && this.more && this.items.length < 100 &&
       Object.values(this.watch?.running || {}).some(match =>
-        (!this.agent || match.agent === this.agent) &&
+        (!this.agent || match.agent === this.agent) && this.inProject(match.cwd) &&
         !this.items.some(row => sessionId(row) === sessionId(match)));
   }
 
@@ -261,7 +279,8 @@ export default class Sessions extends View {
       const terminal = this.live.get(row.key);
       if (terminal?.agent === row.agent && !linked.has(terminal.address)) linked.set(terminal.address, row);
     }
-    return terminals.filter(t => eligible(t) && (!this.agent || t.agent === this.agent)).map(t => {
+    return terminals.filter(t => eligible(t) && (!this.agent || t.agent === this.agent) &&
+      (linked.has(t.address) || this.inProject(t.cwd))).map(t => {
       if (linked.has(t.address)) return linked.get(t.address);
       return { key: ["terminal", t.agent, t.address, t.created, t.pid, t.foreground?.pid].join("-"), terminal: t,
         agent: t.agent, title: t.name || t.title || agents[t.agent].label, cwd: t.cwd || "" };
@@ -272,7 +291,7 @@ export default class Sessions extends View {
     this.needRecent = false;
     const watch = this.watch;
     this.live = liveRows(this.items, watch?.terminals || [], watch?.running || {}, this.where.windows);
-    if (this.mode === "history") this.rows = grouped(this.items);
+    if (this.mode === "history") this.rows = grouped(this.items, new Date(), this.folded);
     else if (this.query) this.rows = this.items;
     else {
       const running = this.runningRows(watch?.terminals || []);
@@ -290,23 +309,31 @@ export default class Sessions extends View {
       if (this.restored.size) recent.sort((a, b) => at(b) - at(a));
       // A restored conversation may be older than the first disk page.
       const last = recent[RECENT_LIMIT - 1];
-      this.needRecent = !last || [...this.restored].some(([id, time]) =>
+      this.needRecent = !last || this.listScope() === "all" && [...this.restored].some(([id, time]) =>
         time >= at(last) && (!this.agent || id.startsWith(this.agent + "/")) &&
         !recent.some(row => sessionId(row) === id));
       // Count live conversations toward the same first page budget. Do
       // not fetch a whole extra page just to replace a row moved above.
-      this.rows = recent.filter((item, i) => (i < RECENT_LIMIT || this.live.has(item.key)) && !linked.has(sessionId(item)));
+      const latest = recent.filter((item, i) => (i < RECENT_LIMIT || this.live.has(item.key)) && !linked.has(sessionId(item)));
+      this.rows = [];
+      const section = (key, group, items) => {
+        if (!items.length) return;
+        this.rows.push({ key, group, count: items.length });
+        if (!this.folded.has(key)) this.rows.push(...items);
+      };
       if (running.length || pinned.size) {
         const top = [...this.pinned.keys()].reverse().map(id => pinned.get(id)).filter(Boolean);
-        this.rows = [...(running.length ? [{ key: "running", group: "Running" }, ...running] : []),
-          ...(top.length ? [{ key: "pinned", group: "Pinned" }, ...top] : []),
-          ...(this.rows.length ? [{ key: "recent", group: "Recent" }] : []), ...this.rows];
-      }
+        section("pinned", "Pinned", top);
+        section("recent", "Recent", latest);
+        section("running", "Running", running);
+      } else this.rows = latest;
       const count = this.more ? [...this.done].filter(id => !linked.has(id) && (!this.agent || id.startsWith(this.agent + "/"))).length
         : archived.length;
       this.missingDone = count > archived.length;
       if (count) {
-        this.rows.push({ key: "done", group: "Done", count });
+        // Unloaded archives may belong to other projects. Don't present a
+        // global count as the number in the current project.
+        this.rows.push({ key: "done", group: "Done", count: this.missingDone && this.listScope() === "project" ? null : count });
         if (this.doneOpen) this.rows.push(...archived);
       }
     }
@@ -344,6 +371,8 @@ export default class Sessions extends View {
     this.done = done;
     this.restored = restored;
     this.pinned = pinned;
+    if (pinned.has(id)) this.folded.delete("pinned");
+    if (restore || !pinned.has(id) && action === "pin") this.folded.delete("recent");
     this.resetRefresh();
     this.recentPage = null;
     this.error = this.preview = this.click = null;
@@ -364,6 +393,7 @@ export default class Sessions extends View {
     this.live.clear();
     this.scroll.scroll_to_item(0);
     this.query = this.input.value().trim();
+    this.root = null;
     if (this.mode === "history" && !this.query) {
       const key = this.historyKey();
       const page = this.historyPages.get(key);
@@ -385,16 +415,15 @@ export default class Sessions extends View {
       }
       this.historyPages.delete(key);
     }
-    // Recent spans projects. Never reuse a project search, a preview or a
-    // live identity, and keep the launch checks tied to the new location.
+    // Only the all-projects Recent page can be shared across locations.
     const cached = this.recentPage;
     if (this.mode === "recent" && !this.query && cached?.host === this.storageKey &&
-        cached.agent === this.agent && Date.now() - cached.at < 3000) {
+        cached.project === this.recentProject() && cached.agent === this.agent && Date.now() - cached.at < 3000) {
       this.items = cached.items.slice();
       this.more = cached.more;
       this.auto.stamp = cached.stamp;
       this.extended = cached.extended;
-      this.root = null;
+      this.root = cached.root;
       this.rebuild();
       if (this.more && (this.needRecent || this.needLive())) this.load(cx);
       return;
@@ -417,7 +446,7 @@ export default class Sessions extends View {
 
   listRequest(before, loaded = 0) {
     const where = this.where;
-    const scope = this.mode === "history" && where.cwd ? this.scope : "all";
+    const scope = this.listScope();
     const args = { op: "list", cwd: where.cwd, scope, agent: this.agent, query: this.query, before };
     if (this.query) {
       const q = this.query.toLowerCase();
@@ -433,8 +462,13 @@ export default class Sessions extends View {
     return args;
   }
 
+  recentProject() {
+    return this.listScope() === "project" ? this.where.key : null;
+  }
+
   cacheRecent() {
     this.recentPage = this.items.length > 120 ? null : { items: this.items.slice(), more: this.more,
+      project: this.recentProject(), root: this.root,
       host: this.storageKey, agent: this.agent, at: Date.now(), stamp: this.auto.stamp, extended: this.extended };
   }
 
@@ -827,19 +861,21 @@ export default class Sessions extends View {
     this.cancelHover();
     const press = this.pressed;
     this.pressed = null;
-    if (key === "done") {
-      this.doneOpen = !this.doneOpen;
+    const row = this.rows.find(item => item.key === key);
+    if (!row || this.starting) return;
+    if (row.group) {
+      if (key === "done") this.doneOpen = !this.doneOpen;
+      else if (!this.folded.delete(key)) this.folded.add(key);
       this.preview = this.menu = this.click = null;
       this.rebuild();
-      if (this.doneOpen) {
+      if (key === "done" && this.doneOpen) {
         this.scroll.scroll_to_item(this.rows.findIndex(r => r.key === "done"));
         if (this.more && this.missingDone && !this.loading) this.load(cx);
       }
+      if (this.mode === "history") this.queueMessages(cx);
       cx.notify();
       return;
     }
-    const row = this.rows.find(item => item.key === key);
-    if (!row || row.group || this.starting) return;
     if (row.terminal) {
       if (!this.current(this.generation)) return;
       this.preview = this.click = this.error = null;
@@ -924,17 +960,24 @@ export default class Sessions extends View {
   }
 
   header(t) {
-    const scope = (value, label) => button(t, "sessions-" + value, label, cx => {
-      if (value === this.scope) return;
-      this.scope = value;
-      this.search(cx);
-      cx.notify();
-    }, value === this.scope);
-    return h_flex().pl(12).pr(6).h(35).flex_none().items_center().gap(2)
+    const project = this.listScope() === "project", next = project ? "all" : "project";
+    const path = this.root || this.where.cwd || "";
+    const label = project ? path.split(/[\\/]/).filter(Boolean).pop() || path : "All projects";
+    return h_flex().pl(12).pr(6).h(32).flex_none().items_center().gap(2)
       .child(div().font_semibold().text_size(13).child("Sessions"))
       .child(div().flex_1())
-      .when(this.mode === "history" && !!this.where.cwd && !this.expanded, el =>
-        el.child(scope("project", "Project")).child(scope("all", "All")))
+      .when(!!this.where.cwd && !this.expanded, el => el.child(
+        h_flex().id(this.mode === "recent" ? "sessions-scope" : "sessions-" + next)
+          .h(24).min_w(0).max_w("55%").px(5).gap(5).items_center().rounded(4).cursor_pointer()
+          .text_size(12).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+          .tooltip(project ? path + " · Show all projects" : "Show current project · " + path)
+          .on_click((_e, cx) => {
+            if (this.mode === "recent") this.recentScope = next;
+            else this.scope = next;
+            this.search(cx);
+            cx.notify();
+          })
+          .child(icon("folder", 14)).child(div().min_w(0).truncate().child(label)).child(icon("chevron-down", 11))))
       .child(button(t, "refresh-sessions", svg("frame/settings/refresh.svg").size(14), cx => {
         this.historyPages.clear();
         this.reader.close();
@@ -945,8 +988,8 @@ export default class Sessions extends View {
   filters(t) {
     const tab = (mode, label) => {
       const selected = this.mode === mode;
-      return h_flex().id("sessions-" + mode).h(31).px(3).items_center().cursor_pointer()
-        .text_size(13).text_color(selected ? t.foreground : t.dim)
+      return h_flex().id("sessions-" + mode).h(30).px(3).items_center().cursor_pointer()
+        .text_size(13).text_color(selected ? t.foreground : t.muted)
         .hover(s => s.text_color(t.foreground))
         .when(selected, el => el.font_semibold().border_b(2).border_color(t.accent))
         .on_click((_e, cx) => {
@@ -956,8 +999,8 @@ export default class Sessions extends View {
           cx.notify();
         }).child(label);
     };
-    return v_flex().flex_none().px(10).gap(5).pb(4)
-      .child(h_flex().h(30).items_center().px(8).gap(7).rounded(5).bg(t.background)
+    return v_flex().flex_none().px(10).gap(4).pb(4)
+      .child(h_flex().h(28).items_center().px(8).gap(7).rounded(5).bg(t.background)
         .border_1().border_color(t.input)
         .child(icon("search", 16).text_color(t.dim))
         .child(Input.new(this.input).flex_1().min_w(0).text_size(14).text_color(t.foreground))
@@ -982,14 +1025,15 @@ export default class Sessions extends View {
   }
 
   row(t, row) {
-    if (row.key === "done") return h_flex().h(GROUP_HEIGHT).items_center().gap(6).px(9).rounded(4)
-      .cursor_pointer().text_size(13).text_color(t.muted).hover(s => s.bg(t.hover))
-      .child(icon(this.doneOpen ? "chevron-down" : "chevron-right", 12))
-      .child(div().flex_1().child("Done")).child(div().text_color(t.dim).child(String(row.count)));
-    if (row.group) return h_flex().h(GROUP_HEIGHT).items_center().px(10).gap(9)
-      .child(div().text_size(13).text_color(t.muted).font_semibold().child(row.group))
-      .child(div().flex_1().h(1).bg(t.border));
-    const active = (this.menu?.row.key || this.hoverKey || this.starting || this.preview?.row.key) === row.key;
+    if (row.group) {
+      const closed = row.key === "done" ? !this.doneOpen : this.folded.has(row.key);
+      return h_flex().h(GROUP_HEIGHT).items_center().gap(5).px(7).rounded(4)
+        .cursor_pointer().text_size(13).text_color(t.muted).hover(s => s.bg(t.hover))
+        .child(icon(closed ? "chevron-right" : "chevron-down", 12))
+        .child(div().font_semibold().child(row.group))
+        .when(row.count != null, el => el.child(div().text_size(12).child(String(row.count))));
+    }
+    const active = (this.menu?.row.key || this.starting || this.preview?.row.key) === row.key;
     const live = row.terminal || this.live.get(row.key);
     const folder = row.cwd.split(/[\\/]/).filter(Boolean).pop() || row.cwd;
     const history = this.mode === "history";
@@ -997,10 +1041,12 @@ export default class Sessions extends View {
     const flags = !row.terminal && (history || !!this.query || running);
     const last = this.snippets.get(row.key);
     const summary = row.match || (last ? (last.role === "user" ? "You · " : "") + last.text : "");
-    return h_flex().h(history ? HISTORY_HEIGHT : ROW_HEIGHT).w_full().items_center().px(10).gap(9).rounded(5).cursor_pointer()
-      .when(active, el => el.relative().bg(t.raised)
-        .child(div().absolute().left(0).top(7).bottom(7).w(2).rounded(1).bg(t.accent)))
-      .hover(s => s.bg(t.hover))
+    const subtitle = history ? agents[row.agent].label + " · " + folder :
+      row.match || (summary && this.listScope() === "all" ? folder + " · " + summary : summary || folder);
+    return h_flex().h(history ? HISTORY_HEIGHT : ROW_HEIGHT).w_full().items_center().px(8).gap(6).rounded(5).cursor_pointer()
+      .when(active, el => el.relative().bg(t.list_selection ?? t.selected)
+        .child(div().absolute().left(0).top(2).bottom(2).w(2).rounded(1).bg(t.accent)))
+      .when(!active, el => el.hover(s => s.bg(t.hover)))
       .child(h_flex().size(19).items_center().justify_center().flex_none()
         .when(history, el => el.self_start().mt(7)).child(logo(row.agent, t)))
       .child(v_flex().flex_1().min_w(0).gap(2)
@@ -1011,11 +1057,10 @@ export default class Sessions extends View {
             el => el.child(icon("check", 12).text_color(t.dim)))
           .when(flags && this.pinned.has(sessionId(row)),
             el => el.child(icon("pin", 12).text_color(t.muted)))
-          .child(div().flex_none().text_size(12).text_color(t.dim).child(running ? live.address : row.when || elapsed(row.updated)))
+          .child(div().flex_none().text_size(12).text_color(t.muted).child(running ? live.address : row.when || elapsed(row.updated)))
           .when(!!live, el => el.child(indicator(t, live.status))))
         .when(history, el => el.child(div().h(18).truncate().text_size(13).line_height("18px").text_color(t.muted).child(summary)))
-        .child(div().truncate().text_size(12).line_height("16px").text_color(history ? t.dim : t.muted)
-          .child(history ? agents[row.agent].label + " · " + folder : row.match || folder)));
+        .child(div().truncate().text_size(12).line_height("16px").text_color(history ? t.dim : t.muted).child(subtitle)));
   }
 
   contextMenu(t) {

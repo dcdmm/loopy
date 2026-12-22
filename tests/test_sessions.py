@@ -292,6 +292,8 @@ class SessionRequests(unittest.TestCase):
             page = self.request(limit=12, pinned=wanted)
             self.assertEqual(read.call_count, 14)
         self.assertEqual(page["rows"], [*all_rows[:13], old])
+        scoped = self.request(limit=12, pinned=wanted, scope="project", cwd=str(self.sub))
+        self.assertEqual(scoped["rows"], page["rows"])
         self.assertEqual(self.request(before=page["before"])["rows"], all_rows[13:])
         self.assertEqual(self.request(limit=2, pinned=wanted, query="你好")["rows"], all_rows[:2])
         self.assertEqual(self.request(pinned=wanted, agent="claude")["rows"], [])

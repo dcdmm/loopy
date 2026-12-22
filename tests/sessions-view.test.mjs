@@ -588,6 +588,52 @@ test("the small Recent page is reused across projects, bypassed by refresh and r
 const liveTerminal = { address: "t1", pid: 77, agent: "codex", status: "working", foreground: { pid: 99 } };
 const running = { t1: { agent: first.agent, id: first.id } };
 
+test("Recent scopes its cache and unlinked terminals to a project without changing History", async () => {
+  const f = fixture(req => req.op === "list" && req.scope === "project"
+    ? { root: req.cwd, rows: [{ ...first, cwd: req.cwd }] } : undefined);
+  f.terminals.push({ ...liveTerminal, created: 300, cwd: "/project/sub" },
+    { ...liveTerminal, created: 301, address: "t2", cwd: "/project-other" });
+  const addresses = () => Array.from(f.mod.rows.filter(r => r.terminal), r => r.terminal.address);
+  f.paint(); await f.settle(); f.paint();
+  assert.deepEqual(addresses(), ["t1", "t2"]);
+  f.click("sessions-scope"); await f.settle(); f.paint();
+  assert.deepEqual(addresses(), ["t1"]);
+  assert.equal(f.mod.items.length, 1);
+  f.move({ key: "sibling", wsl: "Ubuntu", cwd: "/project-other" }); f.paint();
+  assert.equal(f.mod.items.length, 0);
+  await f.settle(); f.paint();
+  assert.equal(f.mod.items[0].cwd, "/project-other");
+  assert.deepEqual(addresses(), ["t2"]);
+  f.click("sessions-history"); await f.settle(); f.paint();
+  f.click("sessions-all"); await f.settle(); f.paint();
+  f.click("sessions-recent"); await f.settle(); f.paint();
+  assert.deepEqual(addresses(), ["t2"]);
+  f.click("sessions-scope"); await f.settle();
+  assert.deepEqual(addresses(), ["t1", "t2"]);
+  f.mod.close();
+});
+
+test("folding a group preserves its count and the virtual list's hit targets", async () => {
+  const f = fixture();
+  f.paint(); await f.settle(); f.paint();
+  f.right("one"); f.click("session-pin");
+  const keys = () => Array.from(f.mod.rows, r => r.key);
+  f.pick("pinned"); f.paint();
+  assert.deepEqual(keys(), ["pinned", "recent", "two"]);
+  assert.equal(f.mod.rows[0].count, 1);
+  f.hover(70); assert.equal(f.mod.hoverKey, "two");
+  f.pick("pinned"); f.paint();
+  assert.deepEqual(keys(), ["pinned", "one", "recent", "two"]);
+  assert.equal(f.requests.length, 1);
+  f.click("sessions-history"); await f.settle(); f.paint();
+  f.pick("group-Today"); f.paint();
+  assert.deepEqual(keys(), ["group-Today"]);
+  assert.equal(f.mod.rows[0].count, 2);
+  f.pick("group-Today"); f.paint();
+  assert.deepEqual(keys(), ["group-Today", "one", "two"]);
+  f.mod.close();
+});
+
 test("Running without history offers only Delegate and binds it to the clicked terminal", async () => {
   for (const where of [{ key: "wsl", wsl: "Ubuntu", cwd: "/work/app" },
     { key: "windows", windows: true, cwd: "C:\\work\\app" }]) {
@@ -632,16 +678,16 @@ test("Running deduplicates matched conversations and keeps preview, pin and arch
   const keys = () => Array.from(f.mod.rows, r => r.key);
   f.terminals.push({ ...liveTerminal, created: 300 });
   f.paint(); await f.settle(); f.paint();
-  assert.deepEqual(keys(), ["running", "one", "recent", "two"]);
+  assert.deepEqual(keys(), ["recent", "two", "running", "one"]);
   f.right("one"); f.click("session-preview"); await f.settle(); f.paint();
   assert.equal(f.mod.preview.row.id, first.id);
   f.right("one"); f.click("session-pin");
-  assert.deepEqual(keys(), ["running", "one", "recent", "two"]);
+  assert.deepEqual(keys(), ["recent", "two", "running", "one"]);
   const agent = f.terminals.pop(); f.paint();
   assert.deepEqual(keys(), ["pinned", "one", "recent", "two"]);
   f.terminals.push(agent); f.paint(); await f.settle(); f.paint();
   f.right("one"); f.click("session-toggle");
-  assert.deepEqual(keys(), ["running", "one", "recent", "two"]);
+  assert.deepEqual(keys(), ["recent", "two", "running", "one"]);
   f.terminals.pop(); f.paint();
   assert.deepEqual(keys(), ["two", "done"]);
   f.pick("done");
@@ -660,7 +706,7 @@ test("Running follows the agent filter and stays out of search, history and snip
   f.click("sessions-filter"); f.click("filter-pi");
   assert.deepEqual(addresses(), ["t2"]);
   await f.settle(); f.paint();
-  f.hover(120); f.expire(); await f.settle();
+  f.hover(45); f.expire(); await f.settle();
   assert.deepEqual(Array.from(f.requests.find(r => r.op === "latest").rows, r => r.id), ["second"]);
   f.input.set_value("hello"); f.expire(); await f.settle(); f.paint();
   assert.deepEqual(addresses(), []);
