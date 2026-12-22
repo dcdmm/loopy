@@ -1,6 +1,6 @@
 // A single stack keeps the views alive when switching tools. The rail
 // stays outside the sidebar so it can always reopen a collapsed view.
-import { div, image, svg } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, checking, keys, layout, nextCommand, openOverlay, run, settings, shared, setShared, spaces, updates, window } from "herdr";
 import { icon } from "./card.js";
@@ -68,10 +68,11 @@ export function paletteHeader(t) {
   const mac = window()?.platform === "macos";
   const hint = formatShortcut(keys().find(k => k.section === "global" && k.action === "app.palette")?.keys, mac);
   return h_flex().size_full().pt(11).pl(mac && !window()?.fullscreen ? 50 : 10).pr(10).items_center()
-    .child(h_flex().id("sidebar-palette").h(28).flex_1().min_w(0).items_center().px(9).gap(8).rounded(7)
-      .bg(t.hover).text_color(t.dim).hover(s => s.bg(t.selected).text_color(t.foreground)).cursor_pointer()
+    .child(h_flex().id("sidebar-palette").h(28).flex_1().min_w(0).items_center().px(9).gap(8).rounded(5)
+      .bg(t.surface).border_1().border_color(t.input).text_color(t.muted)
+      .hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run("app.palette"))
-      .child(image("frame/welcome/herdr.png").size(16).rounded(4).flex_none())
+      .child(icon("search", 16))
       .child(div().flex_1().min_w(0).truncate().text_size(14).child("Search or run"))
       .when(Boolean(hint), el => el.child(div().flex_none().text_size(12).child(hint))));
 }
@@ -108,7 +109,7 @@ export class ActivityBar {
         .accessibility_label(title).tooltip(title).cursor_pointer()
         .text_color(active ? t.foreground : t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
         .on_click(action).child(glyph)
-        .when(active, el => el.child(div().absolute().left(0).top(5).bottom(5).w(2).rounded(1).bg(t.accent)));
+        .when(active, el => el.bg(t.surface).child(div().absolute().left(0).top(5).bottom(5).w(2).rounded(1).bg(t.accent)));
     return v_flex().id("activity-bar").size_full().min_h(0).pt(window()?.platform === "macos" && !window()?.fullscreen ? 36 : 4)
       .pb(4).border_r(1).border_color(t.surface)
       .children(tools.map(({ id, glyph, label }) => {

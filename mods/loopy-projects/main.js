@@ -39,14 +39,21 @@ function programIcon(t, node, color) {
   return icon("terminal", 14).text_color(color ?? t.muted);
 }
 
-function indicator(t, state, count) {
+function indicator(t, state, count, showLabel = false) {
   const color = t[state] ?? t.dim;
   return h_flex().flex_none().items_center().justify_center().gap(3).text_size(12).text_color(color)
-    .when(state === "blocked", el => el.bg(color + "24").rounded(4).h(18).px(5).font_semibold().child("!"))
+    .when(state === "blocked", el => el.child(div().size(15).rounded_full().border_1().border_color(color)
+      .text_center().text_color(color).line_height("13px").font_semibold().child("!")))
     .when(state === "working", el => el.child(icon("spinner", 12).spin(900)))
     .when(state === "done", el => el.child(div().size(7).rounded_full().bg(color)))
     .when(state === "idle", el => el.child(div().size(7).rounded_full().border_1().border_color(color)))
-    .when(Boolean(count), el => el.child(String(count)));
+    .when(Boolean(count), el => el.child(String(count)))
+    .when(showLabel && state !== "idle", el => el.child(state === "done" ? "New reply" : titles[state]));
+}
+
+function selectedRow(el, t) {
+  return el.relative().bg(t.list_selection ?? t.selected)
+    .child(div().absolute().left(0).top(2).bottom(2).w(2).rounded(1).bg(t.accent));
 }
 
 export default class Projects extends View {
@@ -197,7 +204,7 @@ export default class Projects extends View {
       node.customIcon ? customMark(node.customIcon, 18) : null);
     const selected = (space.active && (!this.focus || closed)) || (closed && node.containsFocus);
     const base = h_flex().id(node.key).relative().items_center().flex_none().rounded(6).cursor_pointer()
-      .when(selected, el => el.bg(t.list_selection ?? t.selected))
+      .when(selected, el => selectedRow(el, t))
       .when(!selected, el => el.hover(s => s.bg(t.hover)))
       .on_mouse_down("right", (_e, cx) => {
         // Unmount even an already open card before the popup is created.
@@ -224,7 +231,7 @@ export default class Projects extends View {
       return h_flex().h(31).flex_none().justify_center().child(card(trigger));
     }
     const drag = this.drag, over = drag && drag.over === space.id && drag.id !== space.id;
-    const trigger = base.w_full().h(branch ? 45 : 31).pl(3 + depth * 16).pr(8).gap(4)
+    const trigger = base.w_full().h(branch ? 42 : 30).pl(3 + depth * 16).pr(8).gap(4)
       .when(drag?.id === space.id && drag.over !== space.id, el => el.opacity(0.55))
       .when(Boolean(over), el => el.child(div().absolute().left(0).right(0).h(2).bg(t.accent)
         .when(drag.index < node.index, e => e.bottom(0)).when(drag.index > node.index, e => e.top(0))))
@@ -243,7 +250,7 @@ export default class Projects extends View {
         .child(h_flex().items_center().gap(4)
           .child(this.projectName(t, space, name, space.active || selected))
           .when(Boolean(node.note), el => el.child(icon("file-text", 11).text_color(t.dim))))
-        .when(Boolean(branch), el => el.child(h_flex().gap(4).items_center().text_size(12).text_color(selected ? t.muted : t.dim)
+        .when(Boolean(branch), el => el.child(h_flex().gap(4).items_center().text_size(12).text_color(t.muted)
           .child(icon("git-branch", 11)).child(label(branch))
           .when(repo?.ahead > 0, row => row.child("↑" + repo.ahead))
           .when(repo?.behind > 0, row => row.child("↓" + repo.behind)))))
@@ -251,7 +258,7 @@ export default class Projects extends View {
       .when(counts.working > 0, el => el.child(this.badge(t, node, "working")))
       .when(!counts.blocked && !counts.working && counts.done > 0, el => el.child(this.badge(t, node, "done")))
       .when(closed && !counts.blocked && !counts.working && !counts.done, el => el.child(div().text_color(t.dim).text_size(12).child(String(counts.agents + counts.shells))));
-    return v_flex().h(branch ? 47 : 33).flex_none().justify_center().child(card(trigger));
+    return v_flex().h(branch ? 44 : 32).flex_none().justify_center().child(card(trigger));
   }
 
   cancelDrag(cx) {
@@ -265,9 +272,11 @@ export default class Projects extends View {
     const state = closed ? node.urgent : node.status;
     const subtitle = [node.program?.name, node.label, titles[state]].filter(Boolean);
     const pin = this.hover === node.key || node.pinned;
-    return h_flex().id(node.key).h(27).flex_none().items_center().rounded(5).gap(5).pr(9)
-      .pl(Math.min(depth * 16, Math.max(18, this.width - 150)))
-      .when(active, el => el.bg(t.list_selection ?? t.selected))
+    const inset = Math.min(depth * 16, Math.max(18, this.width - 150));
+    const showLabel = this.width - inset >= 260 && !(closed && node.children.length);
+    return h_flex().id(node.key).h(26).flex_none().items_center().rounded(5).gap(5).pr(9)
+      .pl(inset)
+      .when(active, el => selectedRow(el, t))
       .when(!active, el => el.hover(s => s.bg(t.hover)))
       .cursor_pointer().tooltip([...new Set(subtitle)].join(" · "))
       .on_click(() => jump(node, run))
@@ -279,6 +288,7 @@ export default class Projects extends View {
       .child(h_flex().h_full().border_l(1).border_color(t.border).items_center().child(this.chevron(t, node, closed)))
       .child(programIcon(t, node, color))
       .child(label(node.label).text_color(color ?? (active || node.isAgent ? t.foreground : t.muted)))
+      .when(node.reported && !pin, el => el.child(div().w(16).flex_none()))
       .when(node.reported && pin, el => el.child(
         div().id("pin-" + node.key).p(2).rounded(4).flex_none().text_color(node.pinned ? t.accent : t.dim)
           .hover(s => s.bg(t.hover).text_color(t.foreground))
@@ -286,15 +296,16 @@ export default class Projects extends View {
           .on_click((_e, cx) => { cx.stop_propagation(); run("terminal.pin", { terminal: node.address, pinned: !node.pinned }); })
           .child(icon(node.pinned && this.hover === node.key ? "pin-off" : "pin", 12))))
       .when(closed && node.children.length > 0, el => el.child(div().text_size(12).text_color(t.dim).child(String(node.counts.agents + node.counts.shells - 1))))
-      .when(Boolean(state), el => el.child(indicator(t, state)));
+      .when(Boolean(state), el => el.child(indicator(t, state, null, showLabel)));
   }
 
   heading(t) {
     const waiting = this.sessions.filter(n => n.status === "blocked");
-    return h_flex().h(30).flex_none().px(this.rail ? 0 : 14).gap(8).items_center().text_size(13).font_semibold().text_color(t.muted)
+    return h_flex().h(32).flex_none().pl(this.rail ? 0 : 12).pr(this.rail ? 0 : 6).gap(8).items_center().text_size(13).font_semibold().text_color(t.foreground)
       .when(this.rail, el => el.justify_center())
       .when(!this.rail, el => el.child(label("Projects")))
-      .when(!this.rail && waiting.length > 0, el => el.child(div().id("waiting").cursor_pointer().text_color(t.blocked)
+      .when(!this.rail && waiting.length > 0, el => el.child(h_flex().id("waiting").h(24).items_center().gap(4)
+        .cursor_pointer().text_size(12).text_color(t.blocked).child(indicator(t, "blocked"))
         .tooltip("Go to next waiting agent").on_click((_e, cx) => {
           const next = waiting[(waiting.indexOf(this.focus) + 1) % waiting.length];
           this.reveal(next, cx);
@@ -353,7 +364,7 @@ export default class Projects extends View {
     return v_flex().size_full().min_h(0).text_size(14)
       .on_window_mouse_move((e, cx) => { if (e.pressed_button !== "left") this.cancelDrag(cx); })
       .child(this.heading(t))
-      .child(v_flex().id("projects").flex_1().min_h(0).px(this.rail ? 0 : 7)
+      .child(v_flex().id("projects").flex_1().min_h(0).px(this.rail ? 0 : 5)
         .overflow_y_scrollbar().mode("hover").track_scroll(this.scroll)
         .on_size_change((_size, cx) => { if (this.activeAt >= 0) { this.scrollToActive(); cx.notify(); } })
         .on_mouse_up("left", (_e, cx) => this.cancelDrag(cx)).children(rows));
