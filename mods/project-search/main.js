@@ -62,6 +62,7 @@ const ICON = {
   x: "mods/workspace-chrome/x.svg", files: "mods/workspace-chrome/files.svg",
   replace: `mods/${MOD}/replace.svg`, all: `mods/${MOD}/replace-all.svg`, collapse: `mods/${MOD}/collapse.svg`,
   expand: `mods/${MOD}/expand.svg`, refresh: `mods/${MOD}/refresh.svg`, more: `mods/${MOD}/more.svg`,
+  filter: "mods/file-explorer/filter.svg",
 };
 
 const num = (n) => String(n).replace(/\B(?=(\d{3})+$)/g, ",");
@@ -147,9 +148,10 @@ export default class ProjectSearch extends View {
     let kept = null;
     try { kept = JSON.parse(localStorage.getItem(STORE) ?? "null"); } catch { kept = null; }
     const text = (v) => (typeof v === "string" ? v : "");
-    // cs: match case. word: whole words. ignored: also what git ignores. replacing, details:
-    // the replace row and the filters are open (closed, they don't count).
+    // Older saved searches treated closed filters as disabled. Only restore
+    // a collapsed scope when the sidebar explicitly saved it as active.
     this.opt = { cs: Boolean(kept?.cs), word: Boolean(kept?.word), regex: Boolean(kept?.regex), ignored: Boolean(kept?.ignored), replacing: Boolean(kept?.replacing), details: Boolean(kept?.details) };
+    this.opt.filtered = Boolean(kept?.filtered);
     this.history = Array.isArray(kept?.history) ? kept.history.filter((q) => typeof q === "string" && q).slice(0, HISTORY) : [];
     this.historyAt = -1; // which of them is in the field, -1: what was typed (`draft`)
     this.draft = "";
@@ -362,10 +364,10 @@ export default class ProjectSearch extends View {
 
   // The search as the fields say it now.
   options() {
-    const o = this.opt;
+    const o = this.opt, filters = o.details || o.filtered;
     return {
-      query: this.query.value(), cs: o.cs, word: o.word, regex: o.regex, ignored: o.details && o.ignored,
-      include: o.details ? this.include.value() : "", exclude: o.details ? this.exclude.value() : "",
+      query: this.query.value(), cs: o.cs, word: o.word, regex: o.regex, ignored: Boolean(filters && o.ignored),
+      include: filters ? this.include.value() : "", exclude: filters ? this.exclude.value() : "",
       replacing: o.replacing, to: o.replacing ? this.to.value() : "",
     };
   }
@@ -765,12 +767,28 @@ export default class ProjectSearch extends View {
     this.go(cx);
   }
 
+  scopeLabel() {
+    const include = this.include.value().trim(), exclude = this.exclude.value().trim();
+    return [include && "Include " + include, exclude && "Exclude " + exclude,
+      this.opt.ignored && "Include ignored"].filter(Boolean).join(" · ");
+  }
+
+  toggleFilters(cx) {
+    const before = this.want(), o = this.opt;
+    o.details = !o.details;
+    o.filtered = Boolean(this.bare && !o.details && this.scopeLabel());
+    this.keep();
+    if (o.details) this.include.focus(); else this.query.focus();
+    if (this.want() !== before) this.go(cx);
+  }
+
   form(t) {
     const o = this.opt, bad = Boolean(this.error?.pattern);
-    const field = (state, name) => Input.new(state).h(26).flex_1().min_w(60).px(8).rounded(6).border_1()
+    const scope = !o.details && o.filtered && this.scopeLabel();
+    const field = (state, name) => Input.new(state).h(this.bare ? 28 : 26).flex_1().min_w(60).px(8).rounded(5).border_1()
       .border_color(name === "query" && bad ? t.blocked : this.field === name ? t.accent : t.input).bg(t.background).text_size(this.bare ? 14 : 12.5).text_color(t.foreground);
     const can = this.canReplace() && this.result.count > 0;
-    return v_flex().id("ps-form").flex_none().px(8).pt(8).pb(6).gap(6)
+    return v_flex().id("ps-form").flex_none().px(8).pt(this.bare ? 0 : 8).pb(4).gap(5)
       .child(h_flex().gap(3).items_center()
         .child(this.icon(t, "ps-replacing", o.replacing ? ICON.down : ICON.right, o.replacing ? "Hide the replace row" : "Replace", (cx) => {
           o.replacing = !o.replacing;
@@ -785,6 +803,15 @@ export default class ProjectSearch extends View {
       .when(o.replacing, (el) => el.child(h_flex().gap(3).items_center().pl(25)
         .child(field(this.to, "to"))
         .child(this.icon(t, "ps-all", ICON.all, can ? "Replace all" : "Replace all: when the search is done", () => this.askAll(), { off: !can }))))
+      .when(Boolean(scope), el => el.child(h_flex().items_center().pl(4).gap(5)
+        .child(svg(ICON.filter).size(13).flex_none().text_color(t.accent))
+        .child(div().id("ps-scope").min_w(0).flex_1().truncate().text_color(t.muted).text_size(12)
+          .cursor_pointer().tooltip(scope).on_click((_e, cx) => { this.toggleFilters(cx); cx.notify(); }).child(scope))
+        .child(this.icon(t, "ps-clear-filters", ICON.x, "Clear search filters", cx => {
+          o.filtered = o.ignored = false;
+          this.include.set_value(""); this.exclude.set_value("");
+          this.keep(); this.query.focus(); this.go(cx);
+        }, { size: 20, glyph: 12 }))))
       .when(o.details, (el) => el.child(v_flex().gap(6).pl(25)
         .child(field(this.include, "include"))
         .child(field(this.exclude, "exclude"))
@@ -801,7 +828,7 @@ export default class ProjectSearch extends View {
     const r = this.result, c = this.ctx, o = this.opt, query = this.query.value();
     const undo = this.undos.get(c?.key);
     const waiting = Boolean(this.running) || (Boolean(c?.auto) && Boolean(query) && !this.fresh() && !this.error);
-    let text = "", color = t.dim;
+    let text = "", color = this.bare ? t.muted : t.dim;
     if (!c) text = this.placed ? "No folder to search" : "";
     else if (this.busy) text = this.busy;
     else if (this.error && !waiting) { text = this.error.pattern ? `Not a pattern: ${this.error.text}` : this.error.text; color = t.blocked; }
@@ -815,12 +842,8 @@ export default class ProjectSearch extends View {
     return h_flex().id("ps-status").h(26).flex_none().pl(12).pr(8).gap(4).items_center().border_b(1).border_color(t.border)
       .child(div().flex_1().min_w(0).truncate().text_size(this.bare ? 13 : 11.5).text_color(color).tooltip(text).child(text))
       .when(Boolean(undo) && !this.busy, (el) => el.child(this.button(t, "ps-undo", "Undo replace", `Put back the ${count(undo.count, "match", "matches")} last replaced`, (cx) => this.unreplace(cx))))
-      .child(this.icon(t, "ps-details", ICON.more, o.details ? "Hide the filters" : "Filter the files searched", (cx) => {
-        o.details = !o.details;
-        this.keep();
-        if (o.details) this.include.focus(); else this.query.focus();
-        this.go(cx);
-      }, { on: o.details, size: 22 }));
+      .when(!this.bare, el => el.child(this.icon(t, "ps-details", ICON.more, o.details ? "Hide the filters" : "Filter the files searched",
+        cx => this.toggleFilters(cx), { on: o.details, size: 22 })));
   }
 
   // A row's own buttons, shown while the pointer is on it.
@@ -835,7 +858,9 @@ export default class ProjectSearch extends View {
   row(t, row, s) {
     const { f, m, key } = row, hot = this.hot === key, on = this.cursor === key;
     const base = (el) => el.flex_none().items_center().cursor_pointer()
-      .when(on, (el) => el.bg(t.selected))
+      .when(on && !this.bare, el => el.bg(t.selected))
+      .when(on && this.bare, el => el.relative().bg(t.list_selection ?? t.selected)
+        .child(div().absolute().left(0).top(2).bottom(2).w(2).rounded(1).bg(t.accent)))
       .when(!on, (el) => el.hover((st) => st.bg(t.hover)))
       // Herdr's file drag: the name follows the pointer, and a terminal takes it as a path.
       .drag_paths([ops.under(s.root, f.path)], { on: s.on })
@@ -847,21 +872,24 @@ export default class ProjectSearch extends View {
       .on_mouse_down("right", (_e, cx) => { this.menu(f, m); cx.notify(); });
     if (!m) {
       const folded = this.folded.has(f.path), dir = ops.parent(f.path);
-      const badge = this.bare ? 18 : 17;
-      return base(h_flex().id(`ps-f-${f.path}`).h(28).pl(6).pr(5).gap(6).rounded(7))
+      const can = s.replace && f.matches.some(o => o.start >= 0 && typeof o.to === "string");
+      const number = num(f.matches.length);
+      return base(h_flex().id(`ps-f-${f.path}`).h(this.bare ? 26 : 28).pl(6).pr(5).gap(6).rounded(5))
+        .tooltip(f.path)
         .on_click((_e, cx) => { this.fold(f, !folded); this.cursor = key; cx.notify(); })
         .child(svg(folded ? ICON.right : ICON.down).size(12).flex_none().text_color(t.dim))
         .when(Boolean(this.fileIcons), el => el.child(image(fileIcon(this.fileIcons, ops.under(s.root, f.path), { light: s.light })).size(14).flex_none()))
-        .child(div().min_w(0).truncate().text_color(t.foreground).child(ops.base(f.path)))
-        .child(div().flex_1().min_w(0).truncate().text_size(this.bare ? 12 : 11.5).text_color(t.dim).child(dir))
-        .child(hot ? this.tools(t, f, null, s.replace && f.matches.some((o) => o.start >= 0 && typeof o.to === "string"))
-          : div().flex_none().h(badge).min_w(badge).px(5).rounded(9).bg(t.raised).text_size(this.bare ? 12 : 10.5).text_color(t.muted).text_center().child(num(f.matches.length)));
+        .child(div().min_w(0).truncate().text_ellipsis_middle().text_color(t.foreground).child(ops.base(f.path)))
+        .child(div().flex_1().min_w(0).truncate().text_ellipsis_start().text_size(this.bare ? 12 : 11.5).text_color(t.muted).child(dir))
+        .child(h_flex().flex_none().justify_end().w(Math.max(can ? 41 : 20, number.length * 8))
+          .child(hot ? this.tools(t, f, null, can) : div().text_size(this.bare ? 12 : 10.5).text_color(t.muted).child(number)));
     }
     const becomes = s.replace && m.start >= 0 && typeof m.to === "string", p = search.pieces(m);
     // Leave room for the hit, keeping the context closest to it visible.
     const before = div().flex_none().child(p.before);
-    return base(h_flex().id(`ps-m-${m.id}`).h(24).pl(24).pr(5).gap(6).rounded(6))
+    return base(h_flex().id(`ps-m-${m.id}`).h(this.bare ? 26 : 24).pl(5).pr(5).gap(6).rounded(5))
       .on_click((_e, cx) => { this.open(f, m); cx.notify(); })
+      .child(div().w(s.gutter).flex_none().text_right().text_size(12).text_color(t.muted).child(String(m.line)))
       .child(h_flex().flex_1().min_w(0).overflow_hidden().whitespace_nowrap().font_family(s.mono).text_size(this.bare ? 14 : 12).text_color(t.muted)
         .child(this.bare ? h_flex().flex_none().min_w(0).max_w("45%").overflow_hidden().justify_end().child(before) : before)
         .child(div().flex_none().px(1).rounded(3).text_color(t.foreground)
@@ -870,7 +898,7 @@ export default class ProjectSearch extends View {
           .child(p.shown))
         .when(becomes && m.to !== "", (el) => el.child(div().flex_none().px(1).rounded(3).bg(tint(t.ansi2, "40")).text_color(t.foreground).child(clip(m.to.replace(/[\t\r\n]/g, " "), 120))))
         .child(div().flex_1().min_w(0).truncate().child(p.after)))
-      .child(hot ? this.tools(t, f, m, becomes) : div().flex_none().text_size(this.bare ? 12 : 10.5).text_color(t.dim).child(String(m.line)));
+      .child(hot ? this.tools(t, f, m, becomes) : div().flex_none().w(becomes ? 41 : 20));
   }
 
   // Scrolled to within a screen of the end, the next PAGE rows are drawn, as "Show more" does.
@@ -886,13 +914,15 @@ export default class ProjectSearch extends View {
 
   list(t) {
     const r = this.result, rows = this.rows();
-    const s = { root: r?.root, on: r?.on ?? null, replace: this.canReplace(), mono: settings().font_family, light: isLight(t.background) };
+    const visible = rows.slice(0, this.limit);
+    const gutter = visible.reduce((w, row) => row.m ? Math.max(w, String(row.m.line).length * 8) : w, 32);
+    const s = { root: r?.root, on: r?.on ?? null, replace: this.canReplace(), mono: settings().font_family, light: isLight(t.background), gutter };
     const say = (text) => div().p(10).text_size(this.bare ? 13 : 12).text_color(t.dim).child(text);
     return v_flex().id("ps-list").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).p(5)
       // The wheel, and the release of the scrollbar dragged, near the end: more rows.
       .on_scroll_wheel((_e, cx) => this.reach(cx))
       .on_mouse_up("left", (_e, cx) => this.reach(cx))
-      .children(rows.slice(0, this.limit).map((row) => this.row(t, row, s)))
+      .children(visible.map(row => this.row(t, row, s)))
       .when(rows.length > this.limit, (el) => el.child(h_flex().id("ps-more").h(28).flex_none().px(10).items_center().rounded(7).cursor_pointer().text_size(this.bare ? 13 : 12).text_color(t.accent)
         .hover((st) => st.bg(t.hover))
         // A page, not two: the list's own release (reach()) is not to add one as well.
@@ -926,11 +956,13 @@ export default class ProjectSearch extends View {
       .when(!bare, (el) => el.rounded(10).bg(t.background).border_1().border_color(t.border))
       .track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx))
-      .child(h_flex().id("ps-head").h(bare ? 32 : 42).flex_none().pl(14).pr(8).gap(2).items_center()
+      .child(h_flex().id("ps-head").h(bare ? 32 : 42).flex_none().pl(bare ? 12 : 14).pr(6).gap(2).items_center()
         .text_size(13)
         .when(!bare, (el) => el.border_b(1).border_color(t.border))
         .child(div().font_semibold().child("Search"))
-        .child(div().flex_1().min_w(0).truncate().text_right().pr(6).text_size(bare ? 13 : 12).text_color(t.dim).child(c ? `${c.on ? `${c.on}: ` : ""}${c.name}` : ""))
+        .child(div().flex_1().min_w(0).truncate().text_right().pr(4).text_size(12).text_color(t.muted).child(c ? `${c.on ? `${c.on}: ` : ""}${c.name}` : ""))
+        .when(bare, el => el.child(this.icon(t, "ps-details", ICON.filter, this.opt.details ? "Collapse filters" : "Filter files",
+          cx => this.toggleFilters(cx), { on: this.opt.details || this.opt.filtered })))
         .child(this.icon(t, "ps-refresh", ICON.refresh, "Search again", (cx) => this.go(cx), { off: !this.query.value() || !c }))
         .child(this.icon(t, "ps-fold", all ? ICON.expand : ICON.collapse, all ? "Expand all" : "Collapse all", () => {
           this.folded = all ? new Set() : new Set(r.files.map((f) => f.path));

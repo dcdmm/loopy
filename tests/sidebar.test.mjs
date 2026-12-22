@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { view } from "./mod-view.mjs";
 import * as projects from "../mods/loopy-projects/tree.js";
+import * as search from "../mods/project-search/search.js";
 
 const theme = { accent: "#66d9ef", list_selection: "#414339", hover: "#3e3d32", blocked: "#fd971f" };
 const cx = { notify() {}, stop_propagation() {} };
@@ -60,4 +61,61 @@ test("Projects keeps status and pin slots stable while cycling into a folded pro
   ids.get("waiting").on_click({}, cx);
   assert.equal(panel.folded(parent), false);
   assert.deepEqual(actions, [["terminal.pin", "one"], ["terminal.peek", "two"]]);
+});
+
+function searchPanel() {
+  const ops = { base: path => path.split("/").pop(), parent: path => path.slice(0, path.lastIndexOf("/")),
+    under: (root, path) => root + "/" + path };
+  const ui = sidebar("project-search", { search, ops, settings: () => ({}), isLight: () => false });
+  const field = text => ({ value: () => text, set_value(value) { text = value; }, focus() {} });
+  Object.assign(ui.panel, { bare: true, ctx: { key: "test" }, limit: 100, folded: new Set(), opt: { replacing: true },
+    query: field("status"), to: field("state"), include: field("src"), exclude: field("*.test.js"), keep() {} });
+  return ui;
+}
+
+test("Search keeps the line column and replacement slot fixed on hover", () => {
+  const { panel, ids } = searchPanel();
+  const path = "src/features/sidebar/main.js";
+  const matches = [9, 123456].map(line => ({ id: String(line), line, start: 0, end: 6, hit: "status", body: "status", lead: 0, to: "state" }));
+  panel.result = { files: [{ path, matches }], count: 2, root: "/repo", want: panel.want(), o: panel.options() };
+  panel.cursor = "9";
+  panel.list(theme);
+  const file = ids.get("ps-f-" + path);
+  assert.equal(file.tooltip, path);
+  assert.ok(file.children.some(c => c.text_ellipsis_middle));
+  assert.ok(file.children.some(c => c.text_ellipsis_start));
+  const line = key => ids.get("ps-m-" + key).children.find(n => n.text_right);
+  assert.equal(line("9").w, 48);
+  assert.equal(line("123456").w, 48);
+  const row = ids.get("ps-m-9");
+  selected(row);
+  assert.equal(row.h, 26);
+  assert.equal(row.children.at(-1).w, 41);
+  row.on_hover(true, cx);
+  panel.list(theme);
+  assert.equal(line("9").w, 48);
+  assert.deepEqual(line("9").children, ["9"]);
+  assert.ok(ids.has("ps-r-9") && ids.has("ps-x-9"));
+  assert.equal(ids.get("ps-f-" + path).children.at(-1).w, 41);
+});
+
+test("a collapsed scope stays visible and effective until explicitly cleared", () => {
+  const { panel, ids } = searchPanel();
+  let searches = 0;
+  panel.go = () => searches++;
+  assert.equal(panel.options().include, ""); // closed filters from older versions
+  panel.toggleFilters(cx);
+  panel.opt.ignored = true;
+  const want = panel.want();
+  panel.toggleFilters(cx);
+  assert.equal(panel.want(), want);
+  assert.equal(searches, 1);
+  panel.form(theme);
+  assert.equal(ids.get("ps-scope").tooltip, "Include src · Exclude *.test.js · Include ignored");
+  ids.get("ps-clear-filters").on_click({}, cx);
+  assert.equal(searches, 2);
+  assert.equal(panel.options().include, "");
+  assert.equal(panel.options().exclude, "");
+  assert.equal(panel.options().ignored, false);
+  assert.equal(panel.query.value(), "status");
 });
