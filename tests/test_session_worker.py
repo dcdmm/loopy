@@ -46,6 +46,20 @@ class SessionWorkerTests(unittest.TestCase):
         self.assertEqual(reader.readline(), (hello + "\n").encode())
         return link, reader
 
+    def test_worker_start_failure_still_returns_the_ordinary_first_page(self):
+        script = """
+import runpy, subprocess, sys
+def unavailable(*args, **kwargs):
+    raise PermissionError
+subprocess.Popen = unavailable
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        req = {"op": "list", "agent": "pi", "reuse": True}
+        output = subprocess.check_output([sys.executable, "-I", "-B", "-S", "-X", "utf8", "-c", script,
+                                          MOD / "sessions.py", json.dumps(req)], cwd=self.home, timeout=10)
+        self.assertEqual(json.loads(output), sessions.request(req, self.home))
+
     def test_real_launch_reads_only_the_generated_store_and_rechecks_changes(self):
         path = self.logs / "one.jsonl"
         def write(prompt):
@@ -60,6 +74,9 @@ class SessionWorkerTests(unittest.TestCase):
         self.assertEqual(first, sessions.request(req, self.home))
         link, reader = self.connect(endpoint["port"], endpoint["hello"])
         link.sendall((endpoint["key"] + "\n").encode())
+        latest = {"op": "latest", "rows": first["rows"]}
+        link.sendall((json.dumps(latest) + "\n").encode())
+        self.assertEqual(json.loads(reader.readline()), sessions.request(latest, self.home))
         for query in ("第一条", "does not match", "最后一条"):
             if query == "最后一条":
                 write(query)

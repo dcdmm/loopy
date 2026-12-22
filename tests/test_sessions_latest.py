@@ -174,6 +174,65 @@ class LatestMessages(unittest.TestCase):
         self.pi.unlink()
         self.assertEqual(self.latest([row]), {})
 
+    def test_indexed_snippets_validate_the_current_file_without_walking_the_store(self):
+        self.conversations(30)
+        index = sessions.ListIndex()
+        with patch.object(sys, "path", [str(MOD), *sys.path]):
+            rows = sessions.scan({"agent": "pi", "limit": 24}, self.home, index=index)["rows"]
+            expected = self.latest(rows)
+            req = {"op": "latest", "rows": rows}
+            with patch.object(sessions.json_store, "entries", side_effect=AssertionError("walked store")):
+                self.assertEqual(sessions.snippets(req, self.home, index)["latest"], expected)
+                row = rows[0]
+                path = self.pi.with_name(row["id"] + ".jsonl")
+                with path.open("ab") as f:
+                    f.write(b'\n{"type":"message","message":{"role":"assistant","content":"new"}}')
+                self.assertNotIn(row["key"], sessions.snippets(req, self.home, index)["latest"])
+                for invalid in (dict(row, cwd="wrong"), dict(row, id="other")):
+                    invalid["updated"] = path.stat().st_mtime_ns // 1_000_000
+                    self.assertEqual(sessions.snippets({"rows": [invalid]}, self.home, index)["latest"], {})
+            path.unlink()
+            self.assertEqual(sessions.snippets(req, self.home, index)["latest"], self.latest(rows))
+            index.until = 0
+            self.assertEqual(sessions.snippets(req, self.home, index)["latest"], self.latest(rows))
+
+    @unittest.skipIf(os.name == "nt", "Windows symlink creation needs extra permissions")
+    def test_indexed_snippets_cannot_follow_a_replaced_project_directory(self):
+        self.conversations(1)
+        index = sessions.ListIndex()
+        req = sessions.scan({"agent": "pi"}, self.home, index=index)
+        moved = self.pi.parent.rename(self.home / "outside")
+        self.pi.parent.symlink_to(moved, target_is_directory=True)
+        with patch.object(sessions, "read", side_effect=AssertionError("followed symlink")):
+            self.assertEqual(sessions.snippets(req, self.home, index), {"latest": {}})
+
+    def test_indexed_codex_snippets_recheck_pairing_and_sql_metadata(self):
+        store = self.home / ".codex"
+        path = store / "sessions" / f"rollout-{sid(1)}.jsonl"
+        write(path, {"type": "session_meta", "payload": {"id": sid(1), "cwd": self.cwd}},
+              {"type": "event_msg", "payload": {"type": "user_message", "message": "first"}},
+              {"type": "event_msg", "payload": {"type": "agent_message", "message": "reply"}})
+        index = sessions.ListIndex()
+        with patch.object(sys, "path", [str(MOD), *sys.path]), closing(sqlite3.connect(store / "state_5.sqlite")) as db:
+            def check(page):
+                actual = sessions.snippets(page, self.home, index)["latest"]
+                self.assertEqual(actual, self.latest(page["rows"]))
+                return actual
+
+            bare = sessions.scan({"agent": "codex"}, self.home, index=index)
+            self.assertTrue(check(bare))
+            db.execute("CREATE TABLE threads(id TEXT PRIMARY KEY,cwd TEXT,first_user_message TEXT,updated_at INTEGER)")
+            db.execute("INSERT INTO threads VALUES (?,?,'initial',123)", (sid(1), self.cwd))
+            db.commit()
+            self.assertEqual(check(bare), {})
+            paired = sessions.scan({"agent": "codex"}, self.home, index=index)
+            self.assertTrue(check(paired))
+            path.rename(path.with_name(f"moved-{sid(1)}.jsonl"))
+            self.assertTrue(check(paired))
+            db.execute("UPDATE threads SET cwd='different'")
+            db.commit()
+            self.assertEqual(check(paired), {})
+
     def test_tail_reader_handles_broken_trailing_records_and_block_boundaries(self):
         write(self.pi, self.header, {"type": "message", "message": {"role": "user", "content": "start"}},
               {"type": "message", "message": {"role": "assistant", "content": "新答复" + "x" * 70000}})

@@ -52,7 +52,7 @@ def _columns(db, table):
     return {c[1] for c in db.execute("PRAGMA table_info(" + table + ")")}
 
 
-def records(home: Path):
+def records(home: Path, *, ids=None):
     """Metadata only. Avoid opening the large transcript store for a list."""
     try:
         store = Path(os.environ.get("CODEX_HOME") or home / ".codex").expanduser()
@@ -61,6 +61,10 @@ def records(home: Path):
             if not {"id", "cwd", "first_user_message"} <= columns:
                 return
             filters = ["length(id)=36", "length(cwd) BETWEEN 1 AND 4096", "first_user_message <> ''"]
+            if ids is not None:
+                if not ids:
+                    return
+                filters.append("id IN (" + ",".join("?" for _ in ids) + ")")
             if "archived" in columns:
                 filters.append("archived=0")
             for col in ("source", "thread_source"):
@@ -75,7 +79,7 @@ def records(home: Path):
                 return
             query = f"""SELECT id, cwd, {name}, substr(first_user_message,1,4096),
                         coalesce({','.join(dates)},0) FROM threads WHERE {' AND '.join(filters)}"""
-            for sid, cwd, name, first, updated in db.execute(query):
+            for sid, cwd, name, first, updated in db.execute(query, ids or ()):
                 if (not isinstance(sid, str) or not UUID.fullmatch(sid) or not isinstance(cwd, str)
                         or not isinstance(first, str) or not first.strip() or type(updated) is not int
                         or not 0 < updated < 32503680000000):

@@ -39,10 +39,10 @@ function fixture({ greeting = hello, fail, reply = '{"rows":["\\u4e2d"]}' } = {}
 
 test("reuse one authenticated connection, accept split replies and drop the endpoint on close", async () => {
   const { reader, sockets, launches } = fixture();
-  const first = await reader.list(wsl, request);
+  const first = await reader.request(wsl, request);
   assert.equal(first.worker, undefined);
   for (const query of ["a", "line\nb", "你好"]) {
-    const result = await reader.list(wsl, { ...request, query });
+    const result = await reader.request(wsl, { ...request, query });
     assert.equal(result.rows[0], "中");
     assert.equal(JSON.parse(sockets[0].writes.at(-1)).query, query);
   }
@@ -56,9 +56,9 @@ test("reuse one authenticated connection, accept split replies and drop the endp
 test("a different distribution, Windows or a long idle period gets a fresh process", async () => {
   const { reader, sockets, launches, advance } = fixture();
   for (const where of [wsl, { wsl: "Debian" }, { windows: true }, { windows: true }]) {
-    const first = await reader.list(where, request);
+    const first = await reader.request(where, request);
     assert.equal(first.rows[0], where.wsl || "windows");
-    await reader.list(where, request);
+    await reader.request(where, request);
     if (where.windows) advance(40000);
   }
   assert.equal(launches.length, 4);
@@ -66,25 +66,43 @@ test("a different distribution, Windows or a long idle period gets a fresh proce
   reader.close();
 });
 
+test("only an existing idle list connection can serve snippets", async () => {
+  const { reader, sockets, launches } = fixture({ reply: '{"latest":{"k":{"text":"hello"}}}' });
+  const latest = { op: "latest", rows: [{ key: "k" }] };
+  await reader.request(wsl, latest);
+  assert.equal(launches[0].req.reuse, undefined);
+  assert.equal(sockets.length, 0);
+  await reader.request(wsl, request);
+  const pending = reader.request(wsl, latest);
+  await reader.request(wsl, latest); // busy reader
+  assert.equal((await pending).latest.k.text, "hello");
+  for (const op of ["resume", "running", "peer-answer"]) await reader.request(wsl, { op });
+  assert.deepEqual(sockets[0].writes, [key + "\n", JSON.stringify(latest) + "\n"]);
+  assert.deepEqual(launches.map(job => job.req.op), ["latest", "list", "latest", "resume", "running", "peer-answer"]);
+  await reader.request({ windows: true }, latest);
+  assert.equal(launches.at(-1).req.reuse, undefined);
+  assert.ok(sockets[0].closed);
+});
+
 test("bad handshake, unreachable worker and interrupted replies fall back exactly once", async () => {
   for (const config of [{ greeting: "wrong" }, { fail: "connect" }, { fail: "eof" }, { reply: "broken" }]) {
     const { reader, sockets, launches } = fixture(config);
-    await reader.list(wsl, request);
-    const result = await reader.list(wsl, request);
+    await reader.request(wsl, request);
+    const result = await reader.request(wsl, request);
     assert.equal(result.rows[0], "Ubuntu");
     assert.equal(launches.length, 2);
     assert.equal(launches[1].req.reuse, undefined);
     if (config.greeting) assert.equal(sockets[0].writes.length, 0);
     assert.ok(sockets.every(s => s.closed));
-    await reader.list(wsl, request);
+    await reader.request(wsl, request);
     assert.equal(launches[2].req.reuse, undefined);
   }
 });
 
 test("a failed query does not break a healthy channel or get executed twice", async () => {
   const { reader, sockets, launches } = fixture({ reply: '{"error":"Search up to 256 characters."}' });
-  await reader.list(wsl, request);
-  await assert.rejects(reader.list(wsl, { ...request, query: "q".repeat(257) }), /256/);
+  await reader.request(wsl, request);
+  await assert.rejects(reader.request(wsl, { ...request, query: "q".repeat(257) }), /256/);
   assert.equal(launches.length, 1);
   assert.equal(sockets[0].closed, false);
   reader.close();
@@ -92,10 +110,10 @@ test("a failed query does not break a healthy channel or get executed twice", as
 
 test("cancel just the active query and keep the next reply aligned", async () => {
   const { reader, sockets, launches } = fixture();
-  await reader.list(wsl, request);
+  await reader.request(wsl, request);
   await reader.current.ready;
   const link = sockets[0];
-  const pending = reader.list(wsl, { ...request, cancel: "early", query: "old" });
+  const pending = reader.request(wsl, { ...request, cancel: "early", query: "old" });
   assert.equal(reader.cancel("early"), true);
   assert.ok((await pending).cancelled);
   assert.deepEqual(link.writes, [key + "\n"]);
@@ -109,7 +127,7 @@ test("cancel just the active query and keep the next reply aligned", async () =>
     await send(data);
   };
   const search = { ...request, query: "discard", cancel: "current" };
-  const result = reader.list(wsl, search);
+  const result = reader.request(wsl, search);
   await writing;
   assert.equal(reader.cancel("early"), false);
   assert.equal(reader.cancel("current"), true);
@@ -118,7 +136,7 @@ test("cancel just the active query and keep the next reply aligned", async () =>
   await result;
   assert.deepEqual(link.writes.slice(1), [JSON.stringify(search) + "\n", "\n"]);
   assert.equal(reader.cancel("current"), false);
-  assert.equal((await reader.list(wsl, request)).rows[0], "中");
+  assert.equal((await reader.request(wsl, request)).rows[0], "中");
   assert.equal(launches.length, 1);
   reader.close();
 });

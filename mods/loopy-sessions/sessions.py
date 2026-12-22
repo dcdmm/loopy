@@ -1,17 +1,31 @@
 """Local, read-only session requests. No history database or stored transcripts."""
-import hashlib
 import json
 import os
-import re
-import stat
 import sys
-import time
-from pathlib import Path
 
-# Herdr invokes this file with -I -B -S, on the selected machine. Load only
-# bundled adapters, never modules from the workspace or PYTHONPATH.
+# Herdr invokes this file with -I -B -S. Launch the reusable reader before
+# importing its adapters here. Fall back to a one-shot scan if it fails.
 if __name__ == "__main__":
     sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        params = json.loads(sys.argv[1])
+    except (IndexError, ValueError, RecursionError):
+        params = None
+    if isinstance(params, dict) and params.get("op") == "list" and params.get("reuse"):
+        try:
+            from list_worker import start
+            first = start(params)
+        except (OSError, ValueError, ImportError):
+            pass
+        else:
+            print(json.dumps(first, ensure_ascii=True, separators=(",", ":")))
+            sys.exit()
+
+import hashlib
+import re
+import stat
+import time
+from pathlib import Path
 
 import json_store
 import latest
@@ -81,7 +95,7 @@ def cancellation(gate, interrupted=None):
     return check
 
 
-def inventory(home, agents, *, versions=None, previous=None, check=None):
+def inventory(home, agents, *, versions=None, previous=None, check=None, selected=None, thread_ids=None):
     for agent in agents:
         try:
             if agent == "codex":
@@ -91,14 +105,16 @@ def inventory(home, agents, *, versions=None, previous=None, check=None):
             # New Codex releases can store an entire conversation in
             # SQLite. Prefer that projection, with one row per thread even
             # if there is also a legacy JSONL rollout.
-            threads = {r["id"]: r for r in codex_store.records(home)} if agent == "codex" else {}
+            threads = {r["id"]: r for r in codex_store.records(home, ids=thread_ids)} if agent == "codex" else {}
             paired = set()
-            paths = agy_store.candidates(home) if agent == "agy" else json_store.entries(agent, home)
+            paths = selected
+            if paths is None:
+                paths = agy_store.candidates(home) if agent == "agy" else json_store.entries(agent, home)
             for i, entry in enumerate(paths):
                 if check and i % 64 == 0:
                     check()
                 try:
-                    if agent == "agy":
+                    if selected is not None or agent == "agy":
                         name, info = str(entry), entry.lstat()
                     else:
                         name = entry.path
@@ -146,13 +162,17 @@ class ListIndex:
 
     def __init__(self):
         self.files = {}
+        self.references = {}
+        self.home = None
         self.rows = self.ordered = None
         self.until = 0
 
     def collect(self, home, stores, versions, check):
         now = time.monotonic()
-        if now >= self.until:
+        if now >= self.until or home != self.home:
             self.files.clear()
+            self.references.clear()
+            self.home = home
             self.rows = self.ordered = None
             self.until = now + self.REBUILD
         rows = list(inventory(home, stores, versions=versions, previous=self.files, check=check))
@@ -168,6 +188,46 @@ class ListIndex:
             if len(self.files) == len(rows):
                 self.rows, self.ordered = rows, ordered
         return ordered
+
+    def remember(self, agent, key, path, sid):
+        # Retain only locations and IDs of rows actually sent to this panel.
+        if len(self.references) >= self.MAX_FILES:
+            self.references.clear()
+        self.references[agent, key] = path, sid
+
+
+def _listed_file(path):
+    try:
+        if path and json_store._safe_parents(path):
+            info = path.lstat()
+            return stat.S_ISREG(info.st_mode) and info.st_size and not json_store._reparse(info)
+    except OSError:
+        pass
+    return False
+
+
+def resolve(home, wanted, index=None):
+    """Use only locations from this reader's own list, never paths from the UI."""
+    agents = {agent for agent, _ in wanted}
+    if not index or index.home != home or time.monotonic() >= index.until:
+        yield from inventory(home, agents)
+        return
+    for agent in agents:
+        refs = [index.references.get(pair) for pair in wanted if pair[0] == agent]
+        if not all(refs):
+            yield from inventory(home, (agent,))
+            continue
+        # Recheck the parents and use the normal file and SQL validation.
+        # A moved or previously SQL-only Codex thread can acquire a new rollout.
+        paths = [path for path, _ in refs]
+        if not all(_listed_file(path) for path in paths):
+            paths = None
+        ids = tuple(sid for _, sid in refs) if agent == "codex" else None
+        yield from inventory(home, (agent,), selected=paths, thread_ids=ids)
+
+
+def snippets(req, home, index=None):
+    return latest.batch(req, home, resolve, read, local, clean, index=index)
 
 
 def read(agent, path, sql, full=False, *, latest=False, delegation=False):
@@ -314,6 +374,8 @@ def _scan(req, home, cache, index, interrupted):
                 match = " ".join(clean(match).split())[:210]
             rows.append(dict(key=key, id=sid, agent=agent, title=title, match=match, cwd=cwd,
                              updated=modified // 1000000))
+            if index is not None:
+                index.remember(agent, key, path, sid)
             if len(rows) <= latest_limit and not match:
                 samples.append((rows[-1], entry))
             if not pinned:
@@ -382,7 +444,7 @@ def request(req, home):
     if mode == "list":
         return scan(req, home)
     if mode == "latest":
-        return latest.batch(req, home, inventory, read, local, clean)
+        return snippets(req, home)
     if mode == "running":
         from live_sessions import running
         gate = req.get("gate")
@@ -425,14 +487,9 @@ def request(req, home):
 
 if __name__ == "__main__":
     try:
-        params = json.loads(sys.argv[1])
+        if not isinstance(params, dict):
+            raise ValueError
         result = request(params, Path.home())
-        if params.get("op") == "list" and params.get("reuse") and "error" not in result and not result.get("cancelled"):
-            try:
-                from list_worker import start
-                result["worker"] = start()
-            except (OSError, ValueError, ImportError):
-                pass
     except INVALID:
         result = {"error": "Could not read this session."}
     print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))

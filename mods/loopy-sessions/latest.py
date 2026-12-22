@@ -42,7 +42,7 @@ def summaries(pairs, read, local, clean, *, inline=False):
     return result
 
 
-def batch(req, home, inventory, read, local, clean):
+def batch(req, home, resolve, read, local, clean, *, index=None):
     rows = req.get("rows")
     if not isinstance(rows, list) or len(rows) > MAX_ROWS:
         return {"latest": {}}
@@ -53,7 +53,7 @@ def batch(req, home, inventory, read, local, clean):
     # Resolve the current file/database from the store. The UI supplies only
     # the list identity, never a path to open or a transcript to cache.
     pairs = []
-    for entry in inventory(home, {agent for agent, _ in wanted}):
+    for entry in resolve(home, wanted, index):
         _, key, agent, _, _ = entry
         row = wanted.pop((agent, key), None)
         if row:

@@ -524,12 +524,12 @@ export default class Sessions extends View {
   }
 
   async refreshPage(state, visible) {
-    const result = await this.reader.list(this.where, { ...this.listRequest(), since: state.stamp });
+    const result = await this.reader.request(this.where, { ...this.listRequest(), since: state.stamp });
     if (result.unchanged || this.mode !== "history") return result;
     // A budgeted scan can stop before finding even one project match.
     // Complete the first History page before replacing the visible rows.
     while (result.before && result.rows.length < HISTORY_PAGE && this.auto === state && visible()) {
-      const next = await this.reader.list(this.where, { ...this.listRequest(result.before, result.rows.length),
+      const next = await this.reader.request(this.where, { ...this.listRequest(result.before, result.rows.length),
         limit: HISTORY_PAGE - result.rows.length });
       result.rows.push(...next.rows);
       if (next.latest) Object.assign(result.latest ??= {}, next.latest);
@@ -626,7 +626,7 @@ export default class Sessions extends View {
             request.cancel = signal.id;
             if (JSON.stringify(request).length > 24000) delete request.cancel;
           }
-          const result = await this.reader.list(where, request);
+          const result = await this.reader.request(where, request);
           if (!this.current(ticket)) return;
           if (!this.more) this.auto.stamp = result.stamp;
           else if (!firstHistory) this.extended = true;
@@ -672,7 +672,7 @@ export default class Sessions extends View {
       const where = this.where;
       cx.spawn(async cx => {
         let latest;
-        try { ({ latest } = await read(where, { op: "latest", rows })); }
+        try { ({ latest } = await this.reader.request(where, { op: "latest", rows })); }
         catch { /* A stale preview must not block history or resume. */ }
         if (!this.current(ticket)) return;
         this.reading = false;

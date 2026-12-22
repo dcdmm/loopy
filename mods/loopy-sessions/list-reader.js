@@ -67,7 +67,7 @@ export class ListReader {
     }
   }
 
-  async list(where, request) {
+  async request(where, request) {
     const host = JSON.stringify([where.wsl, where.windows]);
     if (this.host !== host) {
       this.close();
@@ -76,9 +76,10 @@ export class ListReader {
     }
     if (this.current && Date.now() - this.current.last > 38000) this.close();
     const state = this.current;
-    // Concurrent loads must never consume each other's replies. Only list
-    // reads can be replayed, and the existing one-shot path remains available.
-    if (request.op !== "list" || state?.busy || Date.now() < this.retryAt) return this.read(where, request);
+    // Only a list starts a worker. Snippets can use an existing connection
+    // but must never wait behind a scan or consume its reply.
+    const allowed = request.op === "list" || (state && request.op === "latest");
+    if (!allowed || state?.busy || Date.now() < this.retryAt) return this.read(where, request);
     const data = JSON.stringify(request);
     if (data.length + (state ? 0 : ',"reuse":true'.length) > 24000) return this.read(where, request);
     if (!state) {
