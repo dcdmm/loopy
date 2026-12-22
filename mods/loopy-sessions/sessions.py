@@ -278,8 +278,8 @@ def request(req, home):
         return delegation_replies(home, req)
     if mode == "peer-answer":
         from peer_result import wait_answer
-        text = wait_answer(home, req.get("agent"), req.get("token"), req.get("since"), expected_id=req.get("id"),
-                           delays=(0, .3, 1), max_chars=10000)
+        text = wait_answer(home, req.get("agent"), req.get("token"), req.get("since"),
+                           expected_id=req.get("id"), max_chars=10000)
         return {"answer": text}
     if mode == "list":
         return scan(req, home)

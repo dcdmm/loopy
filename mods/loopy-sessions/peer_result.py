@@ -12,14 +12,16 @@ import sessions
 _MAX_CANDIDATES = 8
 
 
-def wait_answer(home, agent, token, since_ms, *, expected_id=None, delays, max_chars=None):
+def wait_answer(home, agent, token, since_ms, *, expected_id=None, max_chars=None):
     """After hc confirms the turn, retry only the transcript read in this process."""
-    for delay in delays:
+    # Some CLIs report done several seconds before their local store catches up.
+    # Check immediately, then at 0.25, 1, 2.5, 4 and 6.5 seconds.
+    for delay in (0, .25, .75, 1.5, 1.5, 2.5):
         if delay:
             time.sleep(delay)
         text = answer(home, agent, token, since_ms, expected_id=expected_id)
-        if text and (max_chars is None or len(text) <= max_chars):
-            return text
+        if text:
+            return text if max_chars is None or len(text) <= max_chars else None
     return None
 
 

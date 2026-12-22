@@ -151,10 +151,10 @@ class PeerTests(unittest.TestCase):
 
     def test_ask_retries_only_the_recorded_answer_and_preserves_the_peer_limit(self):
         text = "答" * 24000
-        with patch.object(peer_result, "answer", side_effect=[None, None, None, text + "!"]), \
+        with patch.object(peer_result, "answer", side_effect=[None, None, None, None, text + "!"]), \
                 patch("time.sleep") as sleep:
             reply = peers.ask(self.source, self.target, "question")
-        self.assertEqual(sleep.call_args_list, [call(.25), call(.75), call(1.5)])
+        self.assertEqual(sleep.call_args_list, [call(.25), call(.75), call(1.5), call(1.5)])
         self.assertEqual(reply["answer"], text)
         self.assertTrue(reply["truncated"])
         self.assertEqual([a[0] for a in self.calls if a[0] != "get"], ["send"])
@@ -189,7 +189,8 @@ class PeerTests(unittest.TestCase):
         self.assertNotIn("--force", packet)
 
     def test_missing_log_never_falls_back_to_terminal_screen_or_retries(self):
-        with patch.object(peer_result, "answer", return_value=None), patch.object(peers.time, "sleep"), \
+        with patch.object(peer_result, "answer", return_value=None), patch.object(peers.time, "sleep") as sleep, \
                 self.assertRaisesRegex(peers.PeerError, "recorded"):
             peers.ask(self.source, self.target, "question")
+        self.assertLessEqual(sum(c.args[0] for c in sleep.call_args_list), 8)
         self.assertEqual([a[0] for a in self.calls if a[0] != "get"], ["send"])
