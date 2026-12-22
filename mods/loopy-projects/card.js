@@ -87,10 +87,26 @@ function agentSummary(t, counts) {
 // never starts a Git diff or a process sample.
 export function withCard(t, project, trigger, details, mark) {
   const p = project, remote = p.space.machine;
+  const card = HoverCard.new("card-" + p.key).anchor("left_center").open_delay(450).close_delay(270);
+  // Prepare the pointed row during the open delay. Keep the last visible
+  // card intact while the pointer crosses the gap from its trigger.
+  if (p.key !== details.pointed && p.key !== details.visible) {
+    const prepare = cx => {
+      if (details.pointed === p.key) return;
+      details.pointed = p.key;
+      cx.notify();
+    };
+    // Scrolling can bring a new trigger under a stationary pointer.
+    const fallback = div().id("pending-" + p.key).size(1).on_size_change((_size, cx) => prepare(cx));
+    return card.trigger(trigger.on_hover((over, cx) => { if (over) prepare(cx); })).content(fallback);
+  }
   const data = details.entry(p), git = data?.git, path = p.folder || "~";
   const content = v_flex().id("details-" + p.key).w(316).p(14).gap(8)
     .rounded(9).border_1().border_color(t.border).bg(t.popover).text_size(12).text_color(t.foreground)
-    .on_size_change((_size, cx) => details.load(p, cx))
+    .on_size_change((_size, cx) => {
+      details.visible = p.key;
+      details.load(p, cx);
+    })
     .child(h_flex().w_full().gap(8).items_center()
       .child(mark ?? icon(p.repo?.linked ? "branch" : "folder", 16).text_color(t.accent))
       .child(text(p.label, t.foreground).font_semibold().text_size(14).flex_1())
@@ -108,6 +124,5 @@ export function withCard(t, project, trigger, details, mark) {
       .child(icon("square-pen", 13).text_color(t.dim))
       .child(div().flex_1().min_w(0).max_h(58).overflow_hidden().line_height("18px")
         .text_color(p.note ? t.foreground : t.muted).child(p.note || "Add note…")));
-  return HoverCard.new("card-" + p.key).anchor("left_center").open_delay(450).close_delay(270)
-    .trigger(trigger).content(content);
+  return card.trigger(trigger).content(content);
 }

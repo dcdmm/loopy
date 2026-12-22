@@ -185,6 +185,59 @@ test("hover details are local, deduplicated, expire, and never mix two checkouts
   assert.equal(calls.length, 6);
 });
 
+test("project cards prepare on hover and fetch details only when shown", () => {
+  const ids = new Map(), reads = [], drawn = [], opened = [];
+  let paints = 0;
+  const cx = { notify() { paints++; } };
+  function element() {
+    const node = {};
+    const el = new Proxy(node, { get: (target, key) => key in target ? target[key] : (...args) => {
+      if (key === "id") ids.set(args[0], node);
+      if (key === "when" && args[0]) args[1](el);
+      if (key === "on_hover") node.hovered = args[0];
+      if (key === "on_size_change") node.sizeChanged = args[0];
+      if (key === "on_click") node.click = args[0];
+      return el;
+    } });
+    return el;
+  }
+  const { withCard } = functionsFrom(src("card"), {
+    ...tree, div: element, h_flex: element, v_flex: element, svg: element,
+    HoverCard: { new: element }, openOverlay: options => opened.push(options.props.note),
+  }, ["withCard"]);
+  const details = { entry(p) { drawn.push(p.key); }, load(p) { reads.push(p.key); } };
+  const render = () => {
+    ids.clear();
+    drawn.length = 0;
+    for (const [key, machine] of [["a", null], ["b", "remote"], ["c", null]]) {
+      const project = { key, space: { machine }, label: key, noteKey: "note-" + key, counts: {} };
+      withCard({}, project, element().id(key), details, null);
+    }
+  };
+  render();
+  assert.deepEqual(drawn, []);
+  ids.get("a").hovered(false, cx);
+  assert.equal(paints, 0);
+  ids.get("a").hovered(true, cx);
+  assert.equal(paints, 1);
+  render();
+  assert.deepEqual(drawn, ["a"]);
+  assert.deepEqual(reads, []);
+  ids.get("details-a").sizeChanged({}, cx);
+  ids.get("b").hovered(true, cx);
+  render();
+  assert.deepEqual(drawn, ["a", "b"]);
+  ids.get("note-a").click();
+  assert.deepEqual(plain(opened), [{ key: "note-a", name: "a" }]);
+  ids.get("details-b").sizeChanged({}, cx);
+  ids.get("pending-c").sizeChanged({}, cx);
+  render();
+  assert.deepEqual(drawn, ["b", "c"]);
+  assert.deepEqual(reads, ["a", "b"]);
+  ids.get("details-c").sizeChanged({}, cx);
+  assert.deepEqual(reads, ["a", "b", "c"]);
+});
+
 test("folding hides descendants, retains the blocked badge, and keeps keyboard order on reveal", () => {
   const actions = [], ids = new Map(), storage = new Map(), pictures = [];
   let order, width = 268;
