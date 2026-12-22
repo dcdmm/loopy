@@ -15,7 +15,7 @@ function fixture() {
     timers.add(task);
     return task;
   };
-  cx.sleep = async delay => { assert.equal(delay, 1200); };
+  cx.sleep = async delay => { host.delays.push(delay); host.onSleep?.(); };
   function element() {
     let id;
     const el = new Proxy({}, { get: (_, method) => (...args) => {
@@ -27,7 +27,7 @@ function fixture() {
     } });
     return el;
   }
-  const host = { visible: true, where: { wsl: "Ubuntu" }, reply: () => ({ worker, supervisor }) };
+  const host = { visible: true, where: { wsl: "Ubuntu" }, delays: [], reply: () => ({ worker, supervisor }) };
   const terminals = [1, 2].map(pid => ({ pid, agent: "pi", address: "t" + pid, created: 100 + pid,
     id: "session" + pid, foreground: { pid }, status: "idle", argv: ["private"] }));
   const api = functionsFrom(file, {
@@ -97,13 +97,71 @@ test("native activity drives progress without running a reader for each paint", 
   assert.equal(f.timers.size, 0);
 });
 
+test("a late summary updates the card automatically and the comparison owns its own retries", async () => {
+  for (const open of [false, true]) {
+    const f = fixture(), job = f.add();
+    let elapsed = 0;
+    f.host.reply = () => ({ worker, supervisor: elapsed >= 3300 ? supervisor : { found: true } });
+    f.host.onSleep = () => { elapsed += f.host.delays.at(-1); };
+    f.paint();
+    const view = open ? f.open() : f.panel;
+    f.paint(view);
+    await f.run();
+    assert.deepEqual(f.host.delays, [1200, 2400]);
+    assert.equal(f.requests.length, 3);
+    assert.ok(f.requests.every(req => req.statusOnly === !open));
+    assert.ok(job.ready);
+    if (open) assert.match(f.paint(view), /执行者原文.*监督者汇总/);
+    assert.match(f.paint(), /Replies ready.*Compare/);
+    assert.equal(f.timers.size, 0);
+  }
+});
+
+test("backoff stops when hidden, dismissed, switched to another environment or busy again", async () => {
+  for (const stop of [
+    f => { f.host.hidden = true; },
+    f => { f.host.visible = false; },
+    f => { f.click("dismiss"); },
+    f => { f.host.where = { windows: true }; },
+    (_, job) => { job.stage = "unconfirmed"; },
+    f => { f.terminals[0].status = "working"; f.paint(); },
+  ]) {
+    const f = fixture(), job = f.add();
+    f.host.reply = () => ({ worker, supervisor: { found: true } });
+    f.host.onSleep = () => stop(f, job);
+    f.paint(); await f.run();
+    assert.ok(!job.ready);
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.timers.size, 0);
+  }
+});
+
+test("closing a pending comparison hands the next check back to Recent", async () => {
+  const f = fixture(), job = f.add();
+  f.host.reply = () => ({ worker, supervisor: { found: true } });
+  f.paint();
+  const overlay = f.open();
+  f.paint(overlay);
+  f.host.onSleep = () => overlay.clear();
+  await f.run();
+  assert.ok(!job.ready && !job.viewer);
+  assert.equal(f.requests.length, 1);
+  f.host.reply = () => ({ worker, supervisor });
+  f.paint(); await f.run();
+  assert.deepEqual(f.requests.map(r => r.statusOnly), [false, true]);
+  assert.match(f.paint(), /Replies ready.*Compare/);
+});
+
 test("only the comparison reads the reply bodies into view state and refresh never sends", async () => {
   const f = fixture(), job = f.add();
   f.host.reply = () => ({ worker, supervisor: { found: true } });
   f.paint(); await f.run();
   assert.match(f.paint(), /Worker replied.*View/);
   assert.ok(!f.panel.replies);
-  assert.equal(f.requests.length, 2);
+  assert.equal(f.requests.length, 4);
+  assert.deepEqual(f.host.delays, [1200, 2400, 4800]);
+  for (let i = 0; i < 50; i++) f.paint();
+  assert.equal(f.timers.size, 0);
   const overlay = f.open();
   assert.deepEqual({ ...f.dialogs[0].props }, { delegation: job.token });
   f.paint(overlay); await f.run();
@@ -117,6 +175,8 @@ test("only the comparison reads the reply bodies into view state and refresh nev
   assert.ok(f.requests.every(r => r.op === "delegation-replies"));
   f.click("close");
   assert.equal(f.host.closed, "results");
+  overlay.clear();
+  assert.ok(!job.viewer);
   assert.match(f.paint(), /Compare/);
 });
 

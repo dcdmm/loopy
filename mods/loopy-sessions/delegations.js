@@ -53,19 +53,28 @@ export class Delegations {
 
   clear() {
     this.pending?.cancel();
+    if (this.viewing && this.viewing.viewer === this.overlay) delete this.viewing.viewer;
+    this.viewing = null;
     this.pending = this.reading = this.key = this.replies = this.status = this.error = null;
   }
 
   // Herdr re-renders on terminal state changes. Only check the actual marked
   // turns on settling, opening the comparison, or an explicit refresh.
   update(cx, where, job, phase) {
-    const key = [job.token, job.stage, phase].join("/");
-    if (this.key === key || !window()?.visible) return;
+    const stage = job.stage, key = [job.token, stage, phase].join("/");
+    if (this.key === key || !window()?.visible || (!this.overlay && job.viewer)) return;
     this.clear();
     this.key = key;
     if (!this.overlay && (phase || job.ready)) return;
+    // An open comparison already checks both replies. Pause the sidebar
+    // for this job without sharing either reply with it.
+    if (this.overlay) {
+      this.viewing = job;
+      job.viewer = this.overlay;
+    }
     const ticket = this.reading = {};
     const current = () => {
+      if (job.stage !== stage || (!this.overlay && job.viewer)) return false;
       const now = this.overlay ? environment() : location();
       return this.reading === ticket && window()?.visible && now && !now.remote &&
         host(now) === job.host && globalThis[jobs]?.includes(job);
@@ -78,11 +87,14 @@ export class Delegations {
           const ref = ({ agent, id }) => ({ agent, id });
           const req = { op: "delegation-replies", since: job.since, token: job.token, statusOnly: !this.overlay,
             worker: ref(job.worker), supervisor: ref(job.supervisor) };
-          for (const delay of [0, 1200]) {
+          // The native idle event can precede the final transcript write.
+          // Back off for a few seconds, then leave manual refresh available.
+          for (const delay of [0, 1200, 2400, 4800]) {
             if (delay) await cx.sleep(delay);
-            if (!current()) return;
+            if (!current() || (!this.overlay && job.ready)) return;
             const result = await read(where, req);
             if (!current()) return;
+            const previous = this.status;
             if (this.overlay) this.replies = result;
             if (!phase) {
               const answered = side => side?.answered || !!side?.text;
@@ -91,7 +103,7 @@ export class Delegations {
                 ? "No worker reply found" : "No reply found yet";
             }
             if (phase || job.ready) break;
-            if (!delay) cx.notify();
+            if (this.status !== previous) cx.notify();
           }
         } catch {
           if (current()) this.error = "Could not read the local replies.";
@@ -144,7 +156,7 @@ export class Delegations {
     else this.clear();
     const column = (key, label) => {
       const reply = this.replies?.[key];
-      const text = reply?.text || (this.reading ? "Reading…" : reply?.found ? "Waiting for a reply…" : "No matching reply yet.");
+      const text = reply?.text || (reply?.found ? "Waiting for a reply…" : this.reading ? "Reading…" : "No matching reply yet.");
       return v_flex().flex_1().min_w(0).gap(8)
         .child(h_flex().gap(8).items_center().child(div().text_size(12).text_color(t.muted).child(label))
           .child(div().truncate().font_semibold().child(job[key].label)))
