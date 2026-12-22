@@ -47,10 +47,11 @@ const CHROME = (name) => `mods/workspace-chrome/${name}.svg`;
 // The graph: a row's height, a column's width, the room left of the first column, and the
 // most columns drawn (a wider history is drawn with its last columns on top of each other).
 const ROW = 26, LANE = 12, PAD = 13, LANES = 9;
+const FONT = { body: 14, label: 13, meta: 12 };
 // In a row: the circle with the author's initials, and the least room the date has.
-const AVATAR = 16, AGO = 28;
+const AVATAR = 22, AGO = 32;
 // About the room a Refs row's buttons take: one with a word on it, and the menu's.
-const ACTS = 100;
+const ACTS = 106;
 // The key of the row for what is not committed yet.
 const WORK = "WORK";
 const MOST = 10000;
@@ -1502,7 +1503,7 @@ export default class GitPanel {
     const palette = [t.ansi4, t.ansi2, t.ansi5, t.ansi3, t.ansi6, t.ansi1, t.ansi12, t.ansi10, t.ansi13, t.ansi11, t.ansi14, t.ansi9];
     const color = palette[Math.abs(git.hash(name)) % palette.length];
     return div().flex_none().w(AVATAR).h(AVATAR).rounded(AVATAR / 2).bg(color + "30").flex().items_center().justify_center()
-      .text_size(8.5).font_semibold().text_color(color).child(git.initials(name));
+      .text_size(10.5).font_semibold().text_color(color).child(git.initials(name));
   }
 
   // One line of the graph, as a shape. The same few shapes make every row, so each is made
@@ -1541,7 +1542,7 @@ export default class GitPanel {
   }
 
   pill(p, t, color) {
-    const el = h_flex().flex_shrink(1).min_w(28).max_w(104).h(17).px(5).gap(3).items_center().rounded(4).text_size(10.5);
+    const el = h_flex().flex_shrink(1).min_w(28).max_w(104).h(19).px(5).gap(3).items_center().rounded(4).text_size(FONT.meta);
     if (p.kind === "tag") el.border_1().border_color(t.border).text_color(t.muted);
     else if (p.current) el.bg(t.accent + "20").text_color(t.accent).font_medium();
     else if (p.kind === "head") el.bg(color + "1c").text_color(t.foreground);
@@ -1562,25 +1563,25 @@ export default class GitPanel {
     // subject and ref labels can shrink around the lanes and trailing marks.
     const zoom = Number(settings()?.zoom) || 1;
     const wide = this.scroll?.viewport_size?.().width || (this.size?.width ?? 0) / zoom;
-    const el = h_flex().w(wide > 0 ? wide : "auto").max_w_full().min_w(0).overflow_hidden().h(ROW).flex_none().pr(10).gap(5).items_center().text_size(12.5).when(selected, e => e.bg(t.list_selection ?? t.selected))
+    const el = h_flex().w(wide > 0 ? wide : "auto").max_w_full().min_w(0).overflow_hidden().h(ROW).flex_none().pr(10).gap(5).items_center().text_size(FONT.body).when(selected, e => e.bg(t.list_selection ?? t.selected))
       .child(this.cell(row, c, t, c.sha === this.status.oid));
     // Leave space for the subject even with several refs at the same commit.
     const shown = wide < 390 ? 1 : 2;
     if (pills.length) el.child(h_flex().flex_shrink(1).min_w(0).max_w("36%").gap(4).items_center().overflow_hidden()
       .children(pills.slice(0, shown).map(p => this.pill(p, t, this.color(t, row.color))))
-      .when(pills.length > shown, e => e.child(div().flex_none().text_size(10.5).text_color(t.dim).child("+" + (pills.length - shown)))));
+      .when(pills.length > shown, e => e.child(div().flex_none().text_size(FONT.meta).text_color(t.dim).child("+" + (pills.length - shown)))));
     if (work) {
       const n = stands(this.status).changes;
       el.child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(`Uncommitted changes (${n})`));
     } else {
       el.child(div().flex_1().min_w(0).truncate().text_color(c.parents.length > 1 ? t.muted : t.foreground).child(c.subject));
       // Which end of a comparison the row is: both are selected and look the same.
-      if (end) el.child(div().flex_none().text_size(10).text_color(t.accent).child(end));
+      if (end) el.child(div().flex_none().text_size(FONT.meta).text_color(t.accent).child(end));
       if (runState) el.child(div().flex_none().w(6).h(6).rounded(3).bg(checkColor(t, runState)));
       // The author, then the date in a column of its own width: the circles line up down
       // the list, whatever the dates are.
       if (wide >= 360) el.child(this.author(c.author, t));
-      el.child(div().flex_none().min_w(AGO).flex().justify_end().text_size(10.5).text_color(t.dim).child(git.ago(c.time)));
+      el.child(div().flex_none().min_w(AGO).flex().justify_end().text_size(FONT.meta).text_color(t.dim).child(git.ago(c.time)));
     }
     return el;
   }
@@ -1627,7 +1628,7 @@ export default class GitPanel {
             }
           }))
         .child(Scrollbar.vertical("git-panel").viewport_from_layout().absolute().inset_0()))
-      .when(this.more, (el) => el.child(h_flex().id("git-more").flex_none().h(26).px(12).items_center().border_t(1).border_color(t.border).text_size(11.5).text_color(t.muted).cursor_pointer()
+      .when(this.more, (el) => el.child(h_flex().id("git-more").flex_none().h(26).px(12).items_center().border_t(1).border_color(t.border).text_size(FONT.label).text_color(t.muted).cursor_pointer()
         .hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.loadMore(cx))
         .child(this.graphError ? "Could not load history · Retry" : `${this.page.items.length} commits shown · ${this.graphRequest ? "Loading more…" : "Load more"}`)));
   }
@@ -1635,7 +1636,7 @@ export default class GitPanel {
   // A small button with an icon: `o.label` beside it, `o.spin` while it runs.
   button(t, id, icon, tip, act, o = {}) {
     const off = Boolean(o.off || this.busy);
-    return h_flex().id(id).flex_none().h(23).px(o.label ? 6 : 4).gap(4).items_center().rounded(4).text_size(11.5)
+    return h_flex().id(id).flex_none().h(23).px(4).gap(4).items_center().rounded(4).text_size(FONT.label)
       .accessibility_label(tip).tooltip(tip).text_color(off ? t.dim : o.on ? t.accent : t.muted)
       .when(Boolean(o.on), e => e.bg(t.accent + "16"))
       .when(!off, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
@@ -1648,7 +1649,7 @@ export default class GitPanel {
   welcome(t) {
     const { cwd, on } = this.where();
     const box = v_flex().id("git-welcome").w_full().min_w(0).px(20).pt(10).gap(12)
-      .text_size(13).text_color(t.muted);
+      .text_size(FONT.body).text_color(t.muted);
     if (!cwd) return box.child("Open a folder to use source control.");
     const current = this.context === this.key();
     if (current && this.error) return box.child(this.error);
@@ -1658,7 +1659,7 @@ export default class GitPanel {
     if (cached?.inside) return box.child("Checking for a Git repository…");
     if (cached) {
       const branch = cached.branch ?? (cached.oid ? short(cached.oid) : "HEAD");
-      const rows = v_flex().w_full().min_w(0).gap(5).text_size(12);
+      const rows = v_flex().w_full().min_w(0).gap(5).text_size(FONT.body);
       rows.child(h_flex().gap(5).items_center().child(svg(CHROME("git-branch")).size(13))
         .child(div().truncate().child(branch)).child(div().text_color(t.dim).child("Changes " + cached.changes)));
       if (this.view === "graph") for (const c of cached.page?.items.slice(0, 9) ?? []) {
@@ -1700,20 +1701,20 @@ export default class GitPanel {
     const narrow = this.panelWidth < 300;
     const tab = (view, label) => {
       const on = this.view === view;
-      return h_flex().id("git-view-" + view).relative().flex_none().items_center().h_full().px(narrow ? 5 : 8)
-        .gap(5).text_size(12).text_color(on ? t.foreground : t.muted).cursor_pointer()
+      return h_flex().id("git-view-" + view).relative().flex_none().items_center().h_full().px(narrow ? 3 : 8)
+        .gap(4).text_size(FONT.label).text_color(on ? t.foreground : t.muted).cursor_pointer()
         .when(on, e => e.font_medium().child(div().absolute().bottom(0).left(4).right(4).h(2).rounded(1).bg(t.accent)))
         .when(!on, e => e.hover(s => s.text_color(t.foreground).bg(t.hover)))
         .on_click((_e, cx) => { this.setView(view, cx); cx.notify(); })
         .child(div().child(label))
-        .when(view === "work" && count > 0, e => e.child(div().px(5).rounded(8).text_size(10.5)
+        .when(view === "work" && count > 0, e => e.child(div().px(4).rounded(9).text_size(FONT.meta)
           .bg(on ? t.accent + "1f" : t.raised).text_color(on ? t.accent : t.muted).child(String(count))));
     };
     const menu = () => this.menu({ kind: "repo", name });
     return v_flex().flex_none().when(!this.bare, e => e.border_b(1).border_color(t.border))
       .child(h_flex().id("git-head").h(33).pl(10).pr(7).gap(3).items_center().on_mouse_down("right", menu)
         .child(h_flex().id("git-repo").flex_1().min_w(0).h(24).px(3).gap(7).items_center().rounded(4)
-          .text_size(13).font_semibold().text_color(t.foreground)
+          .text_size(FONT.body).font_semibold().text_color(t.foreground)
           .when(Boolean(active), e => e.tooltip(many ? active + " · Switch repository" : active))
           .when(Boolean(many && this.root), e => e.cursor_pointer().hover(s => s.bg(t.hover))
             .on_click(() => this.menu({ kind: "repos", repos, base: survey.base, states })))
@@ -1725,12 +1726,12 @@ export default class GitPanel {
       .when(strip, e => e.child(h_flex().flex_wrap().px(10).pb(4).gap(4).children(repos.map((r, i) => this.chip(t, r, i, states[r.root])))))
       .when(Boolean(this.root), e => e.child(h_flex().h(28).pl(9).pr(7).gap(3).items_center()
         .child(h_flex().id("git-branch-picker-button").flex_1().min_w(0).h(24).px(4).gap(6).items_center().rounded(4)
-          .text_size(13).text_color(t.muted).tooltip(branch + " · Switch branch…").cursor_pointer()
+          .text_size(FONT.body).text_color(t.muted).tooltip(branch + " · Switch branch…").cursor_pointer()
           .hover(s => s.bg(t.hover)).on_click(() => this.branches())
           .child(svg(CHROME("git-branch")).size(14).flex_none().text_color(t.accent))
           .child(div().min_w(0).truncate().text_color(t.foreground).child(branch))
           .child(svg(CHROME("chevron-down")).size(10).flex_none())
-          .when(Boolean(h?.gone), x => x.child(missingUpstreamBadge(t, h))))
+          .when(Boolean(h?.gone), x => x.child(missingUpstreamBadge(t, h, FONT.meta))))
         .child(this.button(t, "git-fetch", ICON("remote"), "Fetch all remotes", cx => this.ask({ op: "fetch" }, cx),
           { off: !this.remoteNames.length, spin: this.busy === "fetch" }))
         .child(this.button(t, "git-pull", ICON("down"), "Pull (fast-forward only)", cx => this.pull(cx),
@@ -1739,13 +1740,13 @@ export default class GitPanel {
           { off: !to, label: st.ahead ? String(st.ahead) : null, spin: this.busy === "push" }))
         .child(this.button(t, "git-sync", ICON("sync"), to?.track ? "Publish Branch…" : "Sync Changes…", cx => this.sync(cx),
           { off: !to, spin: this.busy === "sync" }))))
-      .when(Boolean(this.root), e => e.child(h_flex().h(33).px(6).gap(1).items_center().border_b(1).border_color(t.border)
+      .when(Boolean(this.root), e => e.child(h_flex().h(33).px(narrow ? 4 : 6).gap(1).items_center().border_b(1).border_color(t.border)
         .child(tab("work", "Changes")).child(tab("graph", "Graph")).child(tab("refs", "Refs"))
         .child(div().flex_1())
         .when(this.view === "work", row => row.children(this.fileActions(t)))
         .when(this.view !== "work", row => row.child(this.button(t, "scm-expand", CHROME("panel-right"),
           "Open full commit graph", () => this.review("graph"))))))
-      .when(Boolean(this.state), e => e.child(h_flex().px(10).py(4).gap(4).items_center().text_size(11).bg(t.blocked + "20")
+      .when(Boolean(this.state), e => e.child(h_flex().px(8).py(4).gap(4).items_center().text_size(FONT.meta).bg(t.blocked + "20")
         .child(div().flex_1().min_w(0).truncate().child(this.state + " in progress"))
         .when(Boolean(progress[this.state]), row => row
           .child(this.button(t, "git-continue", CHROME("check"), "Continue", cx => this.ask({ op: "continue", operation: this.state }, cx),
@@ -1756,7 +1757,7 @@ export default class GitPanel {
           .child(this.button(t, "git-abort", CHROME("x"), "Abort operation", () =>
             confirm("Abort " + this.state + "?", "This abandons the operation and any conflict resolution edits.", "Abort",
               { root: this.root, on: this.on, op: "abort", operation: this.state, expect: this.expected() }), { label: "Abort" })))))
-      .when(Boolean(note), (e) => e.child(h_flex().id("git-note").px(14).py(5).gap(8).items_start().text_size(11.5)
+      .when(Boolean(note), (e) => e.child(h_flex().id("git-note").px(14).py(5).gap(8).items_start().text_size(FONT.label)
         .text_color(note.error ? t.ansi1 : t.muted)
         .child(v_flex().flex_1().min_w(0).child(note.error ?? note.text ?? "")
           .when(Boolean(note.checkout), (x) => x.child(this.button(t, "git-note-checkout", ICON("open"), `Find an open terminal on ${note.checkout}`,
@@ -1774,26 +1775,26 @@ export default class GitPanel {
   chip(t, r, i, st) {
     const shown = r.root === (this.root ?? this.choice[this.folder()]);
     const tip = [r.root, st?.branch ? `on ${st.branch}` : null, st ? (st.changes ? `${st.changes} changed` : "nothing to commit") : null].filter(Boolean).join(" · ");
-    return h_flex().id(`git-chip-${i}`).flex_none().max_w(170).h(22).px(7).gap(4).items_center().rounded(6).text_size(11.5).cursor_pointer().tooltip(tip)
+    return h_flex().id(`git-chip-${i}`).flex_none().max_w(170).h(22).px(7).gap(4).items_center().rounded(6).text_size(FONT.label).cursor_pointer().tooltip(tip)
       .when(shown, e => e.bg(t.accent + "1f").text_color(t.accent))
       .when(!shown, (e) => e.text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)))
       .on_click((_e, cx) => { if (!shown) { this.choose(r.root); this.refresh(cx); } cx.notify(); })
       .child(div().min_w(0).truncate().child(base(r.root)))
       .when(Boolean(st?.changes), (e) => e.child(div().flex_none().w(6).h(6).rounded(3).bg(t.blocked)))
-      .when(Boolean(st?.ahead), (e) => e.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`↑${st.ahead}`)))
-      .when(Boolean(st?.behind), (e) => e.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`↓${st.behind}`)));
+      .when(Boolean(st?.ahead), (e) => e.child(div().flex_none().text_size(FONT.meta).text_color(t.dim).child(`↑${st.ahead}`)))
+      .when(Boolean(st?.behind), (e) => e.child(div().flex_none().text_size(FONT.meta).text_color(t.dim).child(`↓${st.behind}`)));
   }
 
   // A heading of the Refs view: a line above every one but the first, then what the section
   // is and how many it has. A click folds it, but not while a filter holds every section open.
   section(t, s, first, filtering) {
     const count = s.count === s.total ? String(s.total) : `${s.count} of ${s.total}`;
-    const head = h_flex().id(`git-sec-${s.name}`).h(ROW).pl(8).pr(2).gap(6).items_center().rounded(6).text_size(11).text_color(t.muted)
+    const head = h_flex().id(`git-sec-${s.name}`).h(ROW).pl(8).pr(2).gap(6).items_center().rounded(6).text_size(FONT.meta).text_color(t.muted)
       .when(!filtering, (e) => e.cursor_pointer().hover((x) => x.text_color(t.foreground)).on_click((_e, cx) => { this.fold(s.name); cx.notify(); }))
       .child(svg(CHROME(s.open ? "chevron-down" : "chevron-right")).size(11).flex_none().text_color(t.dim))
-      .child(div().flex_none().font_semibold().text_size(12).child(s.label))
+      .child(div().flex_none().font_semibold().text_size(FONT.label).child(s.label))
       // A remote's name as it is written: names differ by their case.
-      .when(Boolean(s.title), (e) => e.child(div().flex_shrink(1).min_w(0).truncate().text_size(11.5).child(s.title)))
+      .when(Boolean(s.title), (e) => e.child(div().flex_shrink(1).min_w(0).truncate().text_size(FONT.label).child(s.title)))
       .child(div().flex_none().text_color(t.git_secondary ?? t.dim).child(count))
       .child(div().flex_1());
     if (s.kind === "heads" && this.status.oid) {
@@ -1814,15 +1815,15 @@ export default class GitPanel {
       .on_mouse_down("right", () => o.menu?.())
       .on_hover((hovered, cx) => { if (hovered) this.hot = id; else if (this.hot === id) this.hot = null; cx.notify(); })
       .child(svg(o.icon).size(12).flex_none().text_color(o.tint ?? t.dim))
-      .child(div().flex_shrink(1).min_w(0).truncate().text_size(13).when(Boolean(o.strong), (e) => e.font_medium()).child(o.name))
-      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.git_secondary ?? t.dim).child(o.sub?.(hot) ?? ""))
+      .child(div().flex_shrink(1).min_w(0).truncate().text_size(FONT.body).when(Boolean(o.strong), (e) => e.font_medium()).child(o.name))
+      .child(div().flex_1().min_w(0).truncate().text_size(FONT.meta).text_color(t.git_secondary ?? t.dim).child(o.sub?.(hot) ?? ""))
       .children(o.keep ?? [])
       .children(hot ? o.acts() : o.after ?? []);
   }
 
   // A pull request's number, with the state of its checks.
   pr(t, pr) {
-    return h_flex().flex_none().gap(3).items_center().text_size(10.5).text_color(pr.draft ? t.dim : t.muted)
+    return h_flex().flex_none().gap(3).items_center().text_size(FONT.meta).text_color(pr.draft ? t.dim : t.muted)
       .when(Boolean(pr.failure), (el) => el.id(`ci-pr-${pr.number}`).cursor_pointer()
         .tooltip(pr.failure.id ? "Show failed step" : "Open failed check")
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -1837,7 +1838,7 @@ export default class GitPanel {
       .child(h_flex().id("git-find").flex_1().min_w(0).h(28).pl(8).pr(2).gap(6).items_center().rounded(5).bg(t.background).border_1().border_color(this.finding ? t.accent : t.border).cursor_text()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .child(svg(CHROME("search")).size(13).flex_none().text_color(t.dim))
-        .child(div().flex_1().min_w(0).child(Input.new(this.find).w_full().text_size(12).text_color(t.foreground)))
+        .child(div().flex_1().min_w(0).child(Input.new(this.find).w_full().text_size(FONT.body).text_color(t.foreground)))
         .when(Boolean(this.query), (e) => e.child(this.button(t, "git-find-clear", CHROME("x"), "Clear the filter", () => this.filter("")))));
   }
 
@@ -1852,17 +1853,17 @@ export default class GitPanel {
       { heads: this.heads, remotes: this.remotes, remoteNames: this.remoteNames, tags: this.tags, stashes: this.stashes, branch: st.branch, head: st.oid, merged: this.merged },
       { query: this.query, folded: this.folded, all: this.all });
     const zoom = Number(settings()?.zoom) || 1, wide = (this.size?.width ?? 0) / zoom;
-    const small = (text, color, tip) => { const el = div().flex_none().text_size(10.5).text_color(color ?? t.dim).child(text); return tip ? el.tooltip(tip) : el; };
+    const small = (text, color, tip) => { const el = div().flex_none().text_size(FONT.meta).text_color(color ?? t.dim).child(text); return tip ? el.tooltip(tip) : el; };
     // The date in a column of its own width, as in the graph: the marks before it line up.
-    const ago = (time) => div().flex_none().min_w(AGO).flex().justify_end().text_size(10.5).text_color(t.dim).child(git.ago(time));
+    const ago = (time) => div().flex_none().min_w(AGO).flex().justify_end().text_size(FONT.meta).text_color(t.dim).child(git.ago(time));
     // What is said after a name is left out where only a few letters of it would fit: with the
     // row's marks, and with its buttons while the pointer is on it. Widths are guessed from
     // the number of letters: `marks` is the text of what follows, `kept` of what stays.
-    const width = (texts) => texts.reduce((n, m) => n + m.length * 5.6 + 7, 0);
+    const width = (texts) => texts.reduce((n, m) => n + m.length * 6.4 + 7, 0);
     const sub = (text, name, marks = [], kept = []) => (hot) => {
-      const room = wide - 80 - name.length * 7.1 - width(kept) - (hot ? ACTS : AGO + width(marks));
+      const room = wide - 80 - name.length * 7.6 - width(kept) - (hot ? ACTS : AGO + width(marks));
       // A short one is said whole or not at all; of a long one, a good part or nothing.
-      return text && room >= Math.min(100, text.length * 5.8 + 4) ? text : "";
+      return text && room >= Math.min(100, text.length * 6.4 + 4) ? text : "";
     };
     const selected = (sha) => this.sel?.kind === "commit" && (this.sel.sha === sha || this.sel.other === sha);
     const more = (id, menu) => this.button(t, `${id}-more`, ICON("more"), "More actions", () => menu());
@@ -1876,7 +1877,7 @@ export default class GitPanel {
           const marks = [], after = [];
           const mark = (text, el) => { marks.push(text); after.push(el); };
           if (row.merged) mark("merged", small("merged", t.dim, `Its commits are all in ${st.branch ?? "the commit checked out"}`));
-          if (h.gone) mark("Upstream missing", missingUpstreamBadge(t, h));
+          if (h.gone) mark("Upstream missing", missingUpstreamBadge(t, h, FONT.meta));
           else if (!h.upstream && !row.merged) mark("local", small("local", t.dim, "It has no upstream branch"));
           if (h.ahead) mark(`↑${h.ahead}`, small(`↑${h.ahead}`, t.muted));
           if (h.behind) mark(`↓${h.behind}`, small(`↓${h.behind}`, t.muted));
@@ -1934,10 +1935,10 @@ export default class GitPanel {
           }));
         }
       }
-      if (s.more) out.push(div().id(`git-all-${s.name}`).flex_none().h(24).pl(46).flex().items_center().text_size(11).text_color(t.dim).cursor_pointer().hover((x) => x.text_color(t.foreground))
+      if (s.more) out.push(div().id(`git-all-${s.name}`).flex_none().h(24).pl(46).flex().items_center().text_size(FONT.label).text_color(t.dim).cursor_pointer().hover((x) => x.text_color(t.foreground))
         .on_click((_e, cx) => { this.all[s.name] = true; cx.notify(); }).child(`Show all ${s.count}`));
     });
-    if (!list.length) out.push(div().flex_none().px(8).py(10).text_size(12).text_color(t.dim)
+    if (!list.length) out.push(div().flex_none().px(8).py(10).text_size(FONT.label).text_color(t.dim)
       .child(filtering ? `No branch, tag or stash matches “${this.query.trim()}”` : this.loading ? "Reading the repository…" : "No branches yet"));
     // The mouse's back button goes back to the graph.
     return v_flex().id("git-refs-view").flex_1().min_h(0)
@@ -1956,14 +1957,14 @@ export default class GitPanel {
       .on_click((_e, cx) => { if (this.settled()) o.click(); cx.notify(); })
       .on_mouse_down("right", () => o.menu?.())
       .on_hover((hovered, cx) => { if (hovered) this.hot = id; else if (this.hot === id) this.hot = null; cx.notify(); })
-      .child(div().w(10).flex_none().text_size(11).text_color(markColor(t, f.mark)).child(f.mark))
-      .child(fileLabel(t, f.path))
+      .child(div().w(13).text_center().flex_none().text_size(FONT.meta).text_color(markColor(t, f.mark)).child(f.mark))
+      .child(fileLabel(t, f.path, { size: FONT.body }))
       .when(hot && Boolean(o.act), (e) => e.child(this.button(t, `${id}-act`, o.act.icon, o.act.tip, o.act.run)))
-      .when(!(hot && o.act) && Boolean(f.add || f.del), e => e.child(lineCounts(t, f)));
+      .when(!(hot && o.act) && Boolean(f.add || f.del), e => e.child(lineCounts(t, f, FONT.meta)));
   }
 
   heading(t, label, after) {
-    return h_flex().h(24).flex_none().px(8).gap(6).items_center().text_size(11).text_color(t.dim).child(div().flex_1().child(label)).children(after ?? []);
+    return h_flex().h(24).flex_none().px(8).gap(6).items_center().text_size(FONT.label).text_color(t.dim).child(div().flex_1().child(label)).children(after ?? []);
   }
 
   fileActions(t) {
@@ -2012,14 +2013,14 @@ export default class GitPanel {
             cx.stop_propagation(); cx.notify();
           }
         })
-        .child(div().flex_1().min_w(0).child(Textarea.new(this.input).w_full().text_size(13).line_height("20px").text_color(t.foreground)))
+        .child(div().flex_1().min_w(0).child(Textarea.new(this.input).w_full().text_size(FONT.body).line_height("20px").text_color(t.foreground)))
         .child(this.button(t, "generate", ICON("write"), "Generate Commit Message…", cx => this.generate(cx),
           { spin: Boolean(this.writing), off: !total || Boolean(this.writing) })))
       .when(Boolean(this.drafts.get(this.draftKey)?.suggestion), e => e.child(this.button(t, "suggestion", ICON("write"), "Replace the current draft",
         () => this.useGenerated(), { label: "Use generated message" })))
       .child(h_flex().h(28).items_stretch().gap(1)
         .child(h_flex().id("git-commit").flex_1().min_w(0).items_center().justify_center().gap(6).rounded_l(5)
-          .bg(bg).text_color(ink).text_size(12.5).font_medium()
+          .bg(bg).text_color(ink).text_size(FONT.body).font_medium()
           .when(Boolean(enabled), el => el.cursor_pointer().hover(hoverEnabled))
           .tooltip(sync ? action : "Commit (Ctrl+Enter)")
           .on_click((_, cx) => { if (enabled) { if (sync) this.sync(cx); else this.commit(cx); cx.notify(); } })
@@ -2061,13 +2062,13 @@ export default class GitPanel {
         .on_click((_, cx) => { if (!query) { if (folded) this.collapsed.delete(id); else this.collapsed.add(id); cx.notify(); } })
         .on_mouse_down("right", () => this.menu({ kind: "work" }))
         .child(svg(CHROME(folded ? "chevron-right" : "chevron-down")).size(12).flex_none().text_color(t.muted))
-        .child(div().min_w(0).truncate().font_semibold().text_size(12).text_color(merge ? t.ansi1 : t.muted).child(name))
-        .child(div().text_color(t.git_secondary ?? t.dim).text_size(11.5).child(String(filtered.length)))
+        .child(div().min_w(0).truncate().font_semibold().text_size(FONT.label).text_color(merge ? t.ansi1 : t.muted).child(name))
+        .child(div().text_color(t.git_secondary ?? t.dim).text_size(FONT.meta).child(String(filtered.length)))
         .child(div().flex_1())
         .when(hot && !merge, e => e.child(this.button(t, "group-act-" + id, sign,
           (staged ? "Unstage" : "Stage") + " all listed files", cx => this.ask({ op, paths: filtered.map(f => f.path) }, cx))))
         .when(hot, e => e.child(this.button(t, "work-actions-" + id, ICON("more"), "File actions", () => this.menu({ kind: "work" }))))
-        .when(!hot && Boolean(totals.add || totals.del), e => e.child(lineCounts(t, totals))));
+        .when(!hot && Boolean(totals.add || totals.del), e => e.child(lineCounts(t, totals, FONT.meta))));
       const shown = filtered.slice(0, limit);
       const folders = this.folders ? byFolder(shown) : new Map([["", shown]]);
       const visible = [...folders].flatMap(([dir, list]) => this.foldedFolders.has(id + "/" + dir) && !query ? [] : list);
@@ -2084,10 +2085,10 @@ export default class GitPanel {
             })
             .child(svg(CHROME(closed ? "chevron-right" : "chevron-down")).size(11).text_color(t.dim))
             .child(svg(CHROME("folder")).size(14).text_color(t.muted))
-            .child(div().flex_1().truncate().text_size(12).text_color(t.muted).child(dir))
+            .child(div().flex_1().truncate().text_size(FONT.label).text_color(t.muted).child(dir))
             .when(!merge, e => e.child(this.button(t, "dir-action-" + k, sign, staged ? "Unstage listed files" : "Stage listed files",
               cx => this.ask({ op, paths: list.map(f => f.path) }, cx))))
-            .child(div().text_size(11.5).text_color(t.git_secondary ?? t.dim).child(String(list.length))));
+            .child(div().text_size(FONT.meta).text_color(t.git_secondary ?? t.dim).child(String(list.length))));
           if (closed) continue;
         }
         for (const f of list) {
@@ -2116,8 +2117,8 @@ export default class GitPanel {
               cx.notify();
             })
             .child(icon ? image(icon).size(15).flex_none() : svg(CHROME("file-text")).size(14).flex_none().text_color(t.muted))
-            .child(fileLabel(t, f.path, { grouped: Boolean(dir) }))
-            .when(!hover && this.panelWidth >= 400 && Boolean(add || del), e => e.child(lineCounts(t, { add, del })))
+            .child(fileLabel(t, f.path, { grouped: Boolean(dir), size: FONT.body }))
+            .when(!hover && this.panelWidth >= 400 && Boolean(add || del), e => e.child(lineCounts(t, { add, del }, FONT.meta)))
             .when(hover && f.mark !== "D", e => e.child(this.button(t, "edit-" + key, ICON("edit"), "Open File", () => this.edit(f.path))))
             .when(hover && !merge && !staged, e => e.child(this.button(t, "discard-" + key, ICON("discard"), "Discard Changes…", () => {
               const both = st.staged.some(x => x.path === f.path);
@@ -2127,7 +2128,7 @@ export default class GitPanel {
             .when(hover || merge, e => e.child(merge ? this.button(t, "resolve-" + key, ICON("edit"), "Merge Editor", () => this.resolve(f.path), { label: "Resolve" })
               : this.button(t, "stage-" + key, sign, (staged ? "Unstage " : "Stage ") + (paths.length > 1 ? paths.length + " selected files" : "Changes"),
                   cx => this.ask({ op, paths }, cx), { label: hover && paths.length > 1 ? String(paths.length) : null })))
-            .child(div().w(13).flex_none().text_center().text_size(11.5).font_medium().text_color(color).child(f.mark)));
+            .child(div().w(13).flex_none().text_center().text_size(FONT.meta).font_medium().text_color(color).child(f.mark)));
         }
       }
       if (!folded && filtered.length > limit) items.push(this.button(t, "more-" + id, CHROME("chevron-down"), "Load more",
@@ -2135,12 +2136,12 @@ export default class GitPanel {
     }
     if (!items.length) items.push(v_flex().px(14).py(20).gap(5).items_center()
       .child(svg(CHROME(total ? "search" : "circle-check")).size(20).text_color(total ? t.dim : t.done))
-      .child(div().text_size(12).text_color(t.muted).child(total ? "No matching files" : "Working tree clean")));
+      .child(div().text_size(FONT.label).text_color(t.muted).child(total ? "No matching files" : "Working tree clean")));
     const box = v_flex().size_full().min_h(0).min_w(0);
     if (compact) box.child(h_flex().h(28).px(9).gap(2).flex_none().items_center()
-      .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12).text_color(t.muted).child("Changes"))
+      .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(FONT.label).text_color(t.muted).child("Changes"))
       .children(this.fileActions(t)));
-    if (this.filtering) box.child(Input.new(this.fileFilter).mx(9).mt(6).h(28).px(8).rounded(4).border_1().border_color(t.accent).bg(t.background));
+    if (this.filtering) box.child(Input.new(this.fileFilter).text_size(FONT.body).mx(9).mt(6).h(28).px(8).rounded(4).border_1().border_color(t.accent).bg(t.background));
     box.child(div().flex_1().min_h(0).relative()
       .child(v_flex().id("git-work").absolute().inset_0().overflow_y_scroll().pt(4).pb(8).children(items))
       .child(Scrollbar.vertical("git-work").absolute().inset_0()));
@@ -2167,7 +2168,7 @@ export default class GitPanel {
       click: () => this.show(f.path, f.untracked ? "untracked" : null),
       menu: () => this.menu({ kind: "file", path: f.path, mark: f.mark, staged: false, work: false }),
     }));
-    if (files.length > FILES) rows.push(div().px(8).h(22).text_size(11).text_color(t.dim).child(`and ${files.length - FILES} more`));
+    if (files.length > FILES) rows.push(div().px(8).h(22).text_size(FONT.meta).text_color(t.dim).child(`and ${files.length - FILES} more`));
     const add = files.reduce((n, f) => n + (f.add || 0), 0), del = files.reduce((n, f) => n + (f.del || 0), 0);
     return div().size_full().relative()
       .child(v_flex().id("git-changed").absolute().inset_0().overflow_y_scroll().p(6)
@@ -2180,7 +2181,7 @@ export default class GitPanel {
 
   detail(t) {
     const s = this.sel;
-    if (!s) return div().p(14).text_size(12).text_color(t.dim).child(this.root && !this.loading ? "Select a commit to see what it changed" : "");
+    if (!s) return div().p(14).text_size(FONT.label).text_color(t.dim).child(this.root && !this.loading ? "Select a commit to see what it changed" : "");
     if (s.kind === "work") return this.work(t);
     if (s.kind === "stash") {
       const stash = this.stashes.find((x) => x.sha === s.sha);
@@ -2192,7 +2193,7 @@ export default class GitPanel {
         .child(h_flex().gap(6).items_start()
           .child(div().flex_1().min_w(0).text_color(t.foreground).child(stash.subject || stash.ref))
           .when(put, (e) => e.child(this.button(t, "git-stash-close", CHROME("x"), "Close", () => this.unpick()))))
-        .child(h_flex().gap(4).items_center().text_size(11).text_color(t.dim)
+        .child(h_flex().gap(4).items_center().text_size(FONT.meta).text_color(t.dim)
           .child(div().flex_1().child(`${stash.ref} · ${git.when(stash.time)}`))
           .child(this.button(t, "git-stash-apply", ICON("down"), "Apply, and keep the stash", (cx) => this.ask({ op: "stash-apply", ref: stash.ref, expect: same }, cx), { label: "Apply" }))
           .child(this.button(t, "git-stash-pop", ICON("down"), "Apply, and drop the stash", (cx) => this.ask({ op: "stash-pop", ref: stash.ref, expect: same }, cx), { label: "Pop" }))));
@@ -2206,8 +2207,8 @@ export default class GitPanel {
       const body = (d?.body ?? c.subject).split("\n"), rest = unwrap(body.slice(1).join("\n").trim());
       return v_flex().px(8).pt(4).pb(6).gap(5)
         .child(div().text_color(t.foreground).font_medium().child(body[0] || c.subject))
-        .when(Boolean(rest), (e) => e.child(div().text_size(12).text_color(t.muted).child(rest.length > 1200 ? `${rest.slice(0, 1200)}…` : rest)))
-        .child(h_flex().gap(6).items_center().text_size(11).text_color(t.dim)
+        .when(Boolean(rest), (e) => e.child(div().text_size(FONT.label).text_color(t.muted).child(rest.length > 1200 ? `${rest.slice(0, 1200)}…` : rest)))
+        .child(h_flex().gap(6).items_center().text_size(FONT.meta).text_color(t.dim)
           .child(div().flex_1().min_w(0).truncate().child(`${c.author} · ${git.when(c.time)}`))
           .when(Boolean(runInfo), (e) => e.child(h_flex().id("git-run").flex_none().gap(4).items_center().cursor_pointer().hover((x) => x.text_color(t.foreground)).tooltip(`${runInfo?.name} · ${runInfo?.state === "fail" ? "Show failed step" : "Open workflow run"}`)
             .on_click((_e, cx) => this.ask(runInfo.state === "fail" ? { op: "failure", run: runInfo } : { op: "url", url: runInfo.url }, cx))
@@ -2224,18 +2225,18 @@ export default class GitPanel {
   // one scrolls the graph to its row. `d`: what was read of them.
   compared(t, pair, d) {
     const mono = settings().font_family ?? "JetBrains Mono";
-    const end = (label, c) => h_flex().id(`git-end-${label}`).h(20).mx(-4).px(4).gap(6).items_center().rounded(5).text_size(11.5).cursor_pointer()
+    const end = (label, c) => h_flex().id(`git-end-${label}`).h(22).mx(-4).px(4).gap(6).items_center().rounded(5).text_size(FONT.label).cursor_pointer()
       .hover((s) => s.bg(t.hover)).tooltip("Show in the graph")
       .on_click((_e, cx) => { this.reveal(c.sha); cx.notify(); })
-      .child(div().flex_none().w(28).text_size(10).text_color(t.accent).child(label))
-      .child(div().flex_none().text_size(11).text_color(t.dim).font_family(mono).child(short(c.sha)))
+      .child(div().flex_none().w(30).text_size(FONT.meta).text_color(t.accent).child(label))
+      .child(div().flex_none().text_size(FONT.meta).text_color(t.dim).font_family(mono).child(short(c.sha)))
       .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(c.subject))
-      .child(div().flex_none().text_size(10.5).text_color(t.dim).child(git.ago(c.time)));
+      .child(div().flex_none().text_size(FONT.meta).text_color(t.dim).child(git.ago(c.time)));
     return v_flex().px(8).pt(4).pb(6).gap(5)
       .child(div().text_color(t.foreground).font_medium().child("Changes between two commits"))
       .child(v_flex().gap(1).child(end("from", pair.from)).child(end("to", pair.to)))
       // Not one after the other: the diff is of one commit's files with the other's.
-      .when(Boolean(d?.apart), (e) => e.child(div().text_size(11).text_color(t.muted)
+      .when(Boolean(d?.apart), (e) => e.child(div().text_size(FONT.meta).text_color(t.muted)
         .child("Separate lines of history: what only the first commit has shows as removed.")));
   }
 
@@ -2330,7 +2331,7 @@ export default class GitPanel {
     // The sidebar supplies its own frame and background.
     const p = props(), bare = this.bare = p?.bare === true || (!p?.overlay && !this.pin && inSheet());
     if (bare && !p?.overlay && shown && !checking()) this.publishList(cx);
-    const el = v_flex().id("git-panel").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(12.5)
+    const el = v_flex().id("git-panel").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(FONT.body)
       .when(!bare, (e) => e.rounded(10).bg(t.background).border_1().border_color(t.border))
       .track_focus(this.handle)
       .on_size_change((size, cx) => { this.size = size; cx.notify(); })

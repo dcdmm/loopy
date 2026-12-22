@@ -11,7 +11,7 @@ const { hasWorkList, WORK_LIST } = functionsFrom(src("navigation"), {}, ["hasWor
 const { graphLayout } = functionsFrom(src("graph-view"), { DISPLAY_LANES: 48 }, ["graphLayout"]);
 
 function fixture() {
-  const nodes = new Map(), labels = [], data = new Map(), requests = [];
+  const nodes = new Map(), labels = [], textNodes = new Map(), data = new Map(), requests = [];
   const { cx, settle } = events();
   cx.stop_propagation = () => {};
   function element() {
@@ -19,16 +19,21 @@ function fixture() {
     const el = new Proxy(node, { get: (_, method) => (value, fn) => {
       if (method === "id") nodes.set(value, node);
       if (method === "when" && value) fn(el);
-      if (method === "child" && typeof value === "string") labels.push(value);
+      if (method === "child" && typeof value === "string") {
+        labels.push(value);
+        textNodes.set(value, node);
+      }
+      if (method === "text_size") node.fontSize = value;
+      if (method === "truncate") node.truncated = true;
       if (method === "on_click" || method === "on_hover") node[method] = value;
       return el;
     } });
     return el;
   }
   const elements = { div: element, h_flex: element, v_flex: element, svg: element, image: element };
+  const fileRows = functionsFrom(src("file-row"), elements, ["fileLabel", "lineCounts"]);
   const panel = view(src("source-control"), {
-    ...elements, ...workflow, git, WORK_LIST, checking: () => false,
-    ...functionsFrom(src("file-row"), elements, ["fileLabel", "lineCounts"]),
+    ...elements, ...workflow, ...fileRows, git, WORK_LIST, checking: () => false,
     shared: key => data.get(key), setShared: (key, value) => data.set(key, value),
     fileIcon: () => null, isLight: () => false, Scrollbar: { vertical: element },
     Textarea: { new: element }, Input: { new: element },
@@ -46,11 +51,30 @@ function fixture() {
   const draw = () => {
     labels.length = 0;
     nodes.clear();
+    textNodes.clear();
     panel.head({});
     panel.work({});
   };
-  return { panel, nodes, labels, data, requests, draw, settle, cx };
+  return { panel, nodes, labels, textNodes, fileRows, data, requests, draw, settle, cx };
 }
+
+test("sidebar file labels stay readable beside hover actions without resizing the review list", () => {
+  const { panel, draw, nodes, textNodes, fileRows } = fixture();
+  const name = "项目侧栏与搜索结果的长文件名.ts", path = "components/" + name;
+  panel.status.unstaged = [{ path, mark: "M" }];
+  panel.hot = "unstaged/" + path;
+  draw();
+  assert.ok(nodes.has("stage-" + panel.hot));
+  assert.equal(nodes.get("git-view-work").fontSize, 13);
+  assert.equal(textNodes.get(name).fontSize, 14);
+  assert.ok(textNodes.get(name).truncated);
+  assert.equal(textNodes.get("components").fontSize, 13);
+  assert.equal(textNodes.get("M").fontSize, 12);
+
+  fileRows.fileLabel({}, path);
+  assert.equal(textNodes.get(name).fontSize, 13);
+  assert.equal(textNodes.get("components").fontSize, 12);
+});
 
 test("the compact Changes view keeps the composer below files and stages only the hovered group", () => {
   const { panel, nodes, labels, requests, draw, cx } = fixture();

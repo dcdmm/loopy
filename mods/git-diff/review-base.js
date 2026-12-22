@@ -19,9 +19,9 @@ function bind(cx) {
 
 const label = (ref) => ref.replace(/^refs\/(heads|remotes)\//, "");
 
-export function missingUpstreamBadge(t, branch) {
+export function missingUpstreamBadge(t, branch, size = 10.5) {
   const tip = branch.upstream ? `Git can no longer find ${branch.upstream}` : "Git can no longer find the configured upstream";
-  return div().flex_none().text_size(10.5).text_color(t.ansi1).tooltip(tip).child("Upstream missing");
+  return div().flex_none().text_size(size).text_color(t.ansi1).tooltip(tip).child("Upstream missing");
 }
 
 export default class BranchPicker {
