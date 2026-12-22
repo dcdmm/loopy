@@ -222,6 +222,45 @@ class PeerResult(unittest.TestCase):
         write(path, *rows, {"type": "event_msg", "payload": {
             "type": "agent_message", "phase": "final_answer", "message": "final"}})
         self.assertEqual(self.get("codex"), "final")
+        write(path, *rows, {"type": "event_msg", "payload": {"type": "agent_message", "message": "pending"}},
+              {"type": "event_msg", "payload": {"type": "turn_aborted"}})
+        self.assertIsNone(self.get("codex"))
+
+    def test_pi_tools_and_aborted_messages_are_not_completed_replies(self):
+        path = self.pi(("user", REQUEST))
+        initial = {"type": "session", "id": sid(1), "cwd": str(self.home)}
+        def msg(role, content, **attrs):
+            return {"type": "message", "message": {"role": role, "content": content, **attrs}}
+        progress = [{"type": "text", "text": "checking"}, {"type": "toolCall", "name": "ls"}]
+        for tail in ([msg("assistant", progress)], [msg("assistant", "partial", stopReason="error")],
+                     [msg("assistant", "checking"), msg("assistant", [], stopReason="aborted")],
+                     [msg("assistant", progress, stopReason="toolUse"), msg("toolResult", "private"),
+                      msg("assistant", "partial", stopReason="aborted")]):
+            rows = [initial, msg("user", REQUEST), *tail]
+            write(path, *rows)
+            self.assertIsNone(self.get())
+            self.assertFalse(self.replies(statusOnly=True)["worker"]["answered"])
+            self.assertNotIn("text", self.replies()["worker"])
+            self.assertTrue(sessions.read("pi", path, None, full=True)["messages"][-1]["text"])
+            write(path, *rows, msg("assistant", "complete", stopReason="stop"))
+            self.assertEqual(self.get(), "complete")
+
+    def test_claude_tools_and_interruptions_clear_progress_for_either_role(self):
+        path = self.home / ".claude/projects/project" / f"{sid(1)}.jsonl"
+        def msg(role, content, **attrs):
+            return {"type": role, "sessionId": sid(1), "cwd": str(self.home),
+                    "message": {"role": role, "content": content, **attrs}}
+        steps = [msg("user", REQUEST), msg("assistant", "progress", stop_reason="tool_use"),
+                 msg("user", REVIEW), msg("assistant", "checking"),
+                 msg("user", "[Request interrupted by user for tool use]")]
+        write(path, *steps)
+        roles = {k: {"agent": "claude"} for k in ("worker", "supervisor")}
+        for reply in self.replies(**roles, statusOnly=True).values():
+            self.assertEqual(reply, {"found": True, "answered": False})
+        write(path, *steps[:1], msg("assistant", [{"type": "text", "text": "working"}, {"type": "tool_use"}]))
+        self.assertIsNone(self.get("claude"))
+        write(path, *steps[:2], msg("assistant", "final", stop_reason="end_turn"))
+        self.assertEqual(self.get("claude"), "final")
 
     def test_codex_sqlite_final_pointer_and_second_precision(self):
         root = self.home / ".codex"

@@ -161,7 +161,7 @@ def clean_prompt(text):
     return "" if text.startswith(HIDDEN) else text
 
 
-def _message(agent, row, events=False):
+def _message(agent, row, events=False, *, delegation=False):
     kind = row.get("type")
     if agent == "codex":
         body = row.get("payload")
@@ -170,6 +170,8 @@ def _message(agent, row, events=False):
         if events:
             if kind != "event_msg":
                 return
+            if delegation and body.get("type") in ("turn_aborted", "task_aborted"):
+                return {"role": "assistant", "text": ""}
             if body.get("type") == "item_completed":
                 body = body.get("item")
                 if not isinstance(body, dict):
@@ -196,8 +198,20 @@ def _message(agent, row, events=False):
         role = body.get("role", kind)
         if agent == "claude" and role != kind:
             return
-        text = _text(body.get("content"))
+        content = body.get("content")
+        if delegation and role == "assistant":
+            # Clear any earlier progress even if the abort itself has no text.
+            # Older transcripts omit stop reasons, but still tag tool calls.
+            stop = body.get("stopReason") if agent == "pi" else body.get("stop_reason")
+            tool_call = isinstance(content, list) and any(
+                isinstance(p, dict) and p.get("type") in ("toolCall", "tool_use", "server_tool_use")
+                for p in content)
+            if tool_call or stop not in (None, "stop", "end_turn", "stop_sequence"):
+                return {"role": "assistant", "text": ""}
+        text = _text(content)
     if role == "user":
+        if delegation and text.startswith(("[Request interrupted by user", "<turn_aborted>")):
+            return {"role": "assistant", "text": ""}
         text = clean_prompt(text)
     if role in ("user", "assistant") and text:
         return {"role": role, "text": text}
@@ -243,26 +257,26 @@ def _metadata(agent, fp, size):
         return sid, cwd, fallback, False
 
 
-def _turns(fp, size, agent, events, query, latest=False):
+def _turns(fp, size, agent, events, query, latest=False, *, delegation=False):
     # Skip tool-heavy records before decoding. Escaped/non-ASCII strings
     # still need JSON decoding for exact Unicode casefold matching.
     token = query.encode()
     lines = _tail_lines(fp, size) if latest else _lines(fp, size)
     for raw in lines:
         if agent == "codex" and events and not (b'UserMessage' in raw or b'AgentMessage' in raw
-                or b'user_message' in raw or b'agent_message' in raw):
+                or b'user_message' in raw or b'agent_message' in raw or (delegation and b'_aborted' in raw)):
             continue
         if query and b'\\u' not in raw and b'\\' not in token and b'"' not in token:
             if token.isascii() and raw.isascii() and token not in raw.lower():
                 continue
             if not token.isascii() and raw.isascii():
                 continue
-        msg = _message(agent, _record(raw), events)
+        msg = _message(agent, _record(raw), events, delegation=delegation)
         if msg:
             yield msg
 
 
-def _scan(agent, path, full, query="", latest=False):
+def _scan(agent, path, full, query="", latest=False, *, delegation=False):
     if agent not in STORES or path.suffix != ".jsonl" or not _safe_parents(path):
         return
     info = path.lstat()
@@ -294,7 +308,7 @@ def _scan(agent, path, full, query="", latest=False):
             return item
         turns = deque()
         chars = 0
-        for msg in _turns(fp, size, agent, events, query):
+        for msg in _turns(fp, size, agent, events, query, delegation=delegation):
             text = msg["text"]
             if query:
                 idx = text.casefold().find(query)
@@ -312,9 +326,9 @@ def _scan(agent, path, full, query="", latest=False):
             return item
 
 
-def read(agent: str, path: Path, *, full: bool = False, latest: bool = False):
+def read(agent: str, path: Path, *, full: bool = False, latest: bool = False, delegation=False):
     try:
-        return _scan(agent, path, full, latest=latest)
+        return _scan(agent, path, full, latest=latest, delegation=delegation)
     except (OSError, ValueError, OverflowError):
         return None
 

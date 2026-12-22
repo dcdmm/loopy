@@ -94,7 +94,7 @@ def inventory(home, agents):
             continue
 
 
-def read(agent, path, sql, full=False, *, latest=False):
+def read(agent, path, sql, full=False, *, latest=False, delegation=False):
     if sql:
         if not full:
             return sql
@@ -102,7 +102,7 @@ def read(agent, path, sql, full=False, *, latest=False):
         item = codex_store.read(sql, full=True, latest=latest)
         if item and item.get("messages"):
             return item
-        legacy = json_store.read(agent, path, full=True, latest=latest) if path else None
+        legacy = json_store.read(agent, path, full=True, latest=latest, delegation=delegation) if path else None
         if legacy and legacy["id"] == sql["id"]:
             return {**sql, "messages": legacy["messages"]}
         # An index-only thread has a first prompt, but no verified last turn.
@@ -110,7 +110,7 @@ def read(agent, path, sql, full=False, *, latest=False):
     if agent == "agy":
         import agy_store
         return agy_store.read(path, full=full, latest=latest)
-    return json_store.read(agent, path, full=full, latest=latest)
+    return json_store.read(agent, path, full=full, latest=latest, delegation=delegation)
 
 
 def snippet(agent, path, sql, needle):

@@ -111,7 +111,7 @@ def _candidates(home, since_ms, wanted):
         kinds = [kind for kind in kinds if counts[kind] <= _MAX_CANDIDATES]
         if not kinds:
             continue
-        item = sessions.read(agent, path, sql, full=True)
+        item = sessions.read(agent, path, sql, full=True, delegation=True)
         if not item:
             continue
         for kind in kinds:
