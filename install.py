@@ -4,9 +4,11 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -37,17 +39,25 @@ FONT_FILES = {
 
 def herdr_home():
     if os.name == "nt":
-        profile = os.environ["USERPROFILE"]
+        profile = os.environ.get("USERPROFILE")
+        if not profile:
+            raise SystemExit("找不到 Windows 用户目录，请检查 USERPROFILE。")
     else:
         # Even in WSL mode the desktop app reads the Windows user's config.
-        win_home = subprocess.check_output(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-             "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $env:USERPROFILE"],
-            encoding="utf-8-sig",
-        ).strip()
-        profile = subprocess.check_output(
-            ["wslpath", "-u", win_home], encoding="utf-8"
-        ).strip()
+        try:
+            win_home = subprocess.check_output(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                 "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $env:USERPROFILE"],
+                encoding="utf-8-sig", timeout=10,
+            ).strip()
+            profile = subprocess.check_output(
+                ["wslpath", "-u", win_home], encoding="utf-8", timeout=10
+            ).strip()
+        except (OSError, subprocess.SubprocessError, UnicodeError) as error:
+            raise SystemExit("无法定位 Herdr 配置，请检查 WSL 中的 powershell.exe 和 wslpath，"
+                             "或改用 Windows PowerShell，将 python3 换成 py -3。") from error
+        if not win_home or not profile.startswith("/"):
+            raise SystemExit("无法从 WSL 获取 Windows 用户目录，请检查 USERPROFILE 和 wslpath。")
     return Path(profile) / ".config" / "herdr-app"
 
 
@@ -344,20 +354,28 @@ def install_pi(profile):
     return True
 
 
+def selected_wsl(app):
+    path = app / "settings.json"
+    if path.is_file():
+        settings = json.loads(path.read_text(encoding="utf-8-sig"))
+        distro = settings.get("wsl") if isinstance(settings, dict) else None
+        if isinstance(distro, str) and distro.strip():
+            return distro
+
+
 def pi_profiles(app):
     yield app.parent.parent  # Windows user profile
     if os.name != "nt":
         yield Path.home()
-    elif (app / "settings.json").is_file():
-        settings = json.loads((app / "settings.json").read_text(encoding="utf-8-sig"))
-        distro = settings.get("wsl") if isinstance(settings, dict) else None
-        if isinstance(distro, str) and distro:
-            path = subprocess.check_output(
-                ["wsl.exe", "--distribution", distro, "--exec", "sh", "-c", 'wslpath -w "$HOME"'],
-                encoding="utf-8", timeout=15,
-            ).strip()
-            if path:
-                yield Path(path)
+        return
+    distro = selected_wsl(app)
+    if distro:
+        path = subprocess.check_output(
+            ["wsl.exe", "--distribution", distro, "--exec", "sh", "-c", 'wslpath -w "$HOME"'],
+            encoding="utf-8", timeout=15,
+        ).strip()
+        if path:
+            yield Path(path)
 
 
 def sync_pi_profiles(app):
@@ -396,11 +414,176 @@ def bundle():
     yield from fonts()
 
 
+def require_herdr(app):
+    if not (check_path(app, directory=True) and check_path(app / "keys.json")
+            and check_path(app / "layouts", directory=True)):
+        raise SystemExit(f"找不到 Herdr 配置，请先启动一次 Herdr 并确认路径 {app}")
+
+
+# Run one bounded probe per environment. Never open a document viewer or an
+# agent, load shell profiles, or invoke a package manager to check availability.
+WINDOWS_TOOLS = r"""
+function Find-Program($name) {
+    (Get-Command -Name $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+}
+foreach ($name in 'git','rg','node') {
+    $exe = Find-Program "$name.exe"
+    if ($exe) {
+        $v = @(& $exe --version 2>$null)
+        if ($LASTEXITCODE -eq 0) { "$name $($v[0])" }
+    }
+}
+# List registered interpreters without asking a launcher to install Python.
+$launcher = Find-Program 'py.exe'
+$registered = $null
+if ($launcher) {
+    $versions = & $launcher -0 2>&1
+    foreach ($line in $versions) {
+        if ("$line" -match '^\s*-(?:V:)?(3\.\d+)') { $registered = $Matches[1]; break }
+    }
+}
+$python = Find-Program 'python.exe'
+if ($registered) { "python $registered" }
+elseif ($python -and $python -notlike '*\WindowsApps\*') {
+    "python $(& $python --version 2>&1)"
+}
+$git = Find-Program 'git.exe'
+$shells = @('C:\Program Files\Git\usr\bin\sh.exe','C:\Program Files (x86)\Git\usr\bin\sh.exe')
+if ($git) {
+    $base = & $git --exec-path 2>$null
+    if ($base) { $shells += "$base\..\..\..\usr\bin\sh.exe","$base\..\..\..\bin\sh.exe" }
+}
+if ((Find-Program 'sh.exe') -or ($shells | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })) { 'sh' }
+foreach ($name in 'soffice','libreoffice','pdfinfo','pdftoppm','mutool') {
+    if (Find-Program $name) { $name }
+}
+foreach ($root in 'C:\Program Files','C:\Program Files (x86)') {
+    if (Test-Path -LiteralPath "$root\LibreOffice\program\soffice.com" -PathType Leaf) { 'soffice' }
+}
+if (Test-Path -LiteralPath ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory() + 'csc.exe')) { 'csc' }
+'done'
+"""
+
+WSL_TOOLS = r"""
+for name in python3 git rg node; do
+    version=$("$name" --version 2>/dev/null) || continue
+    printf '%s %s\n' "$name" "$version" | head -n 1
+done
+for name in ffmpeg ffprobe soffice libreoffice pdfinfo pdftoppm mutool; do
+    command -v "$name" >/dev/null 2>&1 && printf '%s\n' "$name"
+done
+echo done
+"""
+
+
+def probe_tools(command):
+    output = subprocess.check_output(command, timeout=12, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     encoding="utf-8-sig", errors="replace")
+    tools = {}
+    lines = output.splitlines()
+    if not lines or lines[-1] != "done":
+        raise ValueError("依赖检查未完成")
+    for line in lines[:-1]:
+        name, _, version = line.partition(" ")
+        match = re.search(r"\d+\.\d+(?:\.\d+)?", version)
+        tools[name] = match.group() if match else ""
+    return tools
+
+
+def report_tools(tools, windows):
+    """Report only the features affected in this environment."""
+    missing = []
+
+    def report(label, available, effect, win_hint, package, recommended=False):
+        if available:
+            print(f"  [OK] {label}")
+            return
+        level = "建议" if recommended else "可选"
+        print(f"  [{level}] 当前环境未找到 {label}，{effect}。")
+        if windows:
+            print(f"         {win_hint}")
+        missing.append(package)
+
+    version = tools.get("python" if windows else "python3")
+    python_ok = version and tuple(map(int, version.split("."))) >= (3, 9)
+    label = "Python " + version if python_ok else "Python 3.9+" + (f"（当前为 Python {version}）" if version else "")
+    report(label, python_ok, "会话历史和额度查询不可用",
+           "安装 Python 3.9+，确保 py -3 或 python 可用。", "python3", True)
+    git_effect = "Git 管理不可用"
+    if windows and "sh" not in tools:
+        git_effect += "，部分文件操作和搜索也会受影响"
+    report(("Git " + tools.get("git", "")).strip(), "git" in tools, git_effect, "winget install Git.Git", "git", True)
+    if windows and "git" in tools:
+        report("sh.exe", "sh" in tools, "部分文件操作和搜索不可用",
+               "请检查 Git for Windows 是否包含 Git Bash。", "git", True)
+    report(("ripgrep (rg) " + tools.get("rg", "")).strip(), "rg" in tools, "全文搜索不可用",
+           "winget install BurntSushi.ripgrep.MSVC", "ripgrep", True)
+    report(("Node.js " + tools.get("node", "")).strip(), "node" in tools, "Pi 时间轴不可用",
+           "winget install OpenJS.NodeJS.LTS", "nodejs")
+    if not windows:
+        report("FFmpeg (ffmpeg + ffprobe)", {"ffmpeg", "ffprobe"} <= tools.keys(),
+               "WSL 图片预览将使用备用方式", None, "ffmpeg")
+    report("LibreOffice", "soffice" in tools or "libreoffice" in tools, "部分 Office 文档只能预览文本",
+           "winget install TheDocumentFoundation.LibreOffice", "libreoffice")
+    pdf = "Poppler" if {"pdfinfo", "pdftoppm"} <= tools.keys() else "MuPDF" if "mutool" in tools else None
+    report(pdf or "Poppler 或 MuPDF", pdf,
+           "PDF 和 Office 文档的分页预览不可用",
+           "将 Poppler 的 pdfinfo 和 pdftoppm 或 MuPDF 的 mutool 加入 PATH。", "poppler-utils")
+    if windows:
+        report("C# 编译器 (csc.exe)", "csc" in tools, "无法编译剪贴板工具",
+               "仍可使用已编译的工具或 PowerShell。", None)
+    elif missing:
+        print("  Ubuntu / Debian 可按需安装以下软件包")
+        print("    sudo apt install " + " ".join(missing))
+    return bool(missing)
+
+
+def check_dependencies(app):
+    print("正在检查系统环境…")
+    print(f"[OK] 安装器使用 Python {sys.version.split()[0]}")
+    require_herdr(app)
+    print(f"[OK] Herdr Desktop 配置 {app}")
+    print("Windows")
+    try:
+        tools = probe_tools(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_TOOLS])
+        warnings = report_tools(tools, windows=True)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        print("  [未检查] 无法检测 Windows 工具，请检查 powershell.exe 是否可用。")
+        warnings = True
+
+    try:
+        if os.name == "nt":
+            distro = selected_wsl(app)
+            if not distro:
+                return warnings
+            prefix = ["wsl.exe", "--distribution", distro, "--exec"]
+        else:
+            distro = os.environ.get("WSL_DISTRO_NAME", "当前发行版")
+            prefix = []
+        print(f"WSL · {distro}")
+        tools = probe_tools([*prefix, "sh", "-c", WSL_TOOLS])
+        return report_tools(tools, windows=False) or warnings
+    except (OSError, subprocess.SubprocessError, ValueError):
+        print("  [未检查] 无法检测 WSL 工具，可在对应发行版运行 python3 install.py --check。")
+        return True
+
+
+def confirm_install():
+    while True:
+        try:
+            answer = input("是否继续安装？[Y/n] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            answer = "n"
+        if answer in ("", "y", "yes"):
+            return
+        if answer in ("n", "no"):
+            raise SystemExit("已取消安装，未写入任何文件。")
+
+
 def install(app, upgrade=False):
+    require_herdr(app)
     keys = app / "keys.json"
     record = app / MANIFEST
-    if not check_path(app, directory=True) or not check_path(keys) or not check_path(app / "layouts", directory=True):
-        raise SystemExit(f"找不到 Herdr 配置，请先启动一次 Herdr 并确认路径 {app}")
     previous, legacy, built = {}, {}, None
     old_record = record.read_bytes() if check_path(record) else None
     if upgrade:
@@ -464,23 +647,45 @@ def install(app, upgrade=False):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="安装 Loopy 到 Windows 版 Herdr Desktop")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="仅检查系统依赖，不安装或修改配置")
     mode.add_argument("--pi", action="store_true", help="仅安装或更新当前环境的 Pi 时间轴扩展")
     mode.add_argument("--font", action="store_true", help="仅给已有的 Loopy 布局安装 Lark Plus 字体和开关")
     mode.add_argument("--upgrade", action="store_true", help="增量更新 Loopy 和 Pi 时间轴扩展，保留快捷键与个人设置")
+    parser.add_argument("-y", "--yes", action="store_true", help="缺少可选工具时直接继续，仍检查必需项")
     args = parser.parse_args(argv)
     try:
         if args.font:
             install_font(herdr_home())
         elif args.pi:
+            if not shutil.which("node"):
+                print("[可选] 未找到 Node.js，使用 Pi 时间轴前请先安装。")
             if not install_pi(Path.home()):
                 raise SystemExit("请先启动一次 Pi，并检查 ~/.pi/agent/extensions 目录。")
         else:
+            if sys.version_info < (3, 9):
+                raise SystemExit(f"当前 Python {sys.version.split()[0]} 版本过低，请使用 Python 3.9 或更高版本。")
             app = herdr_home()
+            warnings = check_dependencies(app)
+            if warnings:
+                print("如已安装相关工具，请检查对应环境的 PATH。")
+            if args.check:
+                print("检查完成，未安装或修改配置。")
+                return
+            if warnings:
+                print("以上提示不影响 Loopy 安装，可稍后按需补装。")
+                if not args.yes and sys.stdin and sys.stdin.isatty():
+                    confirm_install()
             install(app, upgrade=args.upgrade)
             sync_pi_profiles(app)
     except (OSError, subprocess.SubprocessError, ValueError) as error:
-        raise SystemExit(f"安装失败，请检查 Windows 或 WSL 环境及配置文件。\n{error}")
+        action = "检查" if args.check else "安装"
+        raise SystemExit(f"{action}失败，请检查 Windows 或 WSL 环境及配置文件。\n{error}")
 
 
 if __name__ == "__main__":
+    # Windows Python can otherwise send legacy code-page bytes to a WSL pipe.
+    if os.name == "nt" and not os.environ.get("PYTHONIOENCODING"):
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure") and not stream.isatty():
+                stream.reconfigure(encoding="utf-8")
     main()

@@ -4,9 +4,17 @@
 
 ## 安装
 
-1. 启动一次 Herdr Desktop 后退出。
-2. 在仓库根目录运行 [安装脚本](install.py)。PowerShell 用 `py -3 install.py`，WSL 用 `python3 install.py`，任选一个。
+1. 安装 Windows 版 Herdr Desktop，启动一次后退出。运行安装脚本的环境需要 **Python 3.9 或更高版本**。如果找不到 `py` 或 `python3`，请先安装 Python。
+2. 下载并解压完整仓库，在仓库根目录运行 [安装脚本](install.py)。PowerShell 用 `py -3 install.py`，WSL 用 `python3 install.py`，任选一个。
 3. 重新打开 Herdr，在 PowerShell 运行 `herdr-app.exe do layout.switch --name loopy`，在左侧图标栏切换项目、会话历史、文件、搜索和 Git。
+
+**只检查环境** 可在 PowerShell 运行 `py -3 install.py --check`，或在 WSL 运行 `python3 install.py --check`。这条命令不安装插件、不修改配置。
+
+首次安装和 `--upgrade` 都会先检查 Windows 工具。从 PowerShell 运行时还会检查 Herdr 选中的 WSL 发行版（如有），从 WSL 运行时检查当前发行版。检查不加载个人启动脚本。若已安装的工具显示缺失，请先核对对应环境的 PATH。
+
+- **必需项** 缺少 Herdr 配置或运行脚本的 Python 版本过低时，安装会停止。
+- **建议和可选项** 缺少工具时会列出受影响的功能和安装建议，不会自动安装依赖。在提示处按回车继续，输入 `n` 取消。加 `-y` 或在非交互环境运行时直接继续，仍会检查必需项。
+- **未检查** 表示检测失败，例如 WSL 启动超时。可在对应环境重试 `--check`。
 
 脚本把 9 个模块、布局、主题和字体装入 `%USERPROFILE%\.config\herdr-app`，保留已有快捷键并备份到 `keys.json.bak-loopy`。遇到冲突会停止。
 

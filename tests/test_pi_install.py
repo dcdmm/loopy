@@ -40,6 +40,7 @@ class PiInstallTests(unittest.TestCase):
         file = installer.ROOT / name
         bundle = [(name, file, installer.fingerprint(file))]
         with patch.object(installer, "herdr_home", return_value=self.app), \
+                patch.object(installer, "check_dependencies", return_value=False), \
                 patch.object(installer, "bundle", return_value=bundle), \
                 patch.object(installer, "pi_profiles", return_value=[self.win, self.wsl]):
             installer.main([])
