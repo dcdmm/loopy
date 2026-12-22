@@ -92,15 +92,17 @@ def records(home: Path):
         return
 
 
-def _messages(db, sid, latest=False):
+def _messages(db, sid, latest=False, *, delegation=False):
     # The separate user-message index and the turn's final answer pointer
     # avoid reading tool payloads, hidden context and intermediate commentary.
     if not _columns(db, "thread_items"):
         return []
     columns = _columns(db, "thread_turns")
-    users = db.execute("""SELECT rollout_ordinal, 'user', item_json FROM thread_items
-        WHERE thread_id=? AND item_type='userMessage' AND length(item_json)<=2097152
-        ORDER BY rollout_ordinal DESC LIMIT ?""", (sid, _LIMIT))
+    # Keep the position of a skipped prompt without loading its attachment.
+    body = "CASE WHEN length(item_json)<=2097152 THEN item_json END" if delegation else "item_json"
+    users = db.execute(f"""SELECT rollout_ordinal, 'user', {body} FROM thread_items
+        WHERE thread_id=? AND item_type='userMessage' AND (? OR length(item_json)<=2097152)
+        ORDER BY rollout_ordinal DESC LIMIT ?""", (sid, delegation, _LIMIT))
     replies = ()
     if "final_agent_item_id" in columns:
         order = "t" if "rollout_ordinal" in columns else "i"
@@ -112,6 +114,11 @@ def _messages(db, sid, latest=False):
     left = 16 * 1024 * 1024
     result = []
     for _, role, raw in merge(users, replies, key=lambda row: row[0], reverse=True):
+        if delegation and role == "user" and raw is None:
+            result.append({"role": "user", "text": ""})
+            if len(result) == _LIMIT:
+                break
+            continue
         if not isinstance(raw, (str, bytes)):
             continue
         left -= len(raw)
@@ -137,12 +144,12 @@ def _messages(db, sid, latest=False):
     return result
 
 
-def read(item: dict, full: bool = False, *, latest: bool = False):
+def read(item: dict, full: bool = False, *, latest: bool = False, delegation=False):
     result = {field: item[field] for field in ("id", "title", "cwd", "updated")}
     if not full and not latest:
         return dict(result, messages=[{"role": "user", "text": item["_first"]}] if item["_first"] else [])
     try:
         with _database(item["_db"]) as db:
-            return dict(result, messages=_messages(db, item["id"], latest))
+            return dict(result, messages=_messages(db, item["id"], latest, delegation=delegation))
     except _INVALID:
         return None

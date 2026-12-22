@@ -78,7 +78,14 @@ def candidates(agent: str, home: Path):
         return
 
 
-def _lines(fp, size, metadata=False):
+# A large tool result can occur between a marked request and its answer.
+# Inspect only the header of a skipped record, never its partial JSON body.
+_TOOL_HEADER = re.compile(
+    rb'"(?:role|type)"\s*:\s*"(?:toolResult|tool_result|function_call_output|custom_tool_call_output|'
+    rb'exec_command_end|CommandExecution)"')
+
+
+def _lines(fp, size, metadata=False, *, delegation=False):
     # Seek past the middle of oversized logs and discard the partial first
     # line of the tail. Never feed partial JSON to the message reader.
     ranges = [(0, min(size, HEAD if metadata else SCAN))]
@@ -87,6 +94,8 @@ def _lines(fp, size, metadata=False):
     for start, end in ranges:
         fp.seek(start)
         partial = start > 0
+        if partial and delegation:
+            yield None  # The omitted middle may contain another user turn.
         left = end - start
         while left:
             raw = fp.readline(min(left, HEAD))
@@ -96,6 +105,8 @@ def _lines(fp, size, metadata=False):
             complete = raw.endswith(b"\n") or (left == 0 and end == size)
             if complete and not partial:
                 yield raw
+            elif delegation and not partial and not _TOOL_HEADER.search(raw, 0, 4096):
+                yield None
             partial = not complete
 
 
@@ -261,8 +272,11 @@ def _turns(fp, size, agent, events, query, latest=False, *, delegation=False):
     # Skip tool-heavy records before decoding. Escaped/non-ASCII strings
     # still need JSON decoding for exact Unicode casefold matching.
     token = query.encode()
-    lines = _tail_lines(fp, size) if latest else _lines(fp, size)
+    lines = _tail_lines(fp, size) if latest else _lines(fp, size, delegation=delegation)
     for raw in lines:
+        if raw is None:
+            yield {"role": "user", "text": ""}
+            continue
         if agent == "codex" and events and not (b'UserMessage' in raw or b'AgentMessage' in raw
                 or b'user_message' in raw or b'agent_message' in raw or (delegation and b'_aborted' in raw)):
             continue

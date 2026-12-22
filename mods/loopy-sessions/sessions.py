@@ -99,7 +99,7 @@ def read(agent, path, sql, full=False, *, latest=False, delegation=False):
         if not full:
             return sql
         import codex_store
-        item = codex_store.read(sql, full=True, latest=latest)
+        item = codex_store.read(sql, full=True, latest=latest, delegation=delegation)
         if item and item.get("messages"):
             return item
         legacy = json_store.read(agent, path, full=True, latest=latest, delegation=delegation) if path else None
@@ -109,7 +109,7 @@ def read(agent, path, sql, full=False, *, latest=False, delegation=False):
         return None if latest else codex_store.read(sql)
     if agent == "agy":
         import agy_store
-        return agy_store.read(path, full=full, latest=latest)
+        return agy_store.read(path, full=full, latest=latest, delegation=delegation)
     return json_store.read(agent, path, full=full, latest=latest, delegation=delegation)
 
 
