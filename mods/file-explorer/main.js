@@ -1769,6 +1769,9 @@ export default class Files extends View {
     }
     const rows = this.rowIndex;
     const colors = s.loopy ? LOOPY_FILES : t;
+    // Preserve room for the name and Git badge even in deeply nested trees.
+    const indent = this.bare ? 16 : s.indent ?? 18;
+    const maxDepth = this.bare ? Math.max(1, Math.floor(((this.scroll?.viewport_size()?.width || 300) - 164) / indent)) : Infinity;
     const target = this.scrollTo ? this.tree.indexOf(this.scrollTo) : -1;
     const { start, end } = this.visibleRows = rowWindow(rows.length, this.scroll, target);
     this.virtual = start > 0 || end < rows.length;
@@ -1792,11 +1795,14 @@ export default class Files extends View {
       const target = aim !== null && aim !== "" && ops.within(path, aim);
       // Selected with Cmd, Ctrl or Shift: its own color, apart from the editor's file and the hover.
       const picked = sel.has(path);
-      out.push(h_flex().id(`file-${path}`).h(ROW).flex_none().pl(8 + depth * (s.indent ?? 18)).pr(8).gap(7).items_center().rounded(7).cursor_pointer()
+      const level = Math.min(depth, maxDepth);
+      const active = path === s.highlight;
+      const row = h_flex().id(`file-${path}`).h(ROW).flex_none().pl(8 + level * indent).pr(8).gap(this.bare ? 6 : 7).items_center().rounded(5).cursor_pointer()
+        .when(this.bare, el => el.relative().tooltip(path))
         .when(target, el => el.bg(path === aim ? t.selected : t.hover))
         .when(!target && picked, el => el.bg(t.selection))
-        .when(!target && !picked && path === s.highlight, el => el.bg(s.focused ? t.selected : t.list_selection ?? t.selected))
-        .when(!target && !picked && path !== s.highlight, el => el.hover(st => st.bg(t.hover)))
+        .when(!target && !picked && active, el => el.bg(!this.bare && s.focused ? t.selected : t.list_selection ?? t.selected))
+        .when(!target && !picked && !active, el => el.hover(st => st.bg(t.hover)))
         .when(dragged.has(path) || this.cut?.marked.has(path), el => el.opacity(0.5))
         // Herdr's file drag: the name follows the pointer, and a terminal takes it as a path:
         // all those selected, from one of them. The move within the list is this panel's own,
@@ -1828,7 +1834,9 @@ export default class Files extends View {
         .on_drop((e, cx) => this.dropped(e.paths, into, cx))
         .child(entry.dir ? svg(`mods/file-explorer/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
         .child(picture.size(16).flex_none().when(ignored, el => el.opacity(0.45)))
-        .child(div().flex_1().min_w(0).truncate().text_color(ignored ? t.dim : color).child(entry.name))
+        .child(div().flex_1().min_w(0).truncate()
+          .when(this.bare && !entry.dir, el => el.text_ellipsis_middle())
+          .text_color(ignored ? t.dim : this.bare && entry.dir && !mark ? t.muted : color).child(entry.name))
         .when(Boolean(entry.repo) && ignored, el => el.child(div().id(`repo-${path}`).size(14).flex_none()
           .tooltip("Nested Git repository · ignored by the enclosing repository")
           .child(this.fileIcons ? image("mods/better-icons/icons/git.svg").size(14)
@@ -1836,7 +1844,21 @@ export default class Files extends View {
         // Center dots and file badges in the same 16px column.
         .when(Boolean(mark), el => el.child(entry.dir
           ? div().size(6).mx(5).flex_none().rounded(3).bg(color).opacity(0.4)
-          : div().w(16).flex_none().text_center().text_size(this.bare ? 12 : 11.5).font_semibold().text_color(color).opacity(0.75).child(mark))));
+          : div().w(16).flex_none().text_center().text_size(this.bare ? 12 : 11.5).font_semibold().text_color(color)
+            .when(!this.bare, el => el.opacity(0.75)).child(mark)));
+      if (this.bare) {
+        // Absolute guides leave the full row as the drag and click target.
+        // At the depth cap, keep the guides nearest the file.
+        let parent = rows[i].prefix;
+        for (let column = level - 1; column >= 0; column--) {
+          const onPath = s.highlight && ops.within(s.highlight, parent);
+          row.child(div().absolute().top(0).bottom(0).left(14 + column * indent).w(1)
+            .bg(onPath ? t.accent : t.border).when(onPath, el => el.opacity(0.55)));
+          parent = ops.parent(parent);
+        }
+        if (active && !target) row.child(div().absolute().left(0).top(2).bottom(2).w(2).rounded(1).bg(t.accent));
+      }
+      out.push(row);
     }
     if (end < rows.length) out.push(div().h((rows.length - end) * ROW).flex_none());
     return out;
@@ -1965,12 +1987,12 @@ export default class Files extends View {
       // A release outside the window can be missed. Cancel stale drags on a new press.
       .on_mouse_down("left", (e, cx) => this.panelPress(e, cx))
       .on_mouse_down_out((_e, cx) => { this.pendingPreview = null; this.still(cx); })
-      .child(h_flex().id("files-head").h(bare ? BARE_HEAD : 42).flex_none().px(14).gap(8).items_center()
+      .child(h_flex().id("files-head").h(bare ? BARE_HEAD : 42).flex_none().pl(bare ? 12 : 14).pr(bare ? 6 : 14).gap(bare ? 4 : 8).items_center()
         .text_size(13)
         .when(!bare, el => el.border_b(1).border_color(t.border))
         .on_mouse_down("right", () => this.menu())
         .child(div().font_semibold().child("Files"))
-        .child(div().flex_1().min_w(0).truncate().text_right().text_size(bare ? 13 : 12).text_color(t.dim).child(this.root?.split(/[\\/]/).pop() ?? ""))
+        .child(div().flex_1().min_w(0).truncate().text_right().text_size(12).text_color(bare ? t.muted : t.dim).child(this.root?.split(/[\\/]/).pop() ?? ""))
         .when(Boolean(active), el => el.child(h_flex().id("files-reveal").size(24).flex_none().items_center().justify_center().rounded(6).cursor_pointer()
           .hover(st => st.bg(t.hover)).tooltip("Reveal active file in Files").on_click((_e, cx) => this.reveal(cx))
           .child(svg("mods/file-explorer/reveal.svg").size(15).text_color(t.muted))))

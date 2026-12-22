@@ -24,7 +24,8 @@ function tree() {
         if (typeof args[0] === "string") node.text = args[0];
         else node.children.push(nodes.get(args[0]));
       }
-      if (["text_color", "bg", "size", "opacity"].includes(method)) node[method] = args[0];
+      if (["text_color", "bg", "size", "opacity", "left", "w", "pl", "tooltip"].includes(method)) node[method] = args[0];
+      if (method === "text_ellipsis_middle") node.middle = true;
       if (method === "h") node.height = args[0];
       if (method === "height") return node.height;
       if (method === "drag_paths") node.paths = args[0];
@@ -94,6 +95,36 @@ test("a blank press targets the displayed folder across redraws and a row press 
   panel.treeKey({ key: "down", modifiers: {} }, cx);
   paste();
   assert.deepEqual(requests, [["paste", ""], ["paste", "d0"], ["paste", "d1"], ["paste", ""], ["paste", "d0"]]);
+});
+
+test("sidebar guides follow folder boundaries and preserve space for long filenames", () => {
+  const { panel, draw, drawn, scroll } = tree();
+  panel.bare = true;
+  scroll.viewport_size = () => ({ width: 248, height: 560 });
+  const name = "sidebar-navigation-with-many-parts.test.mjs";
+  const entries = panel.entries = new Map(), folders = panel.folders = new Set();
+  let prefix = "";
+  for (let i = 0; i < 12; i++) {
+    entries.set(prefix, [{ name: "a", dir: true }]);
+    prefix = prefix ? prefix + "/a" : "a";
+    folders.add(prefix);
+  }
+  entries.set(prefix, [{ name }]);
+  entries.get("").push({ name: "ab", dir: true });
+  folders.add("ab");
+  entries.set("ab", [{ name }]);
+  const highlight = prefix + "/" + name;
+  draw({ accent: "cyan", border: "gray", list_selection: "selected" }, { highlight, focused: true });
+  const file = drawn.get("file-" + highlight), other = drawn.get("file-ab/" + name);
+  assert.equal(file.tooltip, highlight);
+  assert.equal(file.children[2].middle, true);
+  assert.equal(file.children[2].text, name);
+  assert.equal(file.bg, "selected");
+  assert.equal(file.pl, 8 + 5 * 16);
+  assert.deepEqual(file.children.filter(c => c.w === 1).map(c => c.bg), Array(5).fill("cyan"));
+  assert.equal(file.children.find(c => c.w === 2).left, 0);
+  assert.deepEqual(other.children.filter(c => c.w === 1).map(c => c.bg), ["gray"]);
+  assert.equal(other.children.some(c => c.w === 2), false);
 });
 
 test("Files colors names and aligns subdued Git badges with the dots on collapsed folders", () => {
