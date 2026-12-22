@@ -165,6 +165,28 @@ class SessionRequests(unittest.TestCase):
                 self.assertLessEqual(cache.size, size)
                 self.assertEqual(cache.size, sum(p.stat().st_size for _, p in cache.entries))
 
+    def test_search_budget_grows_only_for_searchable_logs_and_stays_bounded(self):
+        cache = sessions.json_store.SearchCache()
+        cache.BASE_BYTES, cache.MAX_BYTES = 8192, 12288
+        texts = ("prompt", "x" * 3100 + "answer")
+        paths = [self.pi(i, texts=texts) for i in range(2)]
+        self.assertEqual(self.cached_search(cache, "answer"), self.request(query="answer"))
+        self.assertEqual(cache.budget, cache.BASE_BYTES)
+        paths.append(self.pi(2, texts=texts))
+        self.assertEqual(len(self.cached_search(cache, "answer")["rows"]), 3)
+        self.assertGreater(cache.size, cache.BASE_BYTES)
+        with patch.object(Path, "open", side_effect=AssertionError("reopened a cached log")):
+            self.assertFalse(self.cached_search(cache, "missing")["rows"])
+        paths.append(self.pi(3, texts=texts))
+        self.assertEqual(self.cached_search(cache, "answer"), self.request(query="answer"))
+        self.assertEqual(len(cache.entries), 3)
+        self.assertLessEqual(cache.size, cache.MAX_BYTES)
+        for path in paths[1:]:
+            path.unlink()
+        self.assertEqual(len(self.cached_search(cache, "answer")["rows"]), 1)
+        self.assertEqual(cache.budget, cache.BASE_BYTES)
+        self.assertEqual(cache.size, paths[0].stat().st_size)
+
     @unittest.skipIf(os.name == "nt", "Windows symlink creation needs extra permissions")
     def test_cached_folder_cannot_be_substituted_by_a_symlink(self):
         path = self.pi(texts=("prompt", "answer"))

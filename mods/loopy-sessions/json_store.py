@@ -311,19 +311,24 @@ def _version(info):
 class SearchCache:
     """Keep small, verified JSONL snapshots only for the lifetime of a list reader."""
     MAX_FILE = 256 * 1024
-    MAX_BYTES = 16 * 1024 * 1024
-    MAX_FILES = 8192
+    BASE_BYTES = 16 * 1024 * 1024
+    MAX_BYTES = 32 * 1024 * 1024
+    MAX_FILES = 12288
 
     def __init__(self):
         self.entries = {}
         self.size = 0
+        self.budget = self.BASE_BYTES
 
-    def validate(self, versions, agents):
+    def prepare(self, versions, agents, file_count):
         # Only entries returned by this scan's safe directory walk can be
         # reused. A renamed, deleted or replaced log loses its old snapshot.
         for key, info in versions.items():
             if key[0] in agents and (info is None or self.entries[key][0] != _version(info)):
                 self.size -= len(self.entries.pop(key)[-1])
+        # Allow about 4 KiB per log for large histories. This is an admission
+        # limit only, so switching filters neither allocates nor evicts data.
+        self.budget = min(self.MAX_BYTES, max(self.BASE_BYTES, file_count * 4096))
 
     def capture(self, agent, path, fp, opened, item, events):
         if opened.st_size > min(self.MAX_FILE, self.MAX_BYTES):
@@ -334,7 +339,7 @@ class SearchCache:
             return item, None
         # Scans visit newest first. Cycling older files through a full LRU
         # would evict every useful entry before the next scan could hit one.
-        if self.size + len(data) <= self.MAX_BYTES and len(self.entries) < self.MAX_FILES:
+        if self.size + len(data) <= self.budget and len(self.entries) < self.MAX_FILES:
             self.entries[agent, path] = (_version(opened), item, events, data)
             self.size += len(data)
         return item, (events, data)

@@ -315,8 +315,9 @@ def _scan(req, home, cache, index, interrupted):
     versions = dict.fromkeys(cache.entries) if query and cache is not None else None
     entries = (index.collect(home, stores, versions, check) if index is not None else
                sorted(inventory(home, stores, versions=versions, check=check), key=lambda it: it[:2], reverse=True))
-    if versions:
-        cache.validate(versions, stores)
+    if versions is not None:
+        file_count = sum(1 for _, _, kind, _, sql in entries if not sql and kind in json_store.STORES)
+        cache.prepare(versions, stores, file_count)
         del versions
     result = {"rows": rows, "root": str(root) if root else None}
     if not query and not before:
