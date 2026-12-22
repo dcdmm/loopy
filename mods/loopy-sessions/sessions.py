@@ -350,8 +350,8 @@ def _scan(req, home, cache, index, interrupted):
         pinned = key in pins
         pins.discard(key)
         try:
-            source = None
-            if query and cache is not None and not sql and agent in json_store.STORES:
+            cacheable = query and cache is not None and not sql and agent in json_store.STORES
+            if cacheable:
                 item, source = cache.read(agent, path)
             else:
                 item = read(agent, path, sql)
@@ -368,7 +368,7 @@ def _scan(req, home, cache, index, interrupted):
                 continue
             match = ""
             if query and agent + "/" + sid not in names and query not in (title + "\n" + cwd + "\n" + sid).casefold():
-                match = (cache.search(agent, source, query) if source is not None
+                match = (cache.search(agent, path, source, query) if cacheable
                          else snippet(agent, path, sql, query))
                 if not match:
                     continue

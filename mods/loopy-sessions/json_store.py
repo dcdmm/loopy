@@ -309,7 +309,7 @@ def _version(info):
 
 
 class SearchCache:
-    """Keep small, verified JSONL snapshots only for the lifetime of a list reader."""
+    """Keep verified search data only for the lifetime of a list reader."""
     MAX_FILE = 256 * 1024
     BASE_BYTES = 16 * 1024 * 1024
     MAX_BYTES = 32 * 1024 * 1024
@@ -319,6 +319,7 @@ class SearchCache:
         self.entries = {}
         self.size = 0
         self.budget = self.BASE_BYTES
+        self.large_budget = 0
 
     def prepare(self, versions, agents, file_count):
         # Only entries returned by this scan's safe directory walk can be
@@ -328,7 +329,18 @@ class SearchCache:
                 self.size -= len(self.entries.pop(key)[-1])
         # Allow about 4 KiB per log for large histories. This is an admission
         # limit only, so switching filters neither allocates nor evicts data.
-        self.budget = min(self.MAX_BYTES, max(self.BASE_BYTES, file_count * 4096))
+        reserve = file_count * 4096
+        self.budget = min(self.MAX_BYTES, max(self.BASE_BYTES, reserve))
+        self.large_budget = max(0, self.budget - reserve)
+
+    def _retain(self, agent, path, opened, item, events, data):
+        # Scans visit newest first. Cycling older files through a full LRU
+        # would evict every useful entry before the next scan could hit one.
+        # events=None marks folded text used only to reject definite misses.
+        limit = self.large_budget if events is None else self.budget
+        if self.size + len(data) <= limit and len(self.entries) < self.MAX_FILES:
+            self.entries[agent, path] = (_version(opened), item, events, bytes(data))
+            self.size += len(data)
 
     def capture(self, agent, path, fp, opened, item, events):
         if opened.st_size > min(self.MAX_FILE, self.MAX_BYTES):
@@ -337,11 +349,7 @@ class SearchCache:
         data = fp.read(opened.st_size)
         if len(data) != opened.st_size or _version(opened) != _version(os.fstat(fp.fileno())):
             return item, None
-        # Scans visit newest first. Cycling older files through a full LRU
-        # would evict every useful entry before the next scan could hit one.
-        if self.size + len(data) <= self.budget and len(self.entries) < self.MAX_FILES:
-            self.entries[agent, path] = (_version(opened), item, events, data)
-            self.size += len(data)
+        self._retain(agent, path, opened, item, events, data)
         return item, (events, data)
 
     def read(self, agent, path):
@@ -352,10 +360,54 @@ class SearchCache:
         return _scan(agent, path, False, cache=self) or (None, None)
 
     @staticmethod
-    def search(agent, source, query):
+    def _literal(query):
+        # JSON escapes and text synthesized by _text need the real decoder.
+        return (query.isprintable() and query not in "[image]"
+                and '\\' not in query and '"' not in query and '/' not in query)
+
+    @staticmethod
+    def _folded_miss(data, token):
+        if token in data or b'\\u' in data or b'\0' in data:
+            return
+        # A single ASCII tool result or inline image can dwarf the rest of
+        # a mixed-language log. Avoid converting those lines to Unicode.
+        folded = bytearray()
+        try:
+            for line in BytesIO(data):
+                folded += line.lower() if line.isascii() else line.decode().casefold().encode()
+        except UnicodeDecodeError:
+            return
+        if token not in folded:
+            return folded
+
+    def search_large(self, agent, path, fp, opened, item, events, query):
+        # Only read the body after the project and title checks. Larger
+        # rollouts keep the normal bounded, streaming search.
+        size = opened.st_size
+        if not self.MAX_FILE < size <= HEAD or not self._literal(query):
+            return _match(fp, size, agent, events, query)
+        fp.seek(0)
+        token = query.encode()
+        if token in fp.peek(1):
+            return _match(fp, size, agent, events, query)
+        data = fp.read(size)
+        if len(data) != size or _version(opened) != _version(os.fstat(fp.fileno())):
+            return _match(fp, size, agent, events, query)
+        folded = self._folded_miss(data, token)
+        if folded is None:
+            return _match(BytesIO(data), size, agent, events, query)
+        self._retain(agent, path, opened, item, None, folded)
+
+    def search(self, agent, path, source, query):
+        if source is None:
+            return search(agent, path, query, cache=self)
         # Use the same line limits, role filtering, escapes and case folding
         # as an uncached search. Preview text is truncated and cannot be used.
         events, data = source
+        if events is None:
+            if self._literal(query) and query.encode() not in data:
+                return None
+            return search(agent, path, query)
         if '\\' not in query and '"' not in query:
             token = query.encode()
             if data.isascii():
@@ -399,6 +451,8 @@ def _scan(agent, path, full, query="", latest=False, *, delegation=False, cache=
         title = " ".join(first["text"].split())[:240]
         item = {"id": sid, "cwd": cwd, "title": title, "messages": []}
         if cache is not None:
+            if query:
+                return cache.search_large(agent, path, fp, opened, item, events, query)
             return cache.capture(agent, path, fp, opened, item, events)
         if latest:
             last = next(_turns(fp, size, agent, events, "", latest=True), None)
@@ -429,10 +483,10 @@ def read(agent: str, path: Path, *, full: bool = False, latest: bool = False, de
         return None
 
 
-def search(agent: str, path: Path, query: str):
+def search(agent: str, path: Path, query: str, *, cache=None):
     query = query.strip().casefold()
     if query:
         try:
-            return _scan(agent, path, True, query)
+            return _scan(agent, path, True, query, cache=cache)
         except (OSError, ValueError, OverflowError):
             return None

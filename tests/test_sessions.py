@@ -187,6 +187,47 @@ class SessionRequests(unittest.TestCase):
         self.assertEqual(cache.budget, cache.BASE_BYTES)
         self.assertEqual(cache.size, paths[0].stat().st_size)
 
+    def test_large_log_cache_only_rules_out_misses_and_rechecks_visible_turns(self):
+        cache = sessions.json_store.SearchCache()
+        path = self.pi(cwd=self.other, texts=("prompt", "early hit", "正文" * 46000,
+            "末尾 Straße", 'Quote "foo" and \\bar', "路径/文件\t地址", [
+                {"type": "text", "text": "段落一"}, {"type": "text", "text": "段落二"}],
+            [{"type": "image", "name": "私密图片"}]))
+        path.write_bytes(path.read_bytes().replace(b"/", b"\\/"))
+        self.assertGreater(path.stat().st_size, cache.MAX_FILE)
+        self.assertFalse(self.cached_search(cache, "missing", scope="project", cwd=str(self.repo))["rows"])
+        for query in ("prompt", "early hit", "末尾"):
+            self.assertEqual(self.cached_search(cache, query), self.request(query=query))
+        self.assertEqual(cache.size, 0)
+        self.assertFalse(self.cached_search(cache, "missing")["rows"])
+        self.assertGreater(cache.size, 0)
+        with patch.object(Path, "open", side_effect=AssertionError("reopened a definite miss")):
+            self.assertFalse(self.cached_search(cache, "另一个关键词")["rows"])
+        for query in ("STRASSE", "末尾", '"foo"', "\\bar", "路径/文件", "文件\t地址", "一\n段落二", "[image]"):
+            with self.subTest(query=query):
+                page = self.request(query=query)
+                self.assertEqual(len(page["rows"]), 1)
+                self.assertEqual(self.cached_search(cache, query), page)
+        self.assertFalse(self.cached_search(cache, "私密图片")["rows"])
+        with path.open("a", encoding="utf-8") as fp:
+            fp.write("\n" + json.dumps({"type": "message", "message": {"role": "assistant", "content": "新增"}}))
+        self.assertTrue(self.cached_search(cache, "新增")["rows"])
+        self.assertEqual(cache.size, 0)
+
+    def test_large_log_cache_reserves_space_for_small_logs_and_skips_oversized_files(self):
+        cache = sessions.json_store.SearchCache()
+        long = self.pi(1, texts=("prompt", "x" * cache.MAX_FILE + "end"))
+        small = self.pi(2)
+        os.utime(small, (1700000000,) * 2)
+        cache.MAX_BYTES = long.stat().st_size + 1024
+        self.assertFalse(self.cached_search(cache, "missing")["rows"])
+        self.assertEqual(set(cache.entries), {("pi", small)})
+        self.pi(1, texts=("prompt", "x" * sessions.json_store.HEAD, "末尾"))
+        cache = sessions.json_store.SearchCache()
+        self.assertFalse(self.cached_search(cache, "missing")["rows"])
+        self.assertEqual(set(cache.entries), {("pi", small)})
+        self.assertEqual(self.cached_search(cache, "末尾"), self.request(query="末尾"))
+
     @unittest.skipIf(os.name == "nt", "Windows symlink creation needs extra permissions")
     def test_cached_folder_cannot_be_substituted_by_a_symlink(self):
         path = self.pi(texts=("prompt", "answer"))
