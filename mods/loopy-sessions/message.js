@@ -192,8 +192,8 @@ export class AgentMessage {
     this.options = this.peers(terminals);
     const placeholder = this.initiator ? "What should the worker do?" : "Write a message…";
     this.input = TextareaState.new({ rows: 6, placeholder, value: agentMessage.text || "" });
-    this.input.on("change", (_, cx) => { this.error = this.confirm = null; cx.notify(); });
-    this.input.on("submit", (event, cx) => { if (event.secondary && !this.confirm) this.send(cx); });
+    this.input.on("change", (_, cx) => { this.error = null; cx.notify(); });
+    this.input.on("submit", (event, cx) => { if (event.secondary) this.send(cx); });
     this.input.focus();
   }
 
@@ -231,7 +231,7 @@ export class AgentMessage {
       this.results.delete(key);
       if (!this.selected.delete(key)) this.selected.set(key, target);
     }
-    this.error = this.confirm = null;
+    this.error = null;
     this.input.focus();
     cx.notify();
   }
@@ -327,16 +327,15 @@ export class AgentMessage {
     });
   }
 
-  send(cx, confirmation = null) {
+  send(cx) {
     if (this.closed || this.busy || this.sent || checking()) return;
     const text = this.draft();
     const target = this.target, from = this.initiator;
     if (!text.trim() || draftError(text, from)) return;
     if (!from) return this.sendSelected(cx, text);
     if (!target || target.address === from.address) return;
-    if ((this.confirm ?? null) !== confirmation) return;
     this.busy = true;
-    this.error = this.confirm = null;
+    this.error = null;
     cx.notify();
     cx.spawn(async cx => {
       try {
@@ -348,19 +347,6 @@ export class AgentMessage {
           return;
         }
         const caller = snapshots[from.address];
-        const turns = JSON.stringify(snapshots);
-        const done = participants.filter(p => snapshots[p.address].status === "done");
-        if (done.length && confirmation?.turns !== turns) {
-          if (!sameHost(this.where) || this.draft() !== text) return;
-          const note = done.length === 2 ? "Both sessions have unread replies. Start new turns?"
-            : this.label(done[0]) + " has an unread reply. Start a new turn?";
-          this.confirm = { turns, note };
-          return;
-        }
-        if (confirmation && confirmation.turns !== turns) {
-          this.error = changedTurns;
-          return;
-        }
         let command;
         if (!caller.relay) {
           command = await peerCommand(this.where);
@@ -374,7 +360,7 @@ export class AgentMessage {
           const latest = {};
           const stale = sameHost(this.where) ? await checkTurns(participants, latest) : changed;
           if (this.closed) return;
-          if (stale || JSON.stringify(latest) !== turns) {
+          if (stale || JSON.stringify(latest) !== JSON.stringify(snapshots)) {
             this.error = stale || changedTurns;
             return;
           }
@@ -432,7 +418,6 @@ export class AgentMessage {
   render(t) {
     const text = this.draft();
     const from = this.initiator;
-    const confirmation = this.confirm;
     const invalid = draftError(text, from);
     const error = invalid || this.error;
     const count = this.selected.size;
@@ -453,7 +438,6 @@ export class AgentMessage {
       .child(Textarea.new(this.input).disabled(!!this.busy).w_full().h(142).px(10).py(8).rounded(6)
         .bg(t.background).border_1().border_color(t.input))
       .when(!!error, el => el.child(div().text_size(12).text_color(t.blocked).child(error)))
-      .when(!!confirmation && !error, el => el.child(div().text_size(12).text_color(t.muted).child(confirmation.note)))
       .child(h_flex().items_center().gap(8)
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(from ? t.muted : t.dim)
           .child(from ? "Summary in " + this.label(from) : "Ctrl + Enter"))
@@ -462,7 +446,7 @@ export class AgentMessage {
           .on_click(() => closeOverlay(this.overlay)).child(this.results.size ? "Close" : "Cancel")))
         .child(h_flex().id("message-send").h(28).px(14).rounded(5).items_center().font_semibold()
           .bg(enabled ? t.accent : t.raised).text_color(enabled ? t.background : t.dim)
-          .when(enabled, el => el.cursor_pointer().on_click((_e, cx) => this.send(cx, confirmation)))
-          .child(this.busy ? "Sending…" : confirmation ? "Delegate anyway" : label)));
+          .when(enabled, el => el.cursor_pointer().on_click((_e, cx) => this.send(cx)))
+          .child(this.busy ? "Sending…" : label)));
   }
 }

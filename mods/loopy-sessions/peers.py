@@ -138,9 +138,8 @@ def pair(source, target, text, completed_turn=None):
         raise PeerError("Choose a different terminal.")
     term, peer = resolve(target)
     if completed_turn is not None:
-        # A viewed "done" can persist until the next user message. Never
-        # infer consent from a status badge. Only accept the exact finished
-        # turn selected in the delegate dialog.
+        # A viewed "done" can persist until the next user message. Only
+        # accept the exact finished turn captured when Delegate was sent.
         if completed_turn < 0 or peer["state"] != "done" or term.get("turn") != completed_turn:
             raise PeerError("The selected completed turn changed. Nothing sent.")
     elif peer["state"] != "idle":
@@ -228,7 +227,7 @@ def main():
         command = commands.add_parser(verb)
         if verb == "ask":
             turn = command.add_mutually_exclusive_group()
-            turn.add_argument("--completed-turn", type=int, help="Exact finished turn confirmed in the dialog")
+            turn.add_argument("--completed-turn", type=int, help="Exact finished turn captured by Delegate")
             turn.add_argument("--expected-turn", type=int)
             command.add_argument("--expected-id")
             command.add_argument("--request-id")

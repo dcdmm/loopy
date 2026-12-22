@@ -206,23 +206,19 @@ test("rejected and unconfirmed direct sends never create a delegation record", a
   }
 });
 
-test("direct delegation refuses stale turns after tool lookup, including completed-turn approval", async () => {
+test("direct delegation refuses stale turns after tool lookup, including finished turns", async () => {
   for (const windows of [true, false]) for (const address of ["t7", "t8"]) {
-    for (const state of ["idle", "working", "done"]) {
+    for (const [before, after] of [["idle", "idle"], ["done", "working"], ["done", "done"], ["done", "idle"]]) {
       const f = delegate(windows);
-      if (state !== "idle") {
-        f.cores[address].status.state = "done";
-        f.submit(); await f.settle(); f.paint();
-        assert.ok(f.labels.includes("Delegate anyway"));
-      }
+      f.cores[address].status.state = before;
       f.state.onProbe = () => {
         f.cores[address].turn++;
-        f.cores[address].status.state = state;
+        f.cores[address].status.state = after;
       };
       f.click("message-send"); await f.settle();
-      assert.ok(!f.cli.some(a => a[0] === "send"), [windows, address, state]);
+      assert.ok(!f.cli.some(a => a[0] === "send"), [windows, address, before, after]);
       assert.equal(f.jobs.length, 0);
-      assert.ok(f.view.error);
+      assert.match(f.view.error, after === "working" ? /current reply/ : /turns changed/);
     }
   }
 });
@@ -241,16 +237,16 @@ test("a missing or mismatched direct receipt cannot report success or replay the
   }
 });
 
-test("an approval cannot be carried over to a different idle turn", async () => {
-  const f = delegate();
-  const caller = f.cores.t7;
-  caller.status.state = "done";
-  f.submit(); await f.settle(); f.paint();
-  caller.status.state = "idle";
-  caller.turn++;
-  f.click("message-send"); await f.settle();
-  assert.equal(f.cli.filter(a => a[0] === "send").length, 0);
-  assert.match(f.view.error, /turns changed/);
+test("a finished participant never bypasses the other agent's busy or blocked state", async () => {
+  for (const address of ["t7", "t8"]) for (const state of ["working", "blocked"]) {
+    const f = delegate();
+    f.cores.t7.status.state = f.cores.t8.status.state = "done";
+    f.cores[address].status.state = state;
+    f.click("message-send"); await f.settle();
+    assert.ok(f.view.error);
+    assert.ok(!f.cli.some(a => a[0] === "send"));
+    assert.equal(f.jobs.length, 0);
+  }
 });
 
 test("one conversation lookup covers both linked terminals but each gets a fresh Core check", async () => {
@@ -298,34 +294,27 @@ test("a shared lookup cannot carry a delegation to another host or a replaced pa
   }
 });
 
-test("a finished initiator requires confirmation, then only its own idle guard is lifted", async () => {
+test("one click delegates from a finished supervisor and keeps the idle worker guard", async () => {
   const f = delegate();
   f.cores.t7.status.state = "done";
-  f.submit(); await f.settle(); f.paint();
-  assert.ok(f.labels.includes("Codex review has an unread reply. Start a new turn?"));
-  assert.ok(f.labels.includes("Delegate anyway"));
-  assert.ok(!f.view.error);
-  assert.ok(!f.cli.some(a => a[0] === "send"));
   f.click("message-send"); await f.settle();
+  assert.deepEqual(f.closed, ["sheet"]);
   assert.deepEqual(f.cli.at(-1).slice(0, -1), ["send", "--json", "--", "t7"]);
   assert.match(f.cli.at(-1).at(-1), /ask --expected-turn 3 --request-id [0-9a-f]{32} t8\.pi/);
 });
 
-test("only an extra explicit click can continue the same completed delegation turn", async () => {
-  const f = delegate();
-  f.cores.t8.status.state = "done";
-  f.submit(); await f.settle(); f.paint();
-  assert.ok(f.labels.includes("Pi has an unread reply. Start a new turn?"));
-  f.submit(); await f.settle();
-  assert.equal(f.cli.length, 2);
-  f.cores.t8.turn++;
-  f.click("message-send"); await f.settle(); f.paint();
-  assert.ok(!f.cli.some(a => a[0] === "send"));
-  assert.equal(f.jobs.length, 0);
-  f.click("message-send"); await f.settle();
-  assert.equal(f.cli.at(-1).at(-2), "t7");
-  assert.match(f.cli.at(-1).at(-1), /ask --completed-turn 4 --request-id [0-9a-f]{32} t8\.pi/);
-  assert.ok(!f.cli.flat().includes("--force"));
+test("Ctrl+Enter delegates once to a finished Pi worker and pins its exact turn", async () => {
+  for (const windows of [true, false]) {
+    const f = delegate(windows);
+    f.cores.t8.status.state = "done";
+    f.cores.t8.turn = 4;
+    f.submit(); await f.settle();
+    assert.deepEqual(f.closed, ["sheet"]);
+    assert.equal(f.jobs.length, 1);
+    assert.deepEqual(f.cli.at(-1).slice(0, -1), ["send", "--json", "--if", "idle", "--", "t7"]);
+    assert.match(f.cli.at(-1).at(-1), /ask --completed-turn 4 --request-id [0-9a-f]{32} t8\.pi/);
+    assert.ok(!f.cli.flat().includes("--force"));
+  }
 });
 
 function piPair(duplicate = false) {
@@ -342,16 +331,12 @@ function piPair(duplicate = false) {
   return { ...f, cores };
 }
 
-test("delegation shows both roles, who summarizes and whose unread reply needs confirmation", async () => {
+test("delegation shows both roles and who summarizes before sending in one click", async () => {
   const f = piPair();
   f.cores.t7j.status.state = "idle";
   for (const label of ["Supervisor", "Pi 002", "Worker", "Pi 001", "Summary in Pi 002", "Delegate"])
     assert.ok(f.labels.includes(label), label);
-  f.submit(); await f.settle(); f.paint();
-  assert.ok(f.labels.includes("Pi 002 has an unread reply. Start a new turn?"));
   assert.ok(!f.labels.some(s => /\bt7[klj]\b|Continue/.test(s)));
-  assert.ok(!f.cli.some(a => a[0] === "send"));
-  assert.equal(f.jobs.length, 0);
   f.click("message-send"); await f.settle();
   assert.equal(f.notices[0].title, "Delegating · Pi 002 → Pi 001");
   assert.equal(f.jobs[0].route, "Pi 002 → Pi 001");
@@ -359,26 +344,27 @@ test("delegation shows both roles, who summarizes and whose unread reply needs c
   assert.equal(f.cli.filter(a => a[0] === "send").length, 1);
 });
 
-test("same-name peers are disambiguated and changing the draft invalidates both confirmations", async () => {
+test("two finished Pi sessions with the same name receive one delegation of the edited task", async () => {
   const f = piPair(true);
   assert.ok(f.labels.includes("Pi 002 · t7k"));
   assert.ok(f.labels.includes("Pi 002 · t7j"));
-  f.submit(); await f.settle(); f.paint();
-  assert.ok(f.labels.includes("Both sessions have unread replies. Start new turns?"));
-  const staleClick = f.clicks.get("message-send");
   f.type("Other task");
   assert.ok(f.labels.includes("Delegate"));
-  staleClick({}, events().cx);
-  assert.equal(f.view.busy, false);
-  f.submit(); await f.settle(); f.paint();
-  assert.ok(f.labels.includes("Delegate anyway"));
-  assert.ok(!f.cli.some(a => a[0] === "send"));
+  f.click("message-send"); await f.settle();
+  assert.deepEqual(f.closed, ["sheet"]);
+  f.submit(); await f.settle();
+  const sends = f.cli.filter(a => a[0] === "send");
+  assert.equal(sends.length, 1);
+  assert.equal(sends[0].at(-2), "t7k");
+  assert.match(sends[0].at(-1), /ask --completed-turn 2 .* t7j\.pi/);
+  assert.ok(sends[0].at(-1).endsWith("Other task"));
 });
 
 test("a Codex terminal without --no-daemon uses the desktop relay without typing a tool command", async () => {
-  for (const accepted of [true, false]) {
+  for (const accepted of [true, false]) for (const status of ["idle", "done"]) {
     const requests = [];
     const f = delegate(false, (...args) => { requests.push(args); return accepted; });
+    f.cores.t7.status.state = f.cores.t8.status.state = status;
     f.submit(); await f.settle();
     assert.equal(requests.length, 1);
     const [,where,from,to,text,snapshot,check,job] = requests[0];
@@ -391,7 +377,8 @@ test("a Codex terminal without --no-daemon uses the desktop relay without typing
     assert.equal(to.address, "t8");
     assert.equal(text, f.state.text);
     assert.equal(snapshot.t7.turn, 3);
-    assert.equal((await check(to, 3)).status, "idle");
+    assert.equal(snapshot.t7.status, status);
+    assert.equal((await check(to, 3)).status, status);
     f.cores.t8.turn++;
     await assert.rejects(check(to, 3));
     assert.ok(f.cli.every(a => a[0] === "get"));
