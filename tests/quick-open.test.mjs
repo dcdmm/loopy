@@ -61,6 +61,30 @@ test("a large result list yields, rejects stale searches and keeps later exact m
   assert.ok(pauses > 1);
 });
 
+test("batch cutoffs preserve complete rankings and recent bonuses after a partial scan", async () => {
+  const paths = Array.from({ length: 12500 }, (_, i) => {
+    const name = ["main.js", "Main-test.ts", "domain.txt", "my-app-index.ts", "页面.ts"][i % 5];
+    return "main/part" + (12500 - i) + "/" + name;
+  });
+  const recent = paths.slice(-60).reverse();
+  const pause = async () => true;
+  assert.equal(await files.matches(paths, "main", recent, async () => false), null);
+  for (const q of ["main", "m", "m-ai", "TS part", "页面", "MAIN.js", "main/part1"]) {
+    const full = await files.matches(paths, q, recent, pause, paths.length);
+    assert.deepEqual(await files.matches(paths, q, recent, pause), full.slice(0, 200));
+    assert.deepEqual(await files.matches(paths, q, recent, pause, 1), full.slice(0, 1));
+  }
+  paths[0] = "Quick/FILE.txt";
+  assert.deepEqual(await files.matches(paths, "file.txt", [], pause), [paths[0]]);
+});
+
+test("a later basename occurrence beats a path hit and a plain prefix beats a word boundary", async () => {
+  const paths = ["main/lib.js", "main/pre-main.ts", "main/domain.ts", "main/MAIN.ts", "a/main", "main"];
+  assert.deepEqual(await files.matches(paths, "main", [], async () => true), [
+    "main", "a/main", "main/MAIN.ts", "main/pre-main.ts", "main/domain.ts", "main/lib.js",
+  ]);
+});
+
 function host() {
   const actions = [], current = { tab: "a", pane: "shell" };
   const panes = [{ tab: "a", pane: "shell" }, { tab: "a", pane: "other" }, { tab: "b", pane: "elsewhere", mod: "file-editor" }];

@@ -23,31 +23,46 @@ export function relativePath(path, root, wsl) {
   return same ? path.slice(prefix.length) : null;
 }
 
-const boundary = /[\/._ -]/;
+const boundary = "/._ -";
 
-// A whole path or filename always beats a prefix. Prefer adjacent letters
-// and word starts (e.g. "qf" for "quick-files.js") over scattered characters.
-function score(path, name, word) {
-  if (path === word) return 1400;
-  if (name === word) return 1250;
-  if (name.startsWith(word)) return 1000;
-  const at = name.indexOf(word);
-  if (at > 0) return boundary.test(name[at - 1]) ? 900 : 800;
-  if (path.includes(word)) return 600;
-  let next = 0, points = 0;
+// Only split the path at its final slash when some part of the word
+// matched. A directory can contain the word before the filename does.
+function score(path, word, floor, positions) {
+  const first = path.indexOf(word);
+  if (first >= 0) {
+    if (path === word) return 1400;
+    const base = path.lastIndexOf("/") + 1;
+    const at = first < base ? path.indexOf(word, base) : first;
+    if (at < 0) return 600;
+    if (at === base) return path.length === base + word.length ? 1250 : 1000;
+    return boundary.includes(path[at - 1]) ? 900 : 800;
+  }
+  // The caller has already subtracted the recent-file bonus from the cut.
+  if (word.length === 1 || floor > 500) return -1;
+  let next = 0;
   for (let i = 0; i < word.length; i++) {
     const found = path.indexOf(word[i], next);
     if (found < 0) return -1;
-    if (!found || boundary.test(path[found - 1])) points += 6;
-    if (i && found === next) points += 3;
-    if (found >= path.length - name.length) points += 2;
+    positions[i] = found;
     next = found + 1;
+  }
+  const base = path.lastIndexOf("/") + 1;
+  let points = 0;
+  for (let i = 0; i < word.length; i++) {
+    const found = positions[i];
+    if (!found || boundary.includes(path[found - 1])) points += 6;
+    if (i && found === positions[i - 1] + 1) points += 3;
+    if (found >= base) points += 2;
   }
   return Math.min(500, points);
 }
 
 const compare = (a, b) => b.points - a.points || a.path.length - b.path.length ||
   (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+
+// A listing is replaced on refresh. Normalize lazily, so showing recent
+// files and cancelling a partial scan never need to prepare the whole tree.
+const normalized = new WeakMap();
 
 // Yield between batches in large workspaces. A newer keystroke can retire a
 // search before it updates the selection or submits a pending Enter.
@@ -62,21 +77,44 @@ export async function matches(files, query, recent, pause, limit = 200) {
     }
     return [...first];
   }
-  const best = [];
+  let index = normalized.get(files);
+  if (!index) {
+    index = { paths: [], lower: [] };
+    normalized.set(files, index);
+  }
+  const { paths, lower } = index, positions = [];
+  const best = [], single = words.length === 1, ranked = recentRank.size > 0;
+  let worst;
   for (let i = 0; i < files.length; i++) {
     if (i && i % 3072 === 0) {
-      best.sort(compare);
-      if (best.length > limit) best.length = limit;
+      if (best.length > limit) {
+        best.sort(compare);
+        best.length = limit;
+        worst = best[limit - 1];
+      }
       if (!await pause()) return null;
     }
-    const path = files[i], lower = path.toLowerCase(), name = lower.slice(lower.lastIndexOf("/") + 1);
-    let points = recentRank.get(path) ?? 0;
-    for (const word of words) {
-      const n = score(lower, name, word);
-      if (n < 0) { points = -1; break; }
-      points += n;
+    const path = files[i];
+    if (paths[i] !== path) {
+      paths[i] = path;
+      lower[i] = path.toLowerCase();
     }
-    if (points >= 0) best.push({ path, points });
+    const bonus = ranked ? recentRank.get(path) ?? 0 : 0;
+    let points = score(lower[i], words[0], single && worst ? worst.points - bonus : 0, positions);
+    if (points < 0) continue;
+    if (!single) {
+      for (let j = 1; j < words.length; j++) {
+        const n = score(lower[i], words[j], 0, positions);
+        if (n < 0) { points = -1; break; }
+        points += n;
+      }
+      if (points < 0) continue;
+    }
+    points += bonus;
+    // Results below the last batch's cut cannot re-enter the top list.
+    if (worst && points < worst.points) continue;
+    const row = { path, points };
+    if (!worst || compare(row, worst) < 0) best.push(row);
   }
   return best.sort(compare).slice(0, limit).map(row => row.path);
 }
