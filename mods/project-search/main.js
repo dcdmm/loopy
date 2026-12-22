@@ -748,7 +748,7 @@ export default class ProjectSearch extends View {
   // One with a word on it.
   button(t, id, label, tip, action, o = {}) {
     return h_flex().id(id).h(24).min_w(24).px(6).flex_none().items_center().justify_center().rounded(6).cursor_pointer()
-      .text_size(12).text_color(o.on ? t.foreground : t.muted)
+      .text_size(this.bare ? 13 : 12).text_color(o.on ? t.foreground : t.muted)
       .when(Boolean(o.on), (el) => el.bg(t.selected))
       .when(Boolean(o.off), (el) => el.opacity(0.4))
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -768,7 +768,7 @@ export default class ProjectSearch extends View {
   form(t) {
     const o = this.opt, bad = Boolean(this.error?.pattern);
     const field = (state, name) => Input.new(state).h(26).flex_1().min_w(60).px(8).rounded(6).border_1()
-      .border_color(name === "query" && bad ? t.blocked : this.field === name ? t.accent : t.input).bg(t.background).text_size(12.5).text_color(t.foreground);
+      .border_color(name === "query" && bad ? t.blocked : this.field === name ? t.accent : t.input).bg(t.background).text_size(this.bare ? 14 : 12.5).text_color(t.foreground);
     const can = this.canReplace() && this.result.count > 0;
     return v_flex().id("ps-form").flex_none().px(8).pt(8).pb(6).gap(6)
       .child(h_flex().gap(3).items_center()
@@ -788,7 +788,7 @@ export default class ProjectSearch extends View {
       .when(o.details, (el) => el.child(v_flex().gap(6).pl(25)
         .child(field(this.include, "include"))
         .child(field(this.exclude, "exclude"))
-        .child(h_flex().id("ps-ignored").h(22).gap(7).items_center().cursor_pointer().text_size(12).text_color(o.ignored ? t.foreground : t.muted)
+        .child(h_flex().id("ps-ignored").h(22).gap(7).items_center().cursor_pointer().text_size(this.bare ? 13 : 12).text_color(o.ignored ? t.foreground : t.muted)
           .tooltip("Also search what git ignores: node_modules, build output")
           .on_click((_e, cx) => { this.flip("ignored", cx); cx.notify(); })
           .child(h_flex().size(14).flex_none().items_center().justify_center().rounded(4).border_1().border_color(o.ignored ? t.accent : t.input).bg(o.ignored ? t.accent : t.background)
@@ -813,7 +813,7 @@ export default class ProjectSearch extends View {
       if (waiting) text += " · searching…"; else if (!this.fresh()) text += " · ↩ to search again";
     }
     return h_flex().id("ps-status").h(26).flex_none().pl(12).pr(8).gap(4).items_center().border_b(1).border_color(t.border)
-      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(color).tooltip(text).child(text))
+      .child(div().flex_1().min_w(0).truncate().text_size(this.bare ? 13 : 11.5).text_color(color).tooltip(text).child(text))
       .when(Boolean(undo) && !this.busy, (el) => el.child(this.button(t, "ps-undo", "Undo replace", `Put back the ${count(undo.count, "match", "matches")} last replaced`, (cx) => this.unreplace(cx))))
       .child(this.icon(t, "ps-details", ICON.more, o.details ? "Hide the filters" : "Filter the files searched", (cx) => {
         o.details = !o.details;
@@ -847,27 +847,30 @@ export default class ProjectSearch extends View {
       .on_mouse_down("right", (_e, cx) => { this.menu(f, m); cx.notify(); });
     if (!m) {
       const folded = this.folded.has(f.path), dir = ops.parent(f.path);
+      const badge = this.bare ? 18 : 17;
       return base(h_flex().id(`ps-f-${f.path}`).h(28).pl(6).pr(5).gap(6).rounded(7))
         .on_click((_e, cx) => { this.fold(f, !folded); this.cursor = key; cx.notify(); })
         .child(svg(folded ? ICON.right : ICON.down).size(12).flex_none().text_color(t.dim))
         .when(Boolean(this.fileIcons), el => el.child(image(fileIcon(this.fileIcons, ops.under(s.root, f.path), { light: s.light })).size(14).flex_none()))
         .child(div().min_w(0).truncate().text_color(t.foreground).child(ops.base(f.path)))
-        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(dir))
+        .child(div().flex_1().min_w(0).truncate().text_size(this.bare ? 12 : 11.5).text_color(t.dim).child(dir))
         .child(hot ? this.tools(t, f, null, s.replace && f.matches.some((o) => o.start >= 0 && typeof o.to === "string"))
-          : div().flex_none().h(17).min_w(17).px(5).rounded(9).bg(t.raised).text_size(10.5).text_color(t.muted).text_center().child(num(f.matches.length)));
+          : div().flex_none().h(badge).min_w(badge).px(5).rounded(9).bg(t.raised).text_size(this.bare ? 12 : 10.5).text_color(t.muted).text_center().child(num(f.matches.length)));
     }
     const becomes = s.replace && m.start >= 0 && typeof m.to === "string", p = search.pieces(m);
+    // Leave room for the hit, keeping the context closest to it visible.
+    const before = div().flex_none().child(p.before);
     return base(h_flex().id(`ps-m-${m.id}`).h(24).pl(24).pr(5).gap(6).rounded(6))
       .on_click((_e, cx) => { this.open(f, m); cx.notify(); })
-      .child(h_flex().flex_1().min_w(0).overflow_hidden().whitespace_nowrap().font_family(s.mono).text_size(12).text_color(t.muted)
-        .child(div().flex_none().child(p.before))
+      .child(h_flex().flex_1().min_w(0).overflow_hidden().whitespace_nowrap().font_family(s.mono).text_size(this.bare ? 14 : 12).text_color(t.muted)
+        .child(this.bare ? h_flex().flex_none().min_w(0).max_w("45%").overflow_hidden().justify_end().child(before) : before)
         .child(div().flex_none().px(1).rounded(3).text_color(t.foreground)
           .when(becomes, (el) => el.bg(tint(t.ansi1, "40")).line_through())
           .when(!becomes, (el) => el.bg(t.selection))
           .child(p.shown))
         .when(becomes && m.to !== "", (el) => el.child(div().flex_none().px(1).rounded(3).bg(tint(t.ansi2, "40")).text_color(t.foreground).child(clip(m.to.replace(/[\t\r\n]/g, " "), 120))))
         .child(div().flex_1().min_w(0).truncate().child(p.after)))
-      .child(hot ? this.tools(t, f, m, becomes) : div().flex_none().text_size(10.5).text_color(t.dim).child(String(m.line)));
+      .child(hot ? this.tools(t, f, m, becomes) : div().flex_none().text_size(this.bare ? 12 : 10.5).text_color(t.dim).child(String(m.line)));
   }
 
   // Scrolled to within a screen of the end, the next PAGE rows are drawn, as "Show more" does.
@@ -884,13 +887,13 @@ export default class ProjectSearch extends View {
   list(t) {
     const r = this.result, rows = this.rows();
     const s = { root: r?.root, on: r?.on ?? null, replace: this.canReplace(), mono: settings().font_family, light: isLight(t.background) };
-    const say = (text) => div().p(10).text_size(12).text_color(t.dim).child(text);
+    const say = (text) => div().p(10).text_size(this.bare ? 13 : 12).text_color(t.dim).child(text);
     return v_flex().id("ps-list").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).p(5)
       // The wheel, and the release of the scrollbar dragged, near the end: more rows.
       .on_scroll_wheel((_e, cx) => this.reach(cx))
       .on_mouse_up("left", (_e, cx) => this.reach(cx))
       .children(rows.slice(0, this.limit).map((row) => this.row(t, row, s)))
-      .when(rows.length > this.limit, (el) => el.child(h_flex().id("ps-more").h(28).flex_none().px(10).items_center().rounded(7).cursor_pointer().text_size(12).text_color(t.accent)
+      .when(rows.length > this.limit, (el) => el.child(h_flex().id("ps-more").h(28).flex_none().px(10).items_center().rounded(7).cursor_pointer().text_size(this.bare ? 13 : 12).text_color(t.accent)
         .hover((st) => st.bg(t.hover))
         // A page, not two: the list's own release (reach()) is not to add one as well.
         .on_click((_e, cx) => { cx.stop_propagation(); this.limit += PAGE; this.grown = this.scroll.content_size().height; cx.notify(); })
@@ -918,16 +921,16 @@ export default class ProjectSearch extends View {
     // Bare in the sheet, as Herdr's own Files and Changes: no frame of its own, a 32 px header
     // with no line. A window (`props().overlay`, a pinned folder) is never in the sheet;
     // `props().bare` says so outright.
-    const p = props(), bare = p?.bare === true || (!p?.overlay && !this.fixed && inSheet());
-    return v_flex().id("project-search").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
+    const p = props(), bare = this.bare = p?.bare === true || (!p?.overlay && !this.fixed && inSheet());
+    return v_flex().id("project-search").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(bare ? 14 : 13)
       .when(!bare, (el) => el.rounded(10).bg(t.background).border_1().border_color(t.border))
       .track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx))
       .child(h_flex().id("ps-head").h(bare ? 32 : 42).flex_none().pl(14).pr(8).gap(2).items_center()
-        .when(bare, (el) => el.text_size(12.5))
+        .text_size(13)
         .when(!bare, (el) => el.border_b(1).border_color(t.border))
-        .child((bare ? div().font_medium() : div().font_semibold()).child("Search"))
-        .child(div().flex_1().min_w(0).truncate().text_right().pr(6).text_size(bare ? 12.5 : 12).text_color(t.dim).child(c ? `${c.on ? `${c.on}: ` : ""}${c.name}` : ""))
+        .child(div().font_semibold().child("Search"))
+        .child(div().flex_1().min_w(0).truncate().text_right().pr(6).text_size(bare ? 13 : 12).text_color(t.dim).child(c ? `${c.on ? `${c.on}: ` : ""}${c.name}` : ""))
         .child(this.icon(t, "ps-refresh", ICON.refresh, "Search again", (cx) => this.go(cx), { off: !this.query.value() || !c }))
         .child(this.icon(t, "ps-fold", all ? ICON.expand : ICON.collapse, all ? "Expand all" : "Collapse all", () => {
           this.folded = all ? new Set() : new Set(r.files.map((f) => f.path));
