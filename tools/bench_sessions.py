@@ -4,6 +4,7 @@ import json
 import math
 import os
 from pathlib import Path
+import socket
 import statistics
 import subprocess
 import sys
@@ -42,7 +43,7 @@ def measure(label, runs, task):
     return result
 
 
-def benchmark(home, count, runs):
+def benchmark(home, count, runs, reuse):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX_", "CLAUDE_", "PI_", "AGY_"))}
     env.update(HOME=str(home), USERPROFILE=str(home), TEMP=str(home), TMP=str(home), TMPDIR=str(home))
     python = [sys.executable, "-I", "-B", "-S", "-X", "utf8"]
@@ -50,8 +51,13 @@ def benchmark(home, count, runs):
     def execute(*args):
         return subprocess.check_output([*python, *args], cwd=home, env=env, timeout=30)
 
+    channel = None
+
     def read(**params):
         request = {"op": "list", "scope": "all", **params}
+        if channel:
+            channel.sendall((json.dumps(request) + "\n").encode())
+            return json.loads(reader.readline())
         return json.loads(execute(READER, json.dumps(request)))
 
     def miss(i):
@@ -73,11 +79,26 @@ def benchmark(home, count, runs):
     assert same.get("unchanged")
     measure("search (no match)", runs, miss)
 
+    if reuse:
+        endpoint = read(limit=12, reuse=True).get("worker")
+        if not endpoint:
+            raise RuntimeError("Local reader unavailable")
+        link = socket.create_connection(("127.0.0.1", endpoint["port"]), timeout=30)
+        with link as channel, link.makefile("rb") as reader:
+            if reader.readline(128) != (endpoint["hello"] + "\n").encode():
+                raise RuntimeError("Unexpected reader")
+            channel.sendall((endpoint["key"] + "\n").encode())
+            recent = measure("warm recent", runs, lambda i: read(limit=12))
+            check = measure("warm unchanged", runs, lambda i: read(limit=12, since=first["stamp"]))
+            assert recent == first and check == same
+            measure("warm search (no match)", runs, miss)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--count", type=int, default=1000)
     parser.add_argument("--runs", type=int, default=20)
+    parser.add_argument("--reuse", action="store_true", help="also run the private loopback reader")
     args = parser.parse_args()
     if args.count < 1 or args.runs < 1:
         parser.error("count and runs must be positive")
@@ -86,4 +107,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="sessions-bench-", dir=ROOT) as folder:
         base = Path(folder)
         fixture(base, args.count)
-        benchmark(base, args.count, args.runs)
+        benchmark(base, args.count, args.runs, args.reuse)

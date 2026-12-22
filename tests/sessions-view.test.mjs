@@ -61,6 +61,7 @@ function fixture(read, storage = new Map(), prepareJump) {
     window: () => host, openOverlay: spec => overlays.push(spec), Date: class extends Date { static now() { return now; } },
     props: () => host.props ?? {}, savedNames: () => ({}), prepareJump,
     AgentMessage: class { constructor({ overlay }) { this.overlay = overlay; } close() {} },
+    ...functionsFrom(new URL("./list-reader.js", main), {}, ["ListReader"]),
     ...functionsFrom(new URL("./delegations.js", main), {}, ["Delegations"]),
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     ...helpers, ...state, ...functionsFrom(message, { agents: helpers.agents }, ["eligible"]), checking: () => false,
@@ -321,7 +322,7 @@ test("History paints a small first screen before the rest and resumes after a qu
     return { rows: rows.slice(100) };
   });
   f.paint(); await f.settle(); f.paint();
-  f.click("sessions-history"); await Promise.resolve(); f.paint();
+  f.click("sessions-history"); await new Promise(setImmediate); f.paint();
   assert.equal(f.mod.loading, true);
   assert.equal(f.mod.items.length, 5);
   assert.ok(f.labels.includes("first screen"));
@@ -783,7 +784,7 @@ test("a reply refresh invalidates only its own page and ignores an older snippet
   await f.mod.page(first); await f.mod.page(second);
   const saved = f.mod.pages.get("two");
   f.hover(20); f.expire(); f.tick();
-  await Promise.resolve();
+  await new Promise(setImmediate);
   batch.resolve({ latest: { one: { role: "assistant", text: "old" }, two: { role: "user", text: "kept" } } });
   await f.settle(); f.paint();
   assert.equal(f.mod.pages.has("one"), false);
@@ -830,7 +831,7 @@ test("History keeps the last good rows and snippets during a partial project sca
     return { ...result, stamp: "a" };
   });
   f.paint(); f.click("sessions-history"); await f.settle(); f.paint();
-  f.expire(); await f.settle(); f.tick(); await Promise.resolve();
+  f.expire(); await f.settle(); f.tick(); await new Promise(setImmediate);
   assert.equal(f.requests.at(-1).before[1], "cursor");
   assert.equal(f.mod.items.length, 2);
   next.resolve({ rows: [{ ...first, updated: first.updated + 10 }] });

@@ -4,6 +4,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popup, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { checking, openOverlay, props, theme, window } from "herdr";
 import { AgentMessage, eligible } from "./message.js";
+import { ListReader } from "./list-reader.js";
 import { Delegations } from "./delegations.js";
 import { NameObserver, savedNames } from "./names.js";
 import { agents, identities, launch, liveRows, localTerminals, location, prepareJump, read, reference } from "./reader.js";
@@ -107,6 +108,7 @@ export default class Sessions extends View {
       return;
     }
     this.delegations = new Delegations();
+    this.reader = new ListReader(cx, read);
     this.items = [];
     this.rows = [];
     this.mode = "recent";
@@ -134,6 +136,7 @@ export default class Sessions extends View {
     }
     if (this.names) { this.names.closed = true; return; }
     this.invalidate();
+    this.reader.close();
     this.historyPages.clear();
     this.input.release();
     this.scroll.release();
@@ -163,6 +166,7 @@ export default class Sessions extends View {
     // A hidden stack child may receive no render at all until it reopens.
     // Don't leave a cancelled read looking like a load in progress.
     this.where = null;
+    this.reader.close();
     this.invalidate();
     return false;
   }
@@ -170,6 +174,7 @@ export default class Sessions extends View {
   sync(cx) {
     const where = checking() ? null : location();
     if (where?.key === this.where?.key) return;
+    if (!where || where.remote) this.reader.close();
     this.where = where;
     this.watch = null;
     this.live.clear();
@@ -470,7 +475,7 @@ export default class Sessions extends View {
       state.timer = null;
       // A hidden stack child may retain timers without getting a render.
       const visible = () => window()?.visible && location()?.key === this.where?.key;
-      if (!visible()) { state.soon = true; state.pending = null; return; }
+      if (!visible()) { this.reader.close(); state.soon = true; state.pending = null; return; }
       if (this.refreshBusy() || (state.pending && this.overList))
         return this.scheduleRefresh(cx, true);
       state.soon = false;
@@ -510,12 +515,12 @@ export default class Sessions extends View {
   }
 
   async refreshPage(state, visible) {
-    const result = await read(this.where, { ...this.listRequest(), since: state.stamp });
+    const result = await this.reader.list(this.where, { ...this.listRequest(), since: state.stamp });
     if (result.unchanged || this.mode !== "history") return result;
     // A budgeted scan can stop before finding even one project match.
     // Complete the first History page before replacing the visible rows.
     while (result.before && result.rows.length < HISTORY_PAGE && this.auto === state && visible()) {
-      const next = await read(this.where, { ...this.listRequest(result.before, result.rows.length),
+      const next = await this.reader.list(this.where, { ...this.listRequest(result.before, result.rows.length),
         limit: HISTORY_PAGE - result.rows.length });
       result.rows.push(...next.rows);
       if (next.latest) Object.assign(result.latest ??= {}, next.latest);
@@ -606,7 +611,7 @@ export default class Sessions extends View {
           const request = this.listRequest(this.more, this.items.length);
           if (firstHistory && !this.items.length) request.headLimit = request.latestLimit;
           if (this.mode === "history" && this.more) request.limit = target - this.items.length;
-          const result = await read(where, request);
+          const result = await this.reader.list(where, request);
           if (!this.current(ticket)) return;
           if (!this.more) this.auto.stamp = result.stamp;
           else if (!firstHistory) this.extended = true;

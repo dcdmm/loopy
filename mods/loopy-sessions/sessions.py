@@ -1,4 +1,4 @@
-"""One local, read-only request. No daemon, history database or transcript cache."""
+"""Local, read-only session requests. No history database or stored transcripts."""
 import hashlib
 import json
 import os
@@ -327,7 +327,14 @@ def request(req, home):
 
 if __name__ == "__main__":
     try:
-        result = request(json.loads(sys.argv[1]), Path.home())
+        params = json.loads(sys.argv[1])
+        result = request(params, Path.home())
+        if params.get("op") == "list" and params.get("reuse") and "error" not in result:
+            try:
+                from list_worker import start
+                result["worker"] = start()
+            except (OSError, ValueError, ImportError):
+                pass
     except INVALID:
         result = {"error": "Could not read this session."}
     print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
