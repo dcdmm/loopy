@@ -80,6 +80,8 @@ def benchmark(home, count, runs, reuse, *, chinese=False):
     refs = [{k: row[k] for k in ("agent", "key", "cwd", "id", "updated")} for row in first["rows"]]
     latest = measure("latest", runs, lambda i: read(op="latest", rows=refs))
     assert len(latest["latest"]) == len(refs)
+    preview = measure("preview", runs, lambda i: read(op="preview", **refs[i % len(refs)]))
+    assert preview["messages"]
     same = measure("unchanged", runs, lambda i: read(limit=12, since=first["stamp"]))
     assert same.get("unchanged")
     measure("search (no match)", runs, miss)
@@ -95,6 +97,8 @@ def benchmark(home, count, runs, reuse, *, chinese=False):
             channel.sendall((endpoint["key"] + "\n").encode())
             summaries = measure("warm latest", runs, lambda i: read(op="latest", rows=refs))
             assert summaries == latest
+            page = measure("warm preview", runs, lambda i: read(op="preview", **refs[i % len(refs)]))
+            assert page == preview
             recent = measure("warm recent", runs, lambda i: read(limit=12))
             check = measure("warm unchanged", runs, lambda i: read(limit=12, since=first["stamp"]))
             assert recent == first and check == same

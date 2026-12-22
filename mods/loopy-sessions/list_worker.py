@@ -86,8 +86,8 @@ def serve(listener, home, address, idle=IDLE, *, index=None, cache=None):
                 return
             if req.get("op") == "list":
                 result = sessions.scan(req, home, cache=cache, index=index, interrupted=interrupted)
-            elif req.get("op") == "latest":
-                result = sessions.snippets(req, home, index)
+            elif req.get("op") in ("latest", "preview"):
+                result = sessions.request(req, home, index=index)
             else:
                 return  # No terminal checks, agent commands or launches.
             data = json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode("ascii")

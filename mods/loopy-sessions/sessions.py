@@ -431,7 +431,7 @@ def wait_for_click(gate):
     return False
 
 
-def request(req, home):
+def request(req, home, *, index=None):
     mode = req.get("op")
     if mode == "delegation-replies":
         from peer_result import delegation_replies
@@ -444,7 +444,7 @@ def request(req, home):
     if mode == "list":
         return scan(req, home)
     if mode == "latest":
-        return snippets(req, home)
+        return snippets(req, home, index)
     if mode == "running":
         from live_sessions import running
         gate = req.get("gate")
@@ -460,9 +460,13 @@ def request(req, home):
                        (indexed.get(m["id"]) and Path(indexed[m["id"]]) == Path(m["cwd"]))}
         return {"running": matches, "confirmed": gate} if gate else {"running": matches}
     agent = req.get("agent")
-    if mode not in ("preview", "resume") or agent not in AGENTS:
+    if mode not in ("preview", "resume") or agent not in AGENTS or not isinstance(req.get("key"), str):
         return {"error": "Unknown session request."}
-    for _, key, _, path, sql in inventory(home, (agent,)):
+    # A preview may reuse the list's location, never its message contents.
+    # A resume still requires a fresh inventory and terminal check.
+    entries = (resolve(home, [(agent, req.get("key"))], index) if mode == "preview"
+               else inventory(home, (agent,)))
+    for _, key, _, path, sql in entries:
         if key != req.get("key"):
             continue
         item = read(agent, path, sql, mode == "preview")

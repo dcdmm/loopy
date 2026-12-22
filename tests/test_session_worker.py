@@ -77,12 +77,17 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         latest = {"op": "latest", "rows": first["rows"]}
         link.sendall((json.dumps(latest) + "\n").encode())
         self.assertEqual(json.loads(reader.readline()), sessions.request(latest, self.home))
+        preview = dict(first["rows"][0], op="preview", query="第一")
+        link.sendall((json.dumps(preview) + "\n").encode())
+        self.assertEqual(json.loads(reader.readline()), sessions.request(preview, self.home))
         for query in ("第一条", "does not match", "最后一条"):
             if query == "最后一条":
                 write(query)
             request = {"op": "list", "query": query}
             link.sendall((json.dumps(request, ensure_ascii=False) + "\n").encode())
             self.assertEqual(json.loads(reader.readline()), sessions.request(request, self.home))
+        link.sendall((json.dumps(preview) + "\n").encode())
+        self.assertEqual(json.loads(reader.readline())["messages"][0]["text"], "最后一条")
         link.sendall(b'{"op":"running"}\n')
         self.assertEqual(reader.read(), b"")
 

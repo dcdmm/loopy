@@ -76,9 +76,9 @@ export class ListReader {
     }
     if (this.current && Date.now() - this.current.last > 38000) this.close();
     const state = this.current;
-    // Only a list starts a worker. Snippets can use an existing connection
+    // Only a list starts a worker. Detail reads may use an idle connection
     // but must never wait behind a scan or consume its reply.
-    const allowed = request.op === "list" || (state && request.op === "latest");
+    const allowed = request.op === "list" || (state && (request.op === "latest" || request.op === "preview"));
     if (!allowed || state?.busy || Date.now() < this.retryAt) return this.read(where, request);
     const data = JSON.stringify(request);
     if (data.length + (state ? 0 : ',"reuse":true'.length) > 24000) return this.read(where, request);

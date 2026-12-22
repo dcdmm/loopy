@@ -784,12 +784,12 @@ export default class Sessions extends View {
   // new row objects on rebuild, so match the conversation and its revision.
   page(row, start) {
     const req = { op: "preview", ...reference(row), start, query: this.query };
-    if (start != null || this.query || this.live.has(row.key)) return read(this.where, req);
+    if (start != null || this.query || this.live.has(row.key)) return this.reader.request(this.where, req);
     const cache = this.pages, key = row.key, old = cache.get(key);
     if (old && old.row.agent === row.agent && old.row.id === row.id && old.row.cwd === row.cwd &&
         old.row.updated === row.updated && Date.now() - old.at < 5000) return old.task;
     const entry = { row, at: Date.now() };
-    entry.task = Promise.resolve(read(this.where, req)).catch(err => {
+    entry.task = this.reader.request(this.where, req).catch(err => {
       if (cache.get(key) === entry) cache.delete(key);
       throw err;
     });

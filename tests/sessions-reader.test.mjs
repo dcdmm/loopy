@@ -99,6 +99,24 @@ test("bad handshake, unreachable worker and interrupted replies fall back exactl
   }
 });
 
+test("preview forwards the query and page, falling back once on disconnect", async () => {
+  const preview = { op: "preview", key: "key", agent: "pi", id: "id", cwd: "/project", start: 10, query: "问" };
+  for (const fail of [undefined, "eof"]) {
+    const { reader, sockets, launches } = fixture({ fail, reply: '{"messages":[],"start":10}' });
+    await reader.request(wsl, request);
+    const result = await reader.request(wsl, preview);
+    assert.deepEqual(JSON.parse(sockets[0].writes.at(-1)), preview);
+    if (fail) {
+      assert.equal(launches.length, 2);
+      assert.equal(launches[1].req, preview);
+    } else {
+      assert.equal(launches.length, 1);
+      assert.equal(result.start, 10);
+    }
+    reader.close();
+  }
+});
+
 test("a failed query does not break a healthy channel or get executed twice", async () => {
   const { reader, sockets, launches } = fixture({ reply: '{"error":"Search up to 256 characters."}' });
   await reader.request(wsl, request);

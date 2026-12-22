@@ -452,6 +452,29 @@ class SessionRequests(unittest.TestCase):
         self.assertLessEqual(len(hit["messages"][1]["text"]), 3202)
         self.assertEqual(hit["messages"][1]["role"], "assistant")
 
+    def test_indexed_preview_uses_current_content_and_the_same_page_and_identity_checks(self):
+        path = self.pi(texts=[f"turn {i}" for i in range(30)])
+        index = sessions.ListIndex()
+        row = ref(sessions.scan({"agent": "pi"}, self.home, index=index)["rows"][0])
+        req = dict(op="preview", **row)
+
+        def check(**changes):
+            request = dict(req, **changes)
+            expected = sessions.request(request, self.home)
+            with patch.object(sessions.json_store, "entries", side_effect=AssertionError("walked store")):
+                self.assertEqual(sessions.request(request, self.home, index=index), expected)
+            return expected
+
+        self.assertEqual(check()["start"], 20)
+        self.assertEqual(check(start=10)["earlier"], 0)
+        self.assertEqual(check(query="turn 5")["start"], 4)
+        self.assertIn("error", check(id=sid(2)))
+        self.assertIn("error", check(cwd=str(self.other)))
+        self.pi(texts=["updated", "new reply"])
+        self.assertEqual(check(file="/untrusted.jsonl")["messages"][-1]["text"], "new reply")
+        path.unlink()
+        self.assertIn("error", sessions.request(req, self.home, index=index))
+
     def test_resume_uses_only_verified_file_and_rechecks_live_ownership(self):
         path = self.pi()
         session = ref(self.request()["rows"][0])
