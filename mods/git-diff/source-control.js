@@ -97,6 +97,11 @@ function unwrap(text) {
 // How a repository stands, from its status: { branch, changes (files), ahead, behind }.
 const stands = (st) => ({ branch: st.branch, changes: new Set([...st.staged, ...st.unstaged].map((f) => f.path)).size, ahead: st.ahead, behind: st.behind });
 const markColor = (t, mark) => (mark === "A" || mark === "U" ? t.ansi2 : mark === "D" || mark === "!" ? t.ansi1 : t.blocked);
+
+function selectedRow(el, t) {
+  return el.relative().bg(t.list_selection ?? t.selected)
+    .child(div().absolute().left(0).top(2).bottom(2).w(2).rounded(1).bg(t.accent));
+}
 const checkColor = (t, state) => (state === "fail" ? t.ansi1 : state === "running" ? t.blocked : t.ansi2);
 const branchPill = (p) => p.kind === "head" || p.kind === "remote";
 
@@ -248,7 +253,7 @@ export default class GitPanel {
     } catch {}
     this.message = "";
     this.input = TextareaState.new({ placeholder: "Commit message" });
-    this.input.set_auto_grow(2, 6);
+    this.input.set_auto_grow(p?.bare ? 1 : 2, 6);
     this.input.on("change", (_e, cx) => {
       if (!this.draftKey) return;
       this.setDraft(this.draftKey, this.input.value());
@@ -369,6 +374,7 @@ export default class GitPanel {
   // Nothing is known about the repository shown: another one is, or none.
   reset() {
     this.worktrees = [];
+    this.remoteTools = false;
     this.filtering = false;
     this.github = false;
     this.limits = {};
@@ -1563,7 +1569,7 @@ export default class GitPanel {
     // subject and ref labels can shrink around the lanes and trailing marks.
     const zoom = Number(settings()?.zoom) || 1;
     const wide = this.scroll?.viewport_size?.().width || (this.size?.width ?? 0) / zoom;
-    const el = h_flex().w(wide > 0 ? wide : "auto").max_w_full().min_w(0).overflow_hidden().h(ROW).flex_none().pr(10).gap(5).items_center().text_size(FONT.body).when(selected, e => e.bg(t.list_selection ?? t.selected))
+    const el = h_flex().w(wide > 0 ? wide : "auto").max_w_full().min_w(0).overflow_hidden().h(ROW).flex_none().pr(10).gap(5).items_center().text_size(FONT.body).when(selected, e => selectedRow(e, t))
       .child(this.cell(row, c, t, c.sha === this.status.oid));
     // Leave space for the subject even with several refs at the same commit.
     const shown = wide < 390 ? 1 : 2;
@@ -1698,12 +1704,23 @@ export default class GitPanel {
     const survey = this.surveys.get(folder), repos = survey?.repos ?? [], many = Boolean(active || survey?.preview) && repos.length > 1;
     const states = many ? this.states(survey) : {}, strip = many && repos.length <= STRIP_MOST;
     const branch = st.branch ?? (st.oid ? `detached at ${short(st.oid)}` : this.root ? "no commits yet" : "");
-    const narrow = this.panelWidth < 300;
+    const narrow = this.panelWidth < 318;
+    const remote = Boolean(this.remoteNames.length || h?.upstream);
+    const inline = this.bare && !h?.gone;
+    const ahead = [st.behind && "↓" + st.behind, st.ahead && "↑" + st.ahead].filter(Boolean).join(" ");
+    const picker = () => h_flex().id("git-branch-picker-button").min_w(0).h(24).px(4).gap(5).items_center().rounded(4)
+      .when(inline, e => e.max_w("40%")).when(!inline, e => e.flex_1())
+      .text_size(inline ? FONT.label : FONT.body).text_color(t.muted).tooltip(branch + " · Switch branch…").cursor_pointer()
+      .hover(s => s.bg(t.hover)).on_click(() => this.branches())
+      .child(svg(CHROME("git-branch")).size(14).flex_none())
+      .child(div().min_w(0).truncate().text_ellipsis_middle().child(branch))
+      .child(svg(CHROME("chevron-down")).size(10).flex_none())
+      .when(Boolean(h?.gone), x => x.child(missingUpstreamBadge(t, h, FONT.meta)));
     const tab = (view, label) => {
       const on = this.view === view;
       return h_flex().id("git-view-" + view).relative().flex_none().items_center().h_full().px(narrow ? 3 : 8)
         .gap(4).text_size(FONT.label).text_color(on ? t.foreground : t.muted).cursor_pointer()
-        .when(on, e => e.font_medium().child(div().absolute().bottom(0).left(4).right(4).h(2).rounded(1).bg(t.accent)))
+        .when(on, e => e.font_semibold().child(div().absolute().bottom(0).left(2).right(2).h(2).rounded(1).bg(t.accent)))
         .when(!on, e => e.hover(s => s.text_color(t.foreground).bg(t.hover)))
         .on_click((_e, cx) => { this.setView(view, cx); cx.notify(); })
         .child(div().child(label))
@@ -1712,26 +1729,25 @@ export default class GitPanel {
     };
     const menu = () => this.menu({ kind: "repo", name });
     return v_flex().flex_none().when(!this.bare, e => e.border_b(1).border_color(t.border))
-      .child(h_flex().id("git-head").h(33).pl(10).pr(7).gap(3).items_center().on_mouse_down("right", menu)
+      .child(h_flex().id("git-head").h(32).flex_none().pl(9).pr(6).gap(2).items_center().on_mouse_down("right", menu)
         .child(h_flex().id("git-repo").flex_1().min_w(0).h(24).px(3).gap(7).items_center().rounded(4)
-          .text_size(FONT.body).font_semibold().text_color(t.foreground)
+          .text_size(FONT.label).font_semibold().text_color(t.foreground)
           .when(Boolean(active), e => e.tooltip(many ? active + " · Switch repository" : active))
           .when(Boolean(many && this.root), e => e.cursor_pointer().hover(s => s.bg(t.hover))
             .on_click(() => this.menu({ kind: "repos", repos, base: survey.base, states })))
-          .child(svg(ICON("repo")).size(15).flex_none().text_color(t.muted))
+          .when(!inline, e => e.child(svg(ICON("repo")).size(15).flex_none().text_color(t.muted)))
           .child(div().min_w(0).truncate().child(name || "Source Control"))
           .when(Boolean(many && this.root), e => e.child(svg(CHROME("chevron-down")).size(11).flex_none().text_color(t.muted))))
+        .when(Boolean(inline && this.root), e => e.child(picker()))
+        .when(Boolean(inline && this.root && remote), e => e.child(this.button(t, "git-remote-tools", ICON("remote"),
+          "Fetch, pull, push and sync" + (ahead ? " · " + ahead : ""), () => { this.remoteTools = !this.remoteTools; },
+          { on: this.remoteTools || Boolean(ahead), label: ahead && ahead.length <= 5 && !narrow ? ahead : null })))
         .child(this.button(t, "git-refresh", ICON("fetch"), "Refresh", cx => this.rescan(cx), { spin: Boolean(this.loading) }))
         .when(Boolean(this.root), e => e.child(this.button(t, "git-more", ICON("more"), "More actions", menu))))
       .when(strip, e => e.child(h_flex().flex_wrap().px(10).pb(4).gap(4).children(repos.map((r, i) => this.chip(t, r, i, states[r.root])))))
-      .when(Boolean(this.root), e => e.child(h_flex().h(28).pl(9).pr(7).gap(3).items_center()
-        .child(h_flex().id("git-branch-picker-button").flex_1().min_w(0).h(24).px(4).gap(6).items_center().rounded(4)
-          .text_size(FONT.body).text_color(t.muted).tooltip(branch + " · Switch branch…").cursor_pointer()
-          .hover(s => s.bg(t.hover)).on_click(() => this.branches())
-          .child(svg(CHROME("git-branch")).size(14).flex_none().text_color(t.accent))
-          .child(div().min_w(0).truncate().text_color(t.foreground).child(branch))
-          .child(svg(CHROME("chevron-down")).size(10).flex_none())
-          .when(Boolean(h?.gone), x => x.child(missingUpstreamBadge(t, h, FONT.meta))))
+      .when(Boolean(this.root && (!inline || remote && this.remoteTools)), e => e.child(h_flex().h(28).pl(9).pr(7).gap(3).items_center()
+        .child(inline ? div().flex_1().min_w(0).truncate().text_size(FONT.meta).text_color(t.muted)
+          .child(h?.upstream || to?.label || this.remoteNames[0]) : picker())
         .child(this.button(t, "git-fetch", ICON("remote"), "Fetch all remotes", cx => this.ask({ op: "fetch" }, cx),
           { off: !this.remoteNames.length, spin: this.busy === "fetch" }))
         .child(this.button(t, "git-pull", ICON("down"), "Pull (fast-forward only)", cx => this.pull(cx),
@@ -1809,16 +1825,18 @@ export default class GitPanel {
   // without it a long list was squeezed into the room there was, with nothing to scroll.
   line(t, id, o) {
     const hot = this.hot === id && Boolean(o.acts);
-    return h_flex().id(id).flex_none().w_full().min_w(0).overflow_hidden().h(ROW).pl(27).pr(hot ? 2 : 8).gap(7).items_center().rounded(6).cursor_pointer()
-      .when(Boolean(o.selected), e => e.bg(t.list_selection ?? t.selected)).hover((s) => s.bg(t.hover))
+    return h_flex().id(id).flex_none().w_full().min_w(0).overflow_hidden().h(ROW).pl(12).pr(4).gap(6).items_center().rounded(5).cursor_pointer()
+      .tooltip(o.name)
+      .when(Boolean(o.selected), e => selectedRow(e, t)).when(!o.selected, e => e.hover(s => s.bg(t.hover)))
       .on_click((e, cx) => { (e.click_count > 1 && o.twice ? o.twice : o.click)?.(cx); cx.notify(); })
       .on_mouse_down("right", () => o.menu?.())
       .on_hover((hovered, cx) => { if (hovered) this.hot = id; else if (this.hot === id) this.hot = null; cx.notify(); })
       .child(svg(o.icon).size(12).flex_none().text_color(o.tint ?? t.dim))
-      .child(div().flex_shrink(1).min_w(0).truncate().text_size(FONT.body).when(Boolean(o.strong), (e) => e.font_medium()).child(o.name))
-      .child(div().flex_1().min_w(0).truncate().text_size(FONT.meta).text_color(t.git_secondary ?? t.dim).child(o.sub?.(hot) ?? ""))
+      .child(div().flex_shrink(1).min_w(0).truncate().text_ellipsis_middle().text_size(FONT.body).when(Boolean(o.strong), (e) => e.font_medium()).child(o.name))
+      .child(div().flex_1().min_w(0).truncate().text_size(FONT.meta).text_color(t.git_secondary ?? t.dim).child(o.sub ?? ""))
       .children(o.keep ?? [])
-      .children(hot ? o.acts() : o.after ?? []);
+      .child(h_flex().flex_none().w(o.actionWidth ?? ACTS).items_center().justify_end().gap(4)
+        .children(hot ? o.acts() : o.after ?? []));
   }
 
   // A pull request's number, with the state of its checks.
@@ -1860,8 +1878,8 @@ export default class GitPanel {
     // row's marks, and with its buttons while the pointer is on it. Widths are guessed from
     // the number of letters: `marks` is the text of what follows, `kept` of what stays.
     const width = (texts) => texts.reduce((n, m) => n + m.length * 6.4 + 7, 0);
-    const sub = (text, name, marks = [], kept = []) => (hot) => {
-      const room = wide - 80 - name.length * 7.6 - width(kept) - (hot ? ACTS : AGO + width(marks));
+    const sub = (text, name, marks = [], kept = []) => {
+      const room = wide - 64 - name.length * 7.6 - width(kept) - Math.max(ACTS, AGO + width(marks));
       // A short one is said whole or not at all; of a long one, a good part or nothing.
       return text && room >= Math.min(100, text.length * 6.4 + 4) ? text : "";
     };
@@ -1887,6 +1905,7 @@ export default class GitPanel {
           out.push(this.line(t, id, {
             icon: CHROME(row.current ? "check" : "git-branch"), tint: row.current ? t.accent : null, name: h.name, strong: row.current, selected: selected(h.sha),
             sub: sub(h.subject, h.name, marks, pr ? [`#${pr.number} `] : []), keep: pr ? [this.pr(t, pr)] : [], after,
+            actionWidth: Math.max(ACTS, AGO + width(marks)),
             click: () => this.go(h.sha), twice: row.current ? null : to, menu,
             acts: () => [
               ...(row.current ? [] : [h.checkedOut
@@ -1918,7 +1937,7 @@ export default class GitPanel {
           after.push(ago(tag.time));
           const menu = () => this.menu({ kind: "tag", name: tag.name, sha: tag.sha, release: release ?? null });
           out.push(this.line(t, id, {
-            icon: ICON("tag"), name: tag.name, selected: selected(tag.sha), after,
+            icon: ICON("tag"), name: tag.name, selected: selected(tag.sha), after, actionWidth: release ? 134 : 52,
             click: () => this.go(tag.sha), menu,
             acts: () => [this.button(t, `${id}-show`, ICON("graph"), "Show in Graph", cx => this.go(tag.sha, true, cx)), more(id, menu)],
           }));
@@ -1953,14 +1972,17 @@ export default class GitPanel {
   // `o.act` is a button shown while the pointer is on the row.
   file(t, id, f, o) {
     const hot = this.hot === id;
-    return h_flex().id(id).h(24).flex_none().px(8).gap(6).items_center().rounded(4).cursor_pointer().tooltip(f.path).hover((s) => s.bg(t.hover))
+    const counts = Boolean(f.add || f.del);
+    const width = counts ? Math.max(24, (String(f.add || 0).length + String(f.del || 0).length + 3) * 8) : 24;
+    return h_flex().id(id).h(ROW).flex_none().px(8).gap(6).items_center().rounded(5).cursor_pointer().tooltip(f.path).hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => { if (this.settled()) o.click(); cx.notify(); })
       .on_mouse_down("right", () => o.menu?.())
       .on_hover((hovered, cx) => { if (hovered) this.hot = id; else if (this.hot === id) this.hot = null; cx.notify(); })
       .child(div().w(13).text_center().flex_none().text_size(FONT.meta).text_color(markColor(t, f.mark)).child(f.mark))
-      .child(fileLabel(t, f.path, { size: FONT.body }))
-      .when(hot && Boolean(o.act), (e) => e.child(this.button(t, `${id}-act`, o.act.icon, o.act.tip, o.act.run)))
-      .when(!(hot && o.act) && Boolean(f.add || f.del), e => e.child(lineCounts(t, f, FONT.meta)));
+      .child(fileLabel(t, f.path, { size: FONT.body, sidebar: true }))
+      .when(Boolean(o.act || counts), el => el.child(h_flex().w(width).flex_none().justify_end().items_center()
+        .when(hot && Boolean(o.act), e => e.child(this.button(t, `${id}-act`, o.act.icon, o.act.tip, o.act.run)))
+        .when(!(hot && o.act) && counts, e => e.child(lineCounts(t, f, FONT.meta)))));
   }
 
   heading(t, label, after) {
@@ -2003,8 +2025,8 @@ export default class GitPanel {
     const bg = !enabled ? t.raised : isSync ? t.accent + "24" : t.accent;
     const ink = !enabled ? t.dim : isSync ? t.muted : t.accent_foreground;
     const hoverEnabled = s => isSync ? s.bg(t.accent + "38").text_color(t.foreground) : s.opacity(0.88);
-    return v_flex().id("scm-composer").px(10).py(9).gap(7).flex_none().border_t(1).border_color(t.border)
-      .child(h_flex().id("git-message").min_w(0).min_h(40).pl(9).pr(5).py(5).items_start().rounded(5).border_1()
+    return v_flex().id("scm-composer").px(10).py(6).gap(6).flex_none().border_t(1).border_color(t.border)
+      .child(h_flex().id("git-message").min_w(0).min_h(32).pl(9).pr(5).py(4).items_start().rounded(5).border_1()
         .bg(t.background).border_color(this.typing ? t.accent : t.border).cursor_text()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_key_down((e, cx) => {
@@ -2038,17 +2060,29 @@ export default class GitPanel {
     const conflict = st.unstaged.some(f => f.mark === "!");
     const query = this.filtering ? this.fileFilter.value().toLowerCase().trim() : "";
     const items = [];
-    const selected = groups(st);
-    const compact = this.view !== "work";
-    for (const { id, label, files } of selected) {
+    // Bound disambiguation to the displayed page, even in a large checkout.
+    // A partially staged file appears twice but has only one location.
+    const locations = new Map();
+    const selected = groups(st).map(({ id, label, files }) => {
       const filtered = query ? files.filter(f => f.path.toLowerCase().includes(query)) : files;
+      const limit = this.limits[id] ?? FILES, shown = filtered.slice(0, limit);
+      if (!this.folders) for (const { path } of shown) {
+        const name = base(path);
+        locations.set(name, locations.has(name) && locations.get(name) !== path ? null : path);
+      }
+      return { id, label, filtered, limit, shown };
+    });
+    const compact = this.view !== "work";
+    for (const { id, label, filtered, limit, shown } of selected) {
       if (!filtered.length) continue;
       const folded = !query && this.collapsed.has(id), staged = id === "staged", merge = id === "merge";
       const group = staged ? "staged" : "unstaged";
       const sign = CHROME(staged ? "minus" : "plus"), op = staged ? "unstage" : "stage";
-      const limit = this.limits[id] ?? FILES;
       const key = "scm-group-" + id, hot = this.hot === key;
       const name = { staged: "Staged", unstaged: "Unstaged", untracked: "Untracked", merge: "Conflicts" }[id] ?? label;
+      const folders = this.folders ? byFolder(shown) : new Map([["", shown]]);
+      const visible = this.folders ? [...folders].flatMap(([dir, list]) => this.foldedFolders.has(id + "/" + dir) && !query ? [] : list) : shown;
+      const picked = this.selection?.id === id ? visible.filter(f => this.selection.paths.has(f.path)).map(f => f.path) : [];
       const totals = { add: 0, del: 0 };
       if (!hot && filtered.length <= limit && id !== "untracked" && !merge) {
         for (const file of filtered) {
@@ -2064,19 +2098,16 @@ export default class GitPanel {
         .child(svg(CHROME(folded ? "chevron-right" : "chevron-down")).size(12).flex_none().text_color(t.muted))
         .child(div().min_w(0).truncate().font_semibold().text_size(FONT.label).text_color(merge ? t.ansi1 : t.muted).child(name))
         .child(div().text_color(t.git_secondary ?? t.dim).text_size(FONT.meta).child(String(filtered.length)))
+        .when(!folded && picked.length > 1, e => e.child(div().min_w(0).truncate().text_color(t.accent).text_size(FONT.meta).child(picked.length + " selected")))
         .child(div().flex_1())
         .when(hot && !merge, e => e.child(this.button(t, "group-act-" + id, sign,
           (staged ? "Unstage" : "Stage") + " all listed files", cx => this.ask({ op, paths: filtered.map(f => f.path) }, cx))))
         .when(hot, e => e.child(this.button(t, "work-actions-" + id, ICON("more"), "File actions", () => this.menu({ kind: "work" }))))
-        .when(!hot && Boolean(totals.add || totals.del), e => e.child(lineCounts(t, totals, FONT.meta))));
-      const shown = filtered.slice(0, limit);
-      const folders = this.folders ? byFolder(shown) : new Map([["", shown]]);
-      const visible = [...folders].flatMap(([dir, list]) => this.foldedFolders.has(id + "/" + dir) && !query ? [] : list);
-      const picked = this.selection?.id === id ? visible.filter(f => this.selection.paths.has(f.path)).map(f => f.path) : [];
+        .when(!hot && picked.length < 2 && Boolean(totals.add || totals.del), e => e.child(lineCounts(t, totals, FONT.meta))));
       if (!folded) for (const [dir, list] of folders) {
         if (dir) {
           const k = id + "/" + dir, closed = !query && this.foldedFolders.has(k);
-          items.push(h_flex().id("scm-dir-" + k).h(25).flex_none().pl(15).pr(9).gap(6).items_center()
+          items.push(h_flex().id("scm-dir-" + k).h(ROW).flex_none().pl(15).pr(9).gap(6).items_center()
             .cursor_pointer().hover(s => s.bg(t.hover)).tooltip(dir)
             .on_click((_, cx) => {
               if (closed) this.foldedFolders.delete(k); else if (!query) this.foldedFolders.add(k);
@@ -2085,7 +2116,7 @@ export default class GitPanel {
             })
             .child(svg(CHROME(closed ? "chevron-right" : "chevron-down")).size(11).text_color(t.dim))
             .child(svg(CHROME("folder")).size(14).text_color(t.muted))
-            .child(div().flex_1().truncate().text_size(FONT.label).text_color(t.muted).child(dir))
+            .child(div().flex_1().truncate().text_ellipsis_start().text_size(FONT.label).text_color(t.muted).child(dir))
             .when(!merge, e => e.child(this.button(t, "dir-action-" + k, sign, staged ? "Unstage listed files" : "Stage listed files",
               cx => this.ask({ op, paths: list.map(f => f.path) }, cx))))
             .child(div().text_size(FONT.meta).text_color(t.git_secondary ?? t.dim).child(String(list.length))));
@@ -2096,15 +2127,17 @@ export default class GitPanel {
           const chosen = this.selection?.id === id && this.selection.paths.has(f.path);
           const paths = chosen ? picked : [f.path];
           const { add = 0, del = 0 } = this.stats[group][f.path] ?? {};
-          const color = markColor(t, f.mark), hover = this.hot === key;
+          const color = markColor(t, f.mark), actions = this.hot === key || Boolean(chosen && picked.length === 1);
           const icon = fileIcon(this.fileIcons, f.path, { light: isLight(t.background) });
           const menu = () => this.menu({ kind: "file", path: f.path, mark: f.mark, staged, work: true,
             both: st.staged.some(x => x.path === f.path) && st.unstaged.some(x => x.path === f.path) });
           const tip = f.path + (add || del ? "   +" + add + "  −" + del : "");
-          items.push(h_flex().id("scm-file-" + key).h(24).flex_none().pl(dir ? 43 : 26).pr(10).gap(6)
-            .min_w(0).items_center().cursor_pointer().tooltip(tip)
-            .when(Boolean(chosen), e => e.bg(t.list_selection ?? t.selected))
-            .hover(s => s.bg(t.hover))
+          const counts = this.panelWidth >= 400 && Boolean(add || del);
+          const slot = Math.max(merge ? 104 : 46, counts ? (String(add).length + String(del).length + 3) * 8 : 0);
+          items.push(h_flex().id("scm-file-" + key).h(ROW).flex_none().pl(dir ? 31 : 8).pr(6).gap(5)
+            .min_w(0).items_center().rounded(5).cursor_pointer().tooltip(tip)
+            .when(Boolean(chosen), e => selectedRow(e, t))
+            .when(!chosen, e => e.hover(s => s.bg(t.hover)))
             .on_hover((on, cx) => { if (on) this.hot = key; else if (this.hot === key) this.hot = null; cx.notify(); })
             .on_mouse_down("right", menu)
             .on_click((ev, cx) => {
@@ -2116,18 +2149,15 @@ export default class GitPanel {
               else this.review("work", f.path, group);
               cx.notify();
             })
-            .child(icon ? image(icon).size(15).flex_none() : svg(CHROME("file-text")).size(14).flex_none().text_color(t.muted))
-            .child(fileLabel(t, f.path, { grouped: Boolean(dir), size: FONT.body }))
-            .when(!hover && this.panelWidth >= 400 && Boolean(add || del), e => e.child(lineCounts(t, { add, del }, FONT.meta)))
-            .when(hover && f.mark !== "D", e => e.child(this.button(t, "edit-" + key, ICON("edit"), "Open File", () => this.edit(f.path))))
-            .when(hover && !merge && !staged, e => e.child(this.button(t, "discard-" + key, ICON("discard"), "Discard Changes…", () => {
-              const both = st.staged.some(x => x.path === f.path);
-              confirm("Discard changes to " + base(f.path) + "?", (both ? "Both staged and unstaged edits" : "Your changes") +
-                " will be kept in a recovery stash.", "Discard", { root: this.root, on: this.on, op: "discard", path: f.path, expect: this.expected() });
-            })))
-            .when(hover || merge, e => e.child(merge ? this.button(t, "resolve-" + key, ICON("edit"), "Merge Editor", () => this.resolve(f.path), { label: "Resolve" })
-              : this.button(t, "stage-" + key, sign, (staged ? "Unstage " : "Stage ") + (paths.length > 1 ? paths.length + " selected files" : "Changes"),
-                  cx => this.ask({ op, paths }, cx), { label: hover && paths.length > 1 ? String(paths.length) : null })))
+            .child(icon ? image(icon).size(15).flex_none() : svg(CHROME("file-text")).size(15).flex_none().text_color(t.muted))
+            .child(fileLabel(t, f.path, { grouped: Boolean(dir), size: FONT.body, sidebar: true, duplicate: locations.get(base(f.path)) === null }))
+            .child(h_flex().flex_none().w(slot).gap(1).items_center().justify_end()
+              .when(!actions && !merge && counts, e => e.child(lineCounts(t, { add, del }, FONT.meta)))
+              .when(merge, e => e.child(this.button(t, "resolve-" + key, ICON("edit"), "Merge Editor", () => this.resolve(f.path), { label: "Resolve" })))
+              .when(actions && !merge, e => e.child(this.button(t, "stage-" + key, sign,
+                (staged ? "Unstage " : "Stage ") + (paths.length > 1 ? paths.length + " selected files" : "Changes"),
+                cx => this.ask({ op, paths }, cx))))
+              .when(actions || merge, e => e.child(this.button(t, "more-" + key, ICON("more"), "File actions", menu))))
             .child(div().w(13).flex_none().text_center().text_size(FONT.meta).font_medium().text_color(color).child(f.mark)));
         }
       }
@@ -2143,7 +2173,7 @@ export default class GitPanel {
       .children(this.fileActions(t)));
     if (this.filtering) box.child(Input.new(this.fileFilter).text_size(FONT.body).mx(9).mt(6).h(28).px(8).rounded(4).border_1().border_color(t.accent).bg(t.background));
     box.child(div().flex_1().min_h(0).relative()
-      .child(v_flex().id("git-work").absolute().inset_0().overflow_y_scroll().pt(4).pb(8).children(items))
+      .child(v_flex().id("git-work").absolute().inset_0().overflow_y_scroll().px(5).pt(4).pb(8).children(items))
       .child(Scrollbar.vertical("git-work").absolute().inset_0()));
     // Leave room for the file list below the graph when the divider is low.
     if (!this.state && !conflict) {

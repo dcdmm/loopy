@@ -14,20 +14,25 @@ function fixture() {
   const nodes = new Map(), labels = [], textNodes = new Map(), data = new Map(), requests = [];
   const { cx, settle } = events();
   cx.stop_propagation = () => {};
+  const rendered = new WeakMap();
   function element() {
-    const node = {};
+    const node = { children: [] };
     const el = new Proxy(node, { get: (_, method) => (value, fn) => {
       if (method === "id") nodes.set(value, node);
       if (method === "when" && value) fn(el);
+      if (method === "child" && rendered.has(value)) node.children.push(rendered.get(value));
       if (method === "child" && typeof value === "string") {
         labels.push(value);
         textNodes.set(value, node);
       }
       if (method === "text_size") node.fontSize = value;
       if (method === "truncate") node.truncated = true;
+      if (["h", "w", "left", "max_w", "tooltip", "text_ellipsis_middle", "text_ellipsis_start"].includes(method))
+        node[method] = value ?? true;
       if (method === "on_click" || method === "on_hover") node[method] = value;
       return el;
     } });
+    rendered.set(el, node);
     return el;
   }
   const elements = { div: element, h_flex: element, v_flex: element, svg: element, image: element };
@@ -41,7 +46,7 @@ function fixture() {
   const cwd = "/repo";
   Object.assign(panel, { pin: { cwd }, choice: {}, surveys: new Map(), pending: {},
     writers: new Map(), drafts: new Map(), message: "", collapsed: new Set(), view: "work", panelWidth: 260,
-    ask: r => requests.push(r), wsl: "Ubuntu" });
+    bare: true, ask: r => requests.push(r), wsl: "Ubuntu" });
   panel.reset();
   panel.root = cwd;
   panel.context = panel.key();
@@ -68,16 +73,23 @@ test("sidebar file labels stay readable beside hover actions without resizing th
   assert.equal(nodes.get("git-view-work").fontSize, 13);
   assert.equal(textNodes.get(name).fontSize, 14);
   assert.ok(textNodes.get(name).truncated);
+  assert.ok(textNodes.get(name).text_ellipsis_middle);
+  assert.ok(textNodes.get("components").text_ellipsis_start);
   assert.equal(textNodes.get("components").fontSize, 13);
   assert.equal(textNodes.get("M").fontSize, 12);
 
   fileRows.fileLabel({}, path);
   assert.equal(textNodes.get(name).fontSize, 13);
+  assert.equal(textNodes.get(name).text_ellipsis_middle, undefined);
   assert.equal(textNodes.get("components").fontSize, 12);
 });
 
 test("the compact Changes view keeps the composer below files and stages only the hovered group", () => {
   const { panel, nodes, labels, requests, draw, cx } = fixture();
+  const dialogs = [];
+  const { rows } = functionsFrom(src("menu"), { openOverlay: p => dialogs.push(p.props.confirm) }, ["rows"]);
+  let menu;
+  panel.menu = request => { menu = rows(request); };
   draw();
   const ids = [...nodes.keys()];
   assert.ok(ids.indexOf("git-work") < ids.indexOf("scm-composer"));
@@ -88,7 +100,17 @@ test("the compact Changes view keeps the composer below files and stages only th
     const key = group + "/src/main.ts";
     nodes.get("scm-file-" + key).on_hover(true, cx);
     draw();
-    assert.equal(nodes.has("discard-" + key), group === "unstaged");
+    assert.ok(!nodes.has("discard-" + key));
+    nodes.get("more-" + key).on_click({}, cx);
+    assert.ok(menu.some(x => x.label === "Open in Editor"));
+    const discard = menu.find(x => x.label === "Discard Changes…");
+    assert.equal(Boolean(discard), group === "unstaged");
+    if (discard) {
+      discard.act();
+      assert.equal(dialogs[0].request.path, "src/main.ts");
+      assert.equal(dialogs[0].request.op, "discard");
+      assert.match(dialogs[0].detail, /staged changes/);
+    }
     nodes.get("stage-" + key).on_click({}, cx);
   }
   assert.deepEqual(JSON.parse(JSON.stringify(requests)), [
@@ -99,6 +121,54 @@ test("the compact Changes view keeps the composer below files and stages only th
   draw();
   assert.ok(nodes.has("scm-stash") && nodes.has("resolve-merge/conflict.txt"));
   assert.ok(!nodes.has("git-commit"));
+});
+
+test("Changes reserves space for duplicate names and keeps actions and status in place", () => {
+  const { panel, nodes, textNodes, requests, draw, cx } = fixture();
+  const key = "unstaged/src/main.ts", file = () => nodes.get("scm-file-" + key);
+  draw();
+  assert.equal(textNodes.get("main.ts").max_w, undefined); // Same path in both groups.
+  panel.status.unstaged.push({ path: "test/main.ts", mark: "M" });
+  for (const width of [260, 300, 430]) {
+    panel.panelWidth = width;
+    draw();
+    assert.equal(textNodes.get("main.ts").max_w, "55%");
+    assert.equal(file().h, 26);
+    const columns = () => file().children.slice(-2).map(item => item.w);
+    assert.deepEqual(columns(), [46, 13]);
+    file().on_hover(true, cx);
+    draw();
+    assert.deepEqual(columns(), [46, 13]);
+    file().on_hover(false, cx);
+  }
+  file().on_click({ modifiers: { control: true } }, cx);
+  draw();
+  assert.ok(file().children.some(c => c.left === 0 && c.w === 2));
+  assert.ok(nodes.has("stage-" + key));
+  nodes.get("scm-file-unstaged/test/main.ts").on_click({ modifiers: { control: true } }, cx);
+  file().on_hover(true, cx);
+  draw();
+  assert.match(nodes.get("stage-" + key).tooltip, /2 selected files/);
+  nodes.get("stage-" + key).on_click({}, cx);
+  assert.deepEqual(Array.from(requests[0].paths), ["src/main.ts", "test/main.ts"]);
+});
+
+test("the compact Git header can expose remote commands without starting a sync", () => {
+  const { panel, nodes, requests, draw, cx } = fixture();
+  panel.remoteNames = ["origin"];
+  panel.status.branch = "feature/sidebar";
+  panel.status.ahead = 2;
+  draw();
+  assert.equal(nodes.get("git-head").h, 32);
+  assert.ok(nodes.has("git-branch-picker-button"));
+  assert.match(nodes.get("git-remote-tools").tooltip, /↑2/);
+  assert.ok(!nodes.has("git-fetch"));
+  nodes.get("git-remote-tools").on_click({}, cx);
+  draw();
+  for (const name of ["fetch", "pull", "push", "sync"]) assert.ok(nodes.has("git-" + name));
+  assert.deepEqual(requests, []);
+  nodes.get("git-fetch").on_click({}, cx);
+  assert.equal(requests[0].op, "fetch");
 });
 
 test("only a visible, unfiltered working tree from the same checkout replaces the review list", async () => {
