@@ -1,4 +1,4 @@
-"""Resolve one completed peer turn from the agent's public conversation records."""
+"""Resolve marked delegation turns from the agent's public conversation records."""
 from __future__ import annotations
 
 import re
@@ -25,58 +25,95 @@ def wait_answer(home, agent, token, since_ms, *, expected_id=None, delays, max_c
 
 def answer(home: Path, agent: str, token: str, since_ms: int, *, expected_id=None) -> str | None:
     """Call only after hc confirms completion. Never infer a reply from recency alone."""
-    if (agent not in sessions.AGENTS or not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{32}", token)
-            or type(since_ms) is not int or since_ms < 0):
-        return None
-    if expected_id is not None and (not isinstance(expected_id, str) or not json_store.ID.fullmatch(expected_id)):
-        return None
+    target = {"agent": agent, "id": expected_id}
+    return _turns(home, token, since_ms, {"request": target}, latest_only=True).get("request") or None
 
+
+def delegation_replies(home, req):
+    """Return only the public replies for the two marked turns. No waiting or resending."""
+    roles = {"worker": "request", "supervisor": "review"}
+    targets = {kind: req.get(role) for role, kind in roles.items()}
+    turns = _turns(home, req.get("token"), req.get("since"), targets)
+    result = {}
+    for role, kind in roles.items():
+        text = turns.get(kind)
+        result[role] = {"found": text is not None}
+        if req.get("statusOnly") is True:
+            result[role]["answered"] = bool(text)
+        elif text:
+            result[role].update(text=text[:24000], truncated=len(text) > 24000)
+    return result
+
+
+def _turns(home, token, since_ms, targets, *, latest_only=False):
+    if (not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{32}", token)
+            or type(since_ms) is not int or since_ms < 0):
+        return {}
+    wanted = {kind: peer for kind, peer in targets.items()
+              if isinstance(peer, dict) and peer.get("agent") in sessions.AGENTS and
+              (peer.get("id") is None or isinstance(peer["id"], str) and json_store.ID.fullmatch(peer["id"]))}
+    if not wanted:
+        return {}
+
+    matches = {}
+    for kind, messages in _candidates(home, since_ms, wanted):
+        marker = f"[Loopy {kind} {token}]"
+        active = False
+        for msg in messages:
+            if msg["role"] == "user":
+                if active and latest_only:
+                    return {}  # Never forward an old turn into a live conversation.
+                active = False
+                text = msg["text"]
+                if marker not in text:
+                    continue
+                # Display markers come first. A worker can quote a supervisor's
+                # prompt, and live delivery may use its own nonce on line two.
+                if not latest_only and not re.sub(r"^<hc\b[^>]*>\s*", "", text).startswith(marker):
+                    continue
+                if kind in matches or text.count(marker) != 1:
+                    matches[kind] = None
+                    break
+                active = True
+                matches[kind] = ""  # Unique request, no public reply yet.
+            elif active and msg["role"] == "assistant":
+                # The adapters omit hidden reasoning and tool records. Keep
+                # the last public reply before the next user message.
+                matches[kind] = sessions.clean(msg["text"].replace("\r\n", "\n").replace("\r", "\n"))
+    return matches
+
+
+def _candidates(home, since_ms, wanted):
     # Some Codex indexes only store whole seconds. A timestamp narrows the
     # search; the random marker in a user message identifies the actual turn.
     floor_ns = since_ms // 1000 * 1_000_000_000
-    candidates = []
-    for modified, _, _, path, sql in sessions.inventory(home, (agent,)):
+    candidates = {}
+    counts = dict.fromkeys(wanted, 0)
+    for modified, key, agent, path, sql in sessions.inventory(home, {p["agent"] for p in wanted.values()}):
         if modified < floor_ns:
             continue
-        if expected_id is not None:
-            # Avoid opening other conversations where the store exposes the
-            # id in metadata. Always check the actual id again after reading.
-            if sql and sql["id"] != expected_id:
+        suffix = json_store.UUID.search(path.stem) if path else None
+        for kind, peer in wanted.items():
+            if peer["agent"] != agent or counts[kind] > _MAX_CANDIDATES:
                 continue
-            suffix = json_store.UUID.search(path.stem) if path else None
-            if suffix and suffix[0].lower() != expected_id.lower():
+            expected = peer.get("id")
+            if expected and ((sql and sql["id"] != expected) or (suffix and suffix[0].lower() != expected.lower())):
                 continue
-        if len(candidates) == _MAX_CANDIDATES:
-            # A partial scan could hide a duplicate in an omitted session.
-            return None
-        candidates.append((path, sql))
+            counts[kind] += 1
+            _, _, roles = candidates.setdefault((agent, key), (path, sql, []))
+            roles.append(kind)
+        if all(n > _MAX_CANDIDATES for n in counts.values()):
+            return
 
-    marker = f"[Loopy request {token}]"
-    result = None
-    for path, sql in candidates:
-        item = sessions.read(agent, path, sql, full=True)
-        if not item or (expected_id is not None and item["id"] != expected_id):
+    # Read a shared store once even when both agents are Pi. An incomplete
+    # scan might hide a duplicate, so drop that role rather than guessing.
+    for (agent, _), (path, sql, kinds) in candidates.items():
+        kinds = [kind for kind in kinds if counts[kind] <= _MAX_CANDIDATES]
+        if not kinds:
             continue
-        messages = item.get("messages", [])
-        matched = False
-        for msg in messages:
-            if msg["role"] != "user":
-                continue
-            # A later user turn (including a second copy of the request)
-            # takes ownership of subsequent assistant text.
-            if matched:
-                return None
-            count = msg["text"].count(marker)
-            if count:
-                if count != 1 or result is not None:
-                    return None
-                matched = True
-        if matched:
-            # Claude and Pi may log several visible progress messages before
-            # the final text. The adapters already exclude tools and thoughts.
-            if messages[-1]["role"] != "assistant":
-                return None
-            result = sessions.clean(messages[-1]["text"].replace("\r\n", "\n").replace("\r", "\n"))
-            if not result:
-                return None
-    return result
+        item = sessions.read(agent, path, sql, full=True)
+        if not item:
+            continue
+        for kind in kinds:
+            if wanted[kind].get("id") in (None, item["id"]):
+                yield kind, item.get("messages", [])

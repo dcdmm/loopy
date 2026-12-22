@@ -5,6 +5,7 @@ import { Textarea, TextareaState, h_flex, v_flex } from "gpui-base";
 import { checking, closeOverlay, hc, notify } from "herdr";
 import { agents, environment, identities, liveRows, localTerminals, read } from "./reader.js";
 import { delegatePrompt, peerCommand } from "./delegate.js";
+import { delegation, remember } from "./delegations.js";
 import { sendToAgent, startRelay } from "./relay.js";
 
 const LIMIT = 12000;
@@ -134,14 +135,31 @@ async function deliver(address, body, info) {
   } catch { return { state: "unknown", reason: uncertain }; }
 }
 
-function recipient(t, target, result) {
+// Only use a terminal number when the visible names would be ambiguous.
+export function agentLabel(target, peers = []) {
+  const provider = agents[target.agent].label;
+  const title = t => {
+    const name = (t.name || "").replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, " ").trim();
+    const text = name && name !== provider && !name.startsWith(provider + " ") ? provider + " " + name : name || provider;
+    const chars = Array.from(text);
+    return chars.length > 24 ? chars.slice(0, 23).join("") + "…" : text;
+  };
+  const label = title(target);
+  const duplicate = peers.some(t => t.address !== target.address && t.agent === target.agent && title(t) === label);
+  return duplicate ? label + " · " + target.address : label;
+}
+
+function recipient(t, target, result, label) {
   const provider = agents[target.agent];
   const icon = "icons/" + provider.icon + ".svg";
   const status = result ? { sent: "Sent", failed: "Not sent", unknown: "Unconfirmed" }[result.state]
     : { blocked: "Needs you", working: "Working", done: "New reply" }[target.status];
   const color = result ? (result.state === "sent" ? t.done : t.blocked) : t[target.status];
-  return h_flex().items_center().gap(8).min_w(0).flex_1().h(30)
-    .child((target.agent === "pi" ? svg(icon).text_color(t.foreground) : image(icon)).size(16).flex_none())
+  const row = h_flex().items_center().gap(8).min_w(0).flex_1().h(30)
+    .child((target.agent === "pi" ? svg(icon).text_color(t.foreground) : image(icon)).size(16).flex_none());
+  if (label) return row.id("delegate-" + target.address).tooltip(target.address)
+    .child(div().flex_1().min_w(0).truncate().font_semibold().child(label));
+  return row
     .child(div().font_semibold().flex_none().child(provider.label))
     .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(target.name))
     .when(!!status, el => el.child(div().text_size(11.5).text_color(color ?? t.muted).child(status)))
@@ -162,7 +180,7 @@ export class AgentMessage {
     }
     this.source = (agentMessage.source || "").replace(/[\x00-\x1f\x7f]/g, " ");
     this.options = this.peers(terminals);
-    const placeholder = this.initiator ? "What should they work on together?" : "Write a message…";
+    const placeholder = this.initiator ? "What should the worker do?" : "Write a message…";
     this.input = TextareaState.new({ rows: 6, placeholder, value: agentMessage.text || "" });
     this.input.on("change", (_, cx) => { this.error = this.confirm = null; cx.notify(); });
     this.input.on("submit", (event, cx) => { if (event.secondary && !this.confirm) this.send(cx); });
@@ -228,16 +246,20 @@ export class AgentMessage {
       .child(recipient(t, target, result));
   }
 
+  label(target) {
+    return agentLabel(target, [this.initiator, ...this.options]);
+  }
+
   recipients(t) {
     if (this.target) return h_flex().items_center().gap(10)
-      .child(recipient(t, this.target))
+      .child(recipient(t, this.target, null, this.label(this.target)))
       .when(!this.busy, el => el.child(div().id("message-change").cursor_pointer()
         .text_size(12).text_color(t.accent).on_click((_e, cx) => this.choose(null, cx)).child("Change")));
     const rows = this.options;
     if (!rows.length) return div().text_color(t.muted).child(this.initiator
       ? "Open another local agent to delegate a task." : "No local agents running in this environment.");
     return v_flex().gap(4)
-      .child(div().text_size(12).text_color(t.muted).child(this.initiator ? "Delegate to" : "Recipients"))
+      .child(div().text_size(12).text_color(t.muted).child(this.initiator ? "Choose a worker" : "Recipients"))
       .child(v_flex().id("message-recipients").h(Math.min(rows.length, 5) * 32).overflow_y_scrollbar()
         .children(rows.map(target => this.option(t, target))));
   }
@@ -302,7 +324,7 @@ export class AgentMessage {
     if (!text.trim() || draftError(text, from)) return;
     if (!from) return this.sendSelected(cx, text);
     if (!target || target.address === from.address) return;
-    if (this.confirm && this.confirm !== confirmation) return;
+    if ((this.confirm ?? null) !== confirmation) return;
     this.busy = true;
     this.error = this.confirm = null;
     cx.notify();
@@ -331,33 +353,42 @@ export class AgentMessage {
           this.error = "Draft changed. Send again when ready.";
           return;
         }
-        const done = Object.keys(snapshots).filter(id => snapshots[id].status === "done");
-        if (done.length && confirmation !== JSON.stringify(snapshots)) {
-          this.confirm = JSON.stringify(snapshots);
-          this.error = "Completed reply in " + done.join(", ") + ". Start a new turn?";
+        const done = participants.filter(p => snapshots[p.address].status === "done");
+        if (done.length && confirmation?.turns !== JSON.stringify(snapshots)) {
+          const note = done.length === 2 ? "Both sessions have unread replies. Start new turns?"
+            : this.label(done[0]) + " has an unread reply. Start a new turn?";
+          this.confirm = { turns: JSON.stringify(snapshots), note };
           return;
         }
+        // Notifications can appear outside Herdr. Use only manually assigned
+        // names there, as a conversation title may contain part of a prompt.
+        const names = [from, target].map(p => live.find(t => t.address === p.address));
+        const [supervisor, worker] = names.map(p => agentLabel(p, names));
+        const notice = "Delegating · " + supervisor + " → " + worker;
+        const job = delegation(this.where, from, target, [supervisor, worker]);
         // Share only local agent types and terminal numbers. Never include
         // titles, folder names, command lines or other conversations.
         caller.roster = live.filter(t => t.address !== from.address && eligible(t)).slice(0, 24)
           .map(t => t.agent + " " + t.address).join(", ");
         if (caller.relay) {
-          if (!startRelay(cx, this.where, from, target, text, snapshots, recheck(this.where))) {
+          if (!startRelay(cx, this.where, from, target, text, snapshots, recheck(this.where), job)) {
             this.error = "One of these agents is already in a delegation.";
             return;
           }
-          return this.finish("Delegating · " + from.address + " → " + target.address, "info");
+          remember(job);
+          return this.finish(notice, "info");
         }
         // Give the initiating agent the user's task. Its own tool call
         // contacts the peer and receives the answer in the same turn.
-        const body = delegatePrompt(command, from, target, text, snapshots[target.address], caller.roster);
+        const body = delegatePrompt(command, from, target, text, snapshots[target.address], caller.roster, job.token);
         this.submitted = true;
         const result = await deliver(from.address, body, caller);
+        if (result.state === "sent") remember(job);
         if (this.closed) return;
         if (result.started === false)
-          return this.finish("Check " + from.address + " before resending. Turn not confirmed.", "warning");
+          return this.finish("Check " + supervisor + " before resending. Turn not confirmed.", "warning");
         if (result.state === "sent")
-          return this.finish("Task sent to " + agents[from.agent].label + " · " + from.address);
+          return this.finish(notice, "info");
         this.error = result.reason;
       } catch {
         this.error = this.submitted ? uncertain : "Could not verify the agent. Nothing was sent.";
@@ -386,22 +417,24 @@ export class AgentMessage {
         .child(div().text_size(14).font_semibold().flex_none().child(from ? "Delegate Task" : "Add to Agent"))
         .when(!!this.source, el => el.child(div().min_w(0).truncate().text_size(12).text_color(t.muted).child(this.source))))
       .when(!!from, el => el.child(h_flex().gap(10).items_center()
-        .child(div().w(38).text_size(12).text_color(t.muted).child("From")).child(recipient(t, from))))
+        .child(div().w(78).flex_none().text_size(12).text_color(t.muted).child("Supervisor"))
+        .child(recipient(t, from, null, this.label(from)))))
       .child(from && this.target ? h_flex().items_center().gap(10)
-        .child(div().w(38).text_size(12).text_color(t.muted).child("To"))
+        .child(div().w(78).flex_none().text_size(12).text_color(t.muted).child("Worker"))
         .child(this.recipients(t).flex_1().min_w(0)) : this.recipients(t))
       .child(Textarea.new(this.input).disabled(!!this.busy).w_full().h(142).px(10).py(8).rounded(6)
         .bg(t.background).border_1().border_color(t.input))
       .when(!!error, el => el.child(div().text_size(12).text_color(t.blocked).child(error)))
+      .when(!!confirmation && !error, el => el.child(div().text_size(12).text_color(t.muted).child(confirmation.note)))
       .child(h_flex().items_center().gap(8)
-        .child(div().flex_1().text_size(11.5).text_color(t.dim)
-          .child(from ? "Result returns to " + agents[from.agent].label + " · " + from.address : "Ctrl + Enter"))
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(from ? t.muted : t.dim)
+          .child(from ? "Summary in " + this.label(from) : "Ctrl + Enter"))
         .when(!this.busy, el => el.child(h_flex().id("message-cancel").h(28).px(10).rounded(5)
           .items_center().cursor_pointer().hover(s => s.bg(t.hover))
           .on_click(() => closeOverlay(this.overlay)).child(this.results.size ? "Close" : "Cancel")))
         .child(h_flex().id("message-send").h(28).px(14).rounded(5).items_center().font_semibold()
           .bg(enabled ? t.accent : t.raised).text_color(enabled ? t.background : t.dim)
           .when(enabled, el => el.cursor_pointer().on_click((_e, cx) => this.send(cx, confirmation)))
-          .child(this.busy ? "Sending…" : confirmation ? "Continue" : label)));
+          .child(this.busy ? "Sending…" : confirmation ? "Delegate anyway" : label)));
   }
 }

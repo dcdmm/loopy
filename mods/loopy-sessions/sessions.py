@@ -273,6 +273,9 @@ def wait_for_click(gate):
 
 def request(req, home):
     mode = req.get("op")
+    if mode == "delegation-replies":
+        from peer_result import delegation_replies
+        return delegation_replies(home, req)
     if mode == "peer-answer":
         from peer_result import wait_answer
         text = wait_answer(home, req.get("agent"), req.get("token"), req.get("since"), expected_id=req.get("id"),

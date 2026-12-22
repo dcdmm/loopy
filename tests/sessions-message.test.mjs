@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { events, functionsFrom } from "./mod-view.mjs";
 
 const mod = name => new URL("../mods/loopy-sessions/" + name + ".js", import.meta.url);
@@ -34,7 +35,10 @@ function dialog(options = {}) {
     } });
     return el;
   }
+  const jobs = [];
   const host = {
+    ...functionsFrom(mod("delegations"), { randomUUID, [Symbol.for("loopy-sessions.delegations")]: jobs },
+      ["delegation", "remember"]),
     ...functionsFrom(mod("delegate"), {
       appHome: () => "C:\\Users\\Loopy Test\\.config\\herdr-app",
       exec: async (exe, args) => {
@@ -72,7 +76,7 @@ function dialog(options = {}) {
     clicks.get("message-to-t7")({}, cx);
     paint();
   }
-  return { view, term, terminals, running, core, state, settings, cli, reads, closed, notices, labels, clicks, settle, paint,
+  return { view, term, terminals, running, core, state, settings, cli, reads, closed, notices, labels, clicks, jobs, settle, paint,
     type(text) { input.set_value(text); paint(); },
     submit(secondary = true) { handlers.submit({ secondary }, cx); },
     click(id) { clicks.get(id)({}, cx); },
@@ -138,7 +142,7 @@ test("closing or switching while verifying cannot deliver to a different target"
 
 const message = { text: "const 你好 = 1;\n  // 💡", source: "index.js:26" };
 
-function delegate(windows = false, relay, linked = false) {
+function delegate(windows = false, relay, linked = false, send) {
   const caller = { ...target, id: undefined, foreground: { pid: 456, name: "codex" } };
   const peer = { address: "t8", agent: "pi", pid: 201, created: 301, foreground: { pid: 401, name: "pi" } };
   const terminals = [caller, peer];
@@ -147,7 +151,7 @@ function delegate(windows = false, relay, linked = false) {
   cores.t7.foreground.argv = relay ? ["codex"] : ["codex", "--no-daemon"];
   const message = linked ? { initiator: target, links: { t8: { key: "two", agent: "pi", id: "review" } } }
     : { initiator: { ...target, id: undefined } };
-  const f = dialog({ message, terminals, cores, windows, relay });
+  const f = dialog({ message, terminals, cores, windows, relay, send });
   f.running.t8 = { agent: "pi", id: "review" };
   assert.deepEqual(f.view.options.map(o => o.address).join(","), "t8");
   assert.ok(!f.clicks.has("message-to-t7"));
@@ -165,14 +169,37 @@ test("Delegate asks the initiating agent to invoke the chosen peer and review th
     assert.deepEqual(f.cli.slice(0, 2), [["get", "--json", "t8"], ["get", "--json", "t7"]]);
     assert.deepEqual(f.cli[2].slice(0, -1), ["send", "--json", "--if", "idle", "--", "t7"]);
     const prompt = f.cli[2].at(-1);
+    assert.equal(f.jobs.length, 1);
+    const [job] = f.jobs;
+    assert.equal(job.host, windows ? "windows" : "wsl:Ubuntu");
+    assert.equal(job.stage, "sent");
+    assert.equal(job.supervisor.address, "t7");
+    assert.equal(job.worker.address, "t8");
+    assert.match(job.token, /^[0-9a-f]{32}$/);
+    assert.ok(!JSON.stringify(job).includes(f.state.text));
+    assert.ok(prompt.startsWith("[Loopy review " + job.token + "]\n"));
     assert.match(prompt, /Local peers include pi t8\. Contact only t8/);
-    assert.match(prompt, /t7\.codex\.123\.123456\.456 ask --expected-turn 3 t8\.pi\.201\.301\.401 --/);
+    assert.ok(prompt.includes("t7.codex.123.123456.456 ask --expected-turn 3 --request-id " +
+      job.token + " t8.pi.201.301.401 --"));
     assert.match(prompt, /t7\.codex\.123\.123456\.456 list/);
     assert.ok(prompt.includes(windows ? "py -3 -I" : "python3 -I"));
     assert.ok(prompt.endsWith(f.state.text));
     assert.equal(f.cli.length, 3);
     assert.equal(f.reads.length, 0);
     assert.deepEqual(f.closed, ["sheet"]);
+  }
+});
+
+test("rejected and unconfirmed direct sends never create a delegation record", async () => {
+  for (const send of [
+    () => ({ code: 10, stderr: '{"error":{"kind":"status_mismatch"}}' }),
+    () => ({ code: 0, stdout: '{"started":false,"turn":3}' }),
+    () => { throw Error("delivery unknown"); },
+  ]) {
+    const f = delegate(false, undefined, false, send);
+    f.submit(); await f.settle();
+    assert.equal(f.cli.filter(a => a[0] === "send").length, 1);
+    assert.equal(f.jobs.length, 0);
   }
 });
 
@@ -188,7 +215,10 @@ test("one conversation lookup covers both linked terminals but each gets a fresh
       assert.ok(!JSON.stringify(f.reads).includes(f.state.text));
       const sends = f.cli.filter(args => args[0] === "send");
       assert.equal(sends.length, stale ? 0 : 1);
+      assert.equal(f.jobs.length, sends.length);
       if (!stale) {
+        assert.equal(f.jobs[0].supervisor.id, "session");
+        assert.equal(f.jobs[0].worker.id, "review");
         assert.deepEqual(f.cli.slice(0, 2), [["get", "--json", "t8"], ["get", "--json", "t7"]]);
         assert.match(sends[0].at(-1), /--expected-id review/);
       }
@@ -222,27 +252,77 @@ test("a finished initiator requires confirmation, then only its own idle guard i
   const f = delegate();
   f.cores.t7.status.state = "done";
   f.submit(); await f.settle(); f.paint();
-  assert.match(f.view.error, /Completed reply in t7/);
+  assert.ok(f.labels.includes("Codex review has an unread reply. Start a new turn?"));
+  assert.ok(f.labels.includes("Delegate anyway"));
+  assert.ok(!f.view.error);
   assert.ok(!f.cli.some(a => a[0] === "send"));
   f.click("message-send"); await f.settle();
   assert.deepEqual(f.cli.at(-1).slice(0, -1), ["send", "--json", "--", "t7"]);
-  assert.match(f.cli.at(-1).at(-1), /ask --expected-turn 3 t8\.pi/);
+  assert.match(f.cli.at(-1).at(-1), /ask --expected-turn 3 --request-id [0-9a-f]{32} t8\.pi/);
 });
 
 test("only an extra explicit click can continue the same completed delegation turn", async () => {
   const f = delegate();
   f.cores.t8.status.state = "done";
   f.submit(); await f.settle(); f.paint();
-  assert.match(f.view.error, /completed/i);
+  assert.ok(f.labels.includes("Pi has an unread reply. Start a new turn?"));
   f.submit(); await f.settle();
   assert.equal(f.cli.length, 2);
   f.cores.t8.turn++;
   f.click("message-send"); await f.settle(); f.paint();
   assert.ok(!f.cli.some(a => a[0] === "send"));
+  assert.equal(f.jobs.length, 0);
   f.click("message-send"); await f.settle();
   assert.equal(f.cli.at(-1).at(-2), "t7");
-  assert.match(f.cli.at(-1).at(-1), /ask --completed-turn 4 t8\.pi/);
+  assert.match(f.cli.at(-1).at(-1), /ask --completed-turn 4 --request-id [0-9a-f]{32} t8\.pi/);
   assert.ok(!f.cli.flat().includes("--force"));
+});
+
+function piPair(duplicate = false) {
+  const terminals = ["t7k", "t7j"].map((address, i) => ({
+    address, agent: "pi", name: i && !duplicate ? "001" : "002", status: "idle", pid: 44 + i,
+    created: 456 + i, foreground: { name: "pi", pid: 22 + i },
+  }));
+  const cores = Object.fromEntries(terminals.map(t => [t.address, { ...t, state: "live", created_ms: t.created,
+    status: { app: "pi", state: "done" }, turn: 2 }]));
+  const f = dialog({ terminals, cores, message: { initiator: { ...terminals[0], foreground: 22 } } });
+  assert.ok(f.labels.includes("Choose a worker"));
+  f.click("message-to-t7j");
+  f.type("Private task");
+  return { ...f, cores };
+}
+
+test("delegation shows both roles, who summarizes and whose unread reply needs confirmation", async () => {
+  const f = piPair();
+  f.cores.t7j.status.state = "idle";
+  for (const label of ["Supervisor", "Pi 002", "Worker", "Pi 001", "Summary in Pi 002", "Delegate"])
+    assert.ok(f.labels.includes(label), label);
+  f.submit(); await f.settle(); f.paint();
+  assert.ok(f.labels.includes("Pi 002 has an unread reply. Start a new turn?"));
+  assert.ok(!f.labels.some(s => /\bt7[klj]\b|Continue/.test(s)));
+  assert.ok(!f.cli.some(a => a[0] === "send"));
+  assert.equal(f.jobs.length, 0);
+  f.click("message-send"); await f.settle();
+  assert.equal(f.notices[0].title, "Delegating · Pi 002 → Pi 001");
+  assert.equal(f.jobs[0].route, "Pi 002 → Pi 001");
+  assert.doesNotMatch(JSON.stringify(f.jobs), /Private task/);
+  assert.equal(f.cli.filter(a => a[0] === "send").length, 1);
+});
+
+test("same-name peers are disambiguated and changing the draft invalidates both confirmations", async () => {
+  const f = piPair(true);
+  assert.ok(f.labels.includes("Pi 002 · t7k"));
+  assert.ok(f.labels.includes("Pi 002 · t7j"));
+  f.submit(); await f.settle(); f.paint();
+  assert.ok(f.labels.includes("Both sessions have unread replies. Start new turns?"));
+  const staleClick = f.clicks.get("message-send");
+  f.type("Other task");
+  assert.ok(f.labels.includes("Delegate"));
+  staleClick({}, events().cx);
+  assert.equal(f.view.busy, false);
+  f.submit(); await f.settle(); f.paint();
+  assert.ok(f.labels.includes("Delegate anyway"));
+  assert.ok(!f.cli.some(a => a[0] === "send"));
 });
 
 test("a Codex terminal without --no-daemon uses the desktop relay without typing a tool command", async () => {
@@ -251,7 +331,11 @@ test("a Codex terminal without --no-daemon uses the desktop relay without typing
     const f = delegate(false, (...args) => { requests.push(args); return accepted; });
     f.submit(); await f.settle();
     assert.equal(requests.length, 1);
-    const [,where,from,to,text,snapshot,check] = requests[0];
+    const [,where,from,to,text,snapshot,check,job] = requests[0];
+    assert.equal(f.jobs.length, accepted ? 1 : 0);
+    if (accepted) assert.equal(f.jobs[0], job);
+    assert.match(job.token, /^[0-9a-f]{32}$/);
+    assert.ok(!JSON.stringify(job).includes(text));
     assert.equal(where.wsl, "Ubuntu");
     assert.equal(from.address, "t7");
     assert.equal(to.address, "t8");
@@ -288,6 +372,7 @@ test("a selection opens an editable draft, requires a target, and sends only the
     assert.deepEqual(f.reads, []);
     assert.deepEqual(f.cli, [["get", "--json", "t7"], ["send", "--json", "--if", "idle", "--", "t7", f.state.text]]);
     assert.deepEqual(f.closed, ["sheet"]);
+    assert.equal(f.jobs.length, 0);
   }
 });
 
@@ -366,6 +451,7 @@ test("multiple checked agents get the edited draft concurrently once, excluding 
     assert.equal(f.sends().length, 3);
     assert.deepEqual(f.closed, ["sheet"]);
     assert.equal(f.notices.length, 1);
+    assert.equal(f.jobs.length, 0);
     assert.ok(!JSON.stringify(f.notices).includes("请检查"));
   }
 });

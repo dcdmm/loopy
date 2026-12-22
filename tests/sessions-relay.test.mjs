@@ -12,12 +12,16 @@ function fixture(options = {}) {
   const { cx, settle } = events();
   const calls = [], notices = [], reads = [];
   const tokens = new Set();
+  const { delegation } = functionsFrom(file("delegations"), { randomUUID }, ["delegation"]);
+  const job = delegation({}, from, to, ["Codex Lead", "Pi Review"]);
+  const stages = [];
   const live = structuredClone(initial);
   const api = functionsFrom(file("relay"), {
     randomUUID, notify: notice => notices.push(notice),
     hc: async args => {
       const terminal = args.at(-2), info = live[terminal], turn = info.turn;
       calls.push(args);
+      stages.push(job.stage);
       assert.equal(args[0], "send");
       assert.ok(!args.includes("--force"));
       assert.equal(args.at(-3), "--");
@@ -45,8 +49,8 @@ function fixture(options = {}) {
     assert.equal(live[t.address].turn, turn);
     return { ...live[t.address] };
   };
-  return { calls, reads, notices, settle, tokens,
-    start: () => api.startRelay(cx, {}, from, to, "请审查", initial, check) };
+  return { calls, reads, notices, settle, tokens, job, stages,
+    start: () => api.startRelay(cx, {}, from, to, "请审查", initial, check, job) };
 }
 
 test("desktop relay uses each agent's actual response and delivers only one round", async () => {
@@ -66,10 +70,17 @@ test("desktop relay uses each agent's actual response and delivers only one roun
   assert.match(f.calls[1].at(-1), /context from A/);
   assert.match(f.calls[2].at(-1), /answer from B/);
   assert.equal(f.tokens.size, 2);
+  assert.deepEqual(f.stages, ["sent", "working", "working"]);
+  assert.equal(f.job.stage, "reviewing");
+  assert.notEqual(f.reads[0].token, f.job.token);
+  assert.equal(f.reads[1].token, f.job.token);
+  assert.ok(f.calls[1].at(-1).startsWith("[Loopy request " + f.job.token + "]\n"));
+  assert.ok(f.calls[2].at(-1).startsWith("[Loopy review " + f.job.token + "]\n"));
   assert.equal(f.reads[0].id, "a");
   assert.equal(f.reads[1].id, undefined);
+  assert.equal(f.notices[0].title, "Codex Lead → Pi Review");
   assert.equal(f.notices[0].level, "success");
-  assert.doesNotMatch(JSON.stringify(f.notices), /answer from B|请审查/);
+  assert.doesNotMatch(JSON.stringify([f.notices, f.job]), /answer from B|context from A|请审查/);
 });
 
 test("a missing recorded reply starts the reader once and cannot trigger a resubmission", async () => {
@@ -78,6 +89,7 @@ test("a missing recorded reply starts the reader once and cannot trigger a resub
   await f.settle();
   assert.equal(f.calls.length, 1);
   assert.equal(f.reads.length, 1);
+  assert.equal(f.job.stage, "unconfirmed");
   assert.equal(f.notices[0].level, "warning");
 });
 
@@ -99,6 +111,7 @@ test("a changed peer, interrupted turn or missing answer stops forwarding", asyn
     await f.settle();
     assert.equal(f.calls.length, count);
     assert.equal(f.notices[0].level, "warning");
+    assert.equal(f.job.stage, "unconfirmed");
     assert.equal(f.start(), true);
     await f.settle();
     assert.equal(f.calls.length, count);

@@ -128,6 +128,27 @@ class PeerTests(unittest.TestCase):
         self.assertIn("from codex t1", packet[-1])
         self.assertTrue(packet[-1].endswith("question"))
 
+    def test_request_id_tracks_the_ui_without_replacing_the_private_receipt(self):
+        token, nonce = "a" * 32, "b" * 32
+        argv = ["peers.py", self.source, "ask", "--expected-turn", "7", "--request-id", token,
+                self.target, "--", "question"]
+        with patch.object(sys, "argv", argv), patch.object(peers.secrets, "token_hex", return_value=nonce), \
+                patch.object(peer_result, "answer", return_value="result") as answer:
+            reply = peers.main()
+        packet, = [a for a in self.calls if a[0] == "send"]
+        self.assertEqual(packet[-1].splitlines()[:2], [f"[Loopy request {token}]", f"[Loopy request {nonce}]"])
+        self.assertEqual(answer.call_args.args[1:3], ("pi", nonce))
+        self.assertEqual(reply["request"], nonce)
+        self.assertEqual(reply["answer"], "result")
+
+    def test_invalid_request_id_fails_before_contacting_core(self):
+        for token in ("", "a" * 31, "a" * 33, "A" * 32, "g" * 32, "a" * 32 + "\n"):
+            argv = ["peers.py", self.source, "ask", "--request-id", token, self.target, "--", "question"]
+            with self.subTest(token=token), patch.object(sys, "argv", argv), \
+                    self.assertRaisesRegex(peers.PeerError, "Invalid delegation reference"):
+                peers.main()
+        self.assertEqual(self.calls, [])
+
     def test_ask_retries_only_the_recorded_answer_and_preserves_the_peer_limit(self):
         text = "答" * 24000
         with patch.object(peer_result, "answer", side_effect=[None, None, None, text + "!"]), \

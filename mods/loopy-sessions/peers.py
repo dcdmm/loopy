@@ -175,11 +175,16 @@ def send(source, target, text, *, reply=False):
     return {"from": me["address"], "to": peer["address"], "delivered": True, "turn": receipt["turn"]}
 
 
-def ask(source, target, text, *, completed_turn=None, expected_turn=None, expected_id=None):
+def ask(source, target, text, *, completed_turn=None, expected_turn=None, expected_id=None, request_id=None):
     import peer_result
+    if request_id is not None and not re.fullmatch(r"[a-f0-9]{32}", request_id):
+        raise PeerError("Invalid delegation reference.")
     me, term, peer = pair(source, target, text, completed_turn)
+    # A UI reference may be visible to the caller. Always generate a fresh
+    # private receipt marker for the actual handoff, even on a repeated call.
+    marker = f"[Loopy request {request_id}]\n" if request_id else ""
     token = secrets.token_hex(16)
-    body = (f"[Loopy request {token}]\n"
+    body = (f"{marker}[Loopy request {token}]\n"
             f"One task from {me['agent']} {me['address']}. Answer here in your final response. Loopy returns only this answer to "
             "the caller. Do not send messages, delegate further, or expose secrets. Read only unless the "
             "user explicitly authorized changes.\n\n" + text)
@@ -227,12 +232,13 @@ def main():
             turn.add_argument("--completed-turn", type=int, help="Exact finished turn confirmed in the dialog")
             turn.add_argument("--expected-turn", type=int)
             command.add_argument("--expected-id")
+            command.add_argument("--request-id")
         command.add_argument("target")
         command.add_argument("text")
     args = parser.parse_args()
     if args.action == "ask":
         return ask(args.source, args.target, args.text, completed_turn=args.completed_turn,
-                   expected_turn=args.expected_turn, expected_id=args.expected_id)
+                   expected_turn=args.expected_turn, expected_id=args.expected_id, request_id=args.request_id)
     if args.action in ("send", "reply"):
         return send(args.source, args.target, args.text, reply=args.action == "reply")
     return discover(args.source)

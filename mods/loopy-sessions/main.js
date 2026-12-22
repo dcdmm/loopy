@@ -4,6 +4,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popup, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { checking, openOverlay, props, theme, window } from "herdr";
 import { AgentMessage, eligible } from "./message.js";
+import { Delegations } from "./delegations.js";
 import { NameObserver, savedNames } from "./names.js";
 import { agents, identities, launch, liveRows, localTerminals, location, prepareJump, read, reference } from "./reader.js";
 
@@ -95,8 +96,9 @@ function indicator(t, status) {
 export default class Sessions extends View {
   init(_props, cx) {
     const dialog = props();
-    if (dialog?.overlay && dialog.agentMessage) {
-      this.message = new AgentMessage(dialog);
+    if (dialog?.overlay && (dialog.agentMessage || dialog.delegation)) {
+      if (dialog.agentMessage) this.message = new AgentMessage(dialog);
+      else this.delegations = new Delegations(dialog);
       (globalThis[messages] ??= new Set()).add(dialog.overlay);
       return;
     }
@@ -104,6 +106,7 @@ export default class Sessions extends View {
       this.names = new NameObserver();
       return;
     }
+    this.delegations = new Delegations();
     this.items = [];
     this.rows = [];
     this.mode = "recent";
@@ -123,9 +126,10 @@ export default class Sessions extends View {
 
   close() {
     this.closed = true;
-    if (this.message) {
-      globalThis[messages]?.delete(this.message.overlay);
-      this.message.close();
+    if (this.message || this.delegations?.overlay) {
+      globalThis[messages]?.delete(this.message?.overlay ?? this.delegations.overlay);
+      this.message?.close();
+      this.delegations?.clear();
       return;
     }
     if (this.names) { this.names.closed = true; return; }
@@ -137,6 +141,7 @@ export default class Sessions extends View {
 
   invalidate() {
     this.generation++;
+    this.delegations.clear();
     this.resetRefresh();
     this.overList = this.extended = false;
     this.timer?.cancel();
@@ -1131,6 +1136,7 @@ export default class Sessions extends View {
 
   render(cx) {
     if (this.message) return this.message.render(theme());
+    if (this.delegations?.overlay) return this.delegations.dialog(theme(), cx);
     if (this.names) {
       if (!checking()) this.names.observe(cx);
       return div();
@@ -1142,10 +1148,13 @@ export default class Sessions extends View {
     this.observe(cx);
     this.scheduleRefresh(cx);
     if (this.hoverKey && messaging()) this.cancelHover();
+    const card = !this.expanded && this.mode === "recent" && !this.query &&
+      this.delegations.card(t, cx, this.where, this.watch?.terminals || []);
     const glance = !this.menu && !this.expanded && this.hoverKey && this.rows.find(r => r.key === this.hoverKey);
     return v_flex().id("loopy-sessions").size_full().min_h(0).min_w(0).text_size(12.5).text_color(t.foreground)
       .child(this.header(t))
       .when(!this.expanded, el => el.child(this.filters(t)))
+      .when(!!card, el => el.child(card))
       .when(!!this.error, el => el.child(div().px(12).py(5).text_size(12).text_color(t.blocked).child(this.error)))
       .when(!this.expanded, el => el.child(this.list(t, glance)))
       .when(!!this.preview?.visible, el => el.child(glance ? this.glance(t, glance, true) : this.details(t)));

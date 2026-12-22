@@ -176,6 +176,15 @@ class PeerCoreTest(unittest.TestCase):
         self.assertEqual(code, 0, stderr)
         return json.loads(stdout)
 
+    def replies(self, token, since):
+        request = {"op": "delegation-replies", "since": since, "token": token,
+                   "worker": {"agent": "pi"}, "supervisor": {"agent": "codex"}}
+        run = subprocess.run([sys.executable, *PYTHON_FLAGS, TOOL.with_name("sessions.py"), json.dumps(request)],
+                             cwd=self.home, env=self.env, stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=15)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return json.loads(run.stdout)
+
     def test_list_send_and_ask_independent_agents(self):
         source, target = self.launch("codex"), self.launch("pi")
         listing = self.call(source, "list")
@@ -187,22 +196,31 @@ class PeerCoreTest(unittest.TestCase):
         log, = (self.home / ".pi/agent/sessions/project").glob("*.jsonl")
         wait_for(lambda: len(log.read_text().splitlines()) == 3)
         self.idle(target.split(".")[0])
-        reply = self.call(source, "ask", target, "--", "请给出检查结果")
+        token, since = uuid.uuid4().hex, time.time_ns() // 1_000_000
+        reply = self.call(source, "ask", "--request-id", token, target, "--", "请给出检查结果")
         first, old, question, final = [json.loads(s)["message"] for s in log.read_text().splitlines()[1:]]
         self.assertIn("仅通知，不用回复", first["content"])
         self.assertIn("请给出检查结果", question["content"])
         self.assertRegex(reply["request"], r"^[0-9a-f]{32}$")
-        self.assertIn(f"[Loopy request {reply['request']}]", question["content"])
+        self.assertNotEqual(reply["request"], token)
+        self.assertIn(f"[Loopy request {token}]\n[Loopy request {reply['request']}]",
+                      "\n".join(question["content"].splitlines()))
         self.assertEqual((reply["from"], reply["to"]), (sent["to"], sent["from"]))
         self.assertNotEqual(reply["answer"], old["content"])
         self.assertEqual(reply["answer"], final["content"])
+        # The direct Codex stand-in never writes its own transcript.
+        self.assertEqual(self.replies(token, since), {
+            "worker": {"found": True, "text": final["content"], "truncated": False},
+            "supervisor": {"found": False},
+        })
 
     def test_desktop_relay_without_no_daemon(self):
         node = shutil.which("node")
         self.assertIsNotNone(node, "Install Node.js to run the desktop relay test")
         source, target = self.launch("codex", "relay"), self.launch("pi", "relay")
         task = "只给发起方的背景 " + uuid.uuid4().hex
-        run = subprocess.run([node, HERE.parent / "helpers/peer-relay.mjs", sys.executable, source, target, task],
+        token, since = uuid.uuid4().hex, time.time_ns() // 1_000_000
+        run = subprocess.run([node, HERE.parent / "helpers/peer-relay.mjs", sys.executable, source, target, task, token],
                              cwd=self.home, env=self.env, stdin=subprocess.DEVNULL,
                              capture_output=True, text=True, timeout=45)
         self.assertEqual(run.returncode, 0, run.stderr)
@@ -210,15 +228,22 @@ class PeerCoreTest(unittest.TestCase):
         pi, = (self.home / ".pi/agent/sessions/project").glob("*.jsonl")
         # The last leg submits for review without waiting for a summary.
         wait_for(lambda: len(codex.read_text().splitlines()) == 5)
-        start, question, returned, _ = [json.loads(s)["payload"]["message"]
-                                        for s in codex.read_text().splitlines()[1:]]
+        start, question, returned, summary = [json.loads(s)["payload"]["message"]
+                                              for s in codex.read_text().splitlines()[1:]]
         received, answer = [json.loads(s)["message"]["content"] for s in pi.read_text().splitlines()[1:]]
         self.assertIn(task, start)
+        self.assertNotIn(token, start)
         self.assertNotIn(task, received)
+        self.assertIn(f"[Loopy request {token}]", received)
         self.assertIn(question, received)
+        self.assertIn(f"[Loopy review {token}]", returned)
         self.assertIn("[Loopy result from pi " + target.split(".")[0] + "]", returned)
         self.assertIn(answer, returned)
         self.assertNotIn(question, returned)
+        self.assertEqual(self.replies(token, since), {
+            "worker": {"found": True, "text": answer, "truncated": False},
+            "supervisor": {"found": True, "text": summary, "truncated": False},
+        })
 
     def test_add_to_agent_delivers_the_same_draft_only_to_selected_terminals(self):
         node = shutil.which("node")

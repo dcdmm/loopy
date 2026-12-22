@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { functionsFrom } from "../mod-view.mjs";
 
-const [python, source, target, task] = process.argv.slice(2);
+const [python, source, target, task, token] = process.argv.slice(2);
+assert.match(token, /^[0-9a-f]{32}$/);
 const { HC_SESSION, HOME, HC_SOCKET, HC_TERMINAL_ID } = process.env;
 assert.match(HC_SESSION, /^loopy-test-[\w-]+$/);
 assert.equal(HOME, "/tmp/" + HC_SESSION);
@@ -44,4 +45,6 @@ const initial = {}, where = environment();
 assert.equal(await verify(where, [to, from], initial), null);
 assert.equal(initial[from.address].relay, true);
 const { exchange } = functionsFrom(mod("relay"), { hc, read, randomUUID }, ["exchange"]);
-await exchange(where, from, to, task, initial, recheck(where));
+const job = { token, stage: "sent" };
+await exchange(where, from, to, task, initial, recheck(where), job);
+assert.equal(job.stage, "reviewing");

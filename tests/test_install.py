@@ -122,7 +122,7 @@ class SessionsInstallTests(HerdrProfile):
         manifest = json.loads((self.app / installer.MANIFEST).read_bytes())["files"]
         for name in ("main.js", "reader.js", "names.js", "message.js", "mod.json", "sessions.py", "peers.py", "json_store.py",
                      "codex_store.py", "live_sessions.py", "agy_store.py", "latest.py", "peer_result.py",
-                     "delegate.js", "relay.js"):
+                     "delegate.js", "delegations.js", "relay.js"):
             path = "mods/loopy-sessions/" + name
             self.assertEqual(installer.fingerprint(self.app / path), manifest[path])
         self.assertEqual({path: (self.app / path).read_bytes() for path in settings}, settings)

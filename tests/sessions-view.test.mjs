@@ -61,6 +61,7 @@ function fixture(read, storage = new Map(), prepareJump) {
     window: () => host, openOverlay: spec => overlays.push(spec), Date: class extends Date { static now() { return now; } },
     props: () => host.props ?? {}, savedNames: () => ({}), prepareJump,
     AgentMessage: class { constructor({ overlay }) { this.overlay = overlay; } close() {} },
+    ...functionsFrom(new URL("./delegations.js", main), {}, ["Delegations"]),
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     ...helpers, ...state, ...functionsFrom(message, { agents: helpers.agents }, ["eligible"]), checking: () => false,
     launch: (where, item, result, before) => item.terminal ? helpers.launch(where, item, result, before)

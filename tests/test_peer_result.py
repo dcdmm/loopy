@@ -18,6 +18,7 @@ with patch.object(sys, "path", [str(MOD), *sys.path]):
 
 TOKEN = "1a" * 16
 REQUEST = f"[Loopy request {TOKEN}]\n请检查"
+REVIEW = f"[Loopy review {TOKEN}]\n请总结"
 SINCE = 1700000000987
 
 
@@ -40,6 +41,81 @@ class PeerResult(unittest.TestCase):
                      {"type": "session", "id": sid(n), "cwd": str(self.home)},
                      *({"type": "message", "message": {"role": role, "content": text}}
                        for role, text in messages))
+
+    def replies(self, **options):
+        req = dict(op="delegation-replies", token=TOKEN, since=SINCE,
+                   worker={"agent": "pi"}, supervisor={"agent": "pi"})
+        return sessions.request({**req, **options}, self.home)
+
+    def test_delegation_is_scoped_to_two_distinct_pi_turns_even_after_followups(self):
+        self.pi(("user", f'<hc from="t7k lead">{REQUEST}</hc>'),
+                ("assistant", "progress"), ("toolResult", "private"),
+                ("assistant", "检查\r\n结果\x00"), ("user", "new task"), ("assistant", "unrelated"))
+        self.pi(("user", REVIEW + "\n" + REQUEST), ("assistant", "总结"),
+                ("user", "next"), ("assistant", "private"), n=2)
+        expected = {"worker": {"found": True, "text": "检查\n结果", "truncated": False},
+                    "supervisor": {"found": True, "text": "总结", "truncated": False}}
+        with patch.object(sessions, "inventory", wraps=sessions.inventory) as inventory, \
+                patch.object(sessions, "read", wraps=sessions.read) as read:
+            self.assertEqual(self.replies(), expected)
+            inventory.assert_called_once()
+            self.assertEqual(read.call_count, 2)
+        self.assertEqual(self.replies(worker={"agent": "pi", "id": sid(1)},
+                                      supervisor={"agent": "pi", "id": sid(2)}), expected)
+        self.assertIsNone(self.get(expected_id=sid(1)))  # Live delivery must still reject later turns.
+
+    def test_delegation_status_does_not_return_message_text_to_the_sidebar(self):
+        self.pi(("user", REQUEST), ("assistant", "仅在打开结果时返回"))
+        self.pi(("user", REVIEW), n=2)
+        self.assertEqual(self.replies(statusOnly=True), {
+            "worker": {"found": True, "answered": True},
+            "supervisor": {"found": True, "answered": False},
+        })
+
+    def test_delegation_pending_does_not_borrow_a_later_turn_or_wait(self):
+        self.pi(("user", REQUEST), ("user", "interruption"), ("assistant", "private"))
+        self.pi(("user", "unrelated"), ("assistant", REVIEW), n=2)
+        with patch("time.sleep") as sleep:
+            self.assertEqual(self.replies(), {"worker": {"found": True}, "supervisor": {"found": False}})
+            sleep.assert_not_called()
+
+    def test_direct_delegation_keeps_the_live_nonce_separate_from_the_display_marker(self):
+        nonce = "e2" * 16
+        self.pi(("user", f"[Loopy request {TOKEN}]\n[Loopy request {nonce}]\n审查"), ("assistant", "done"))
+        self.assertEqual(self.get(token=nonce), "done")
+        self.assertEqual(self.replies()["worker"]["text"], "done")
+        self.assertEqual(self.replies(token=nonce)["worker"], {"found": False})
+
+    def test_delegation_duplicate_markers_and_wrong_ids_do_not_expose_text(self):
+        self.pi(("user", REQUEST), ("assistant", "original"))
+        self.pi(("user", REQUEST), ("assistant", "other"), n=2)
+        self.pi(("user", REVIEW), ("assistant", "other"), ("user", REVIEW), n=3)
+        self.assertEqual(self.replies(), {"worker": {"found": False}, "supervisor": {"found": False}})
+        self.assertEqual(self.replies(worker={"agent": "pi", "id": sid(1)})["worker"]["text"], "original")
+        self.assertEqual(self.replies(worker={"agent": "pi", "id": sid(3)})["worker"], {"found": False})
+        self.pi(("user", REQUEST + REQUEST), ("assistant", "private"))
+        self.assertEqual(self.replies(worker={"agent": "pi", "id": sid(1)})["worker"], {"found": False})
+
+    def test_delegation_limits_and_invalid_selectors(self):
+        text = "答" * 24000
+        self.pi(("user", REQUEST), ("assistant", text + "hidden"))
+        self.assertEqual(self.replies()["worker"], {"found": True, "text": text, "truncated": True})
+        with patch.object(sessions, "inventory") as inventory:
+            for invalid in ({"token": TOKEN.upper()}, {"since": False}, {"since": -1},
+                            {"worker": {"agent": "pi", "id": "../path"}, "supervisor": None}):
+                self.assertEqual(self.replies(**invalid), {"worker": {"found": False}, "supervisor": {"found": False}})
+            inventory.assert_not_called()
+
+    def test_delegation_scan_overflow_is_per_role_and_preserves_an_identified_peer(self):
+        self.pi(("user", REQUEST), ("assistant", "do not guess"))
+        self.pi(("user", REVIEW), ("assistant", "verified"), n=2)
+        for n in range(3, peer_result._MAX_CANDIDATES + 2):
+            self.pi(("user", "other"), n=n)
+        with patch.object(sessions, "read", wraps=sessions.read) as read:
+            replies = self.replies(supervisor={"agent": "pi", "id": sid(2)})
+            read.assert_called_once()
+        self.assertEqual(replies["worker"], {"found": False})
+        self.assertEqual(replies["supervisor"]["text"], "verified")
 
     def test_first_turn_no_known_id_and_hc_wrapping(self):
         self.assertIsNone(self.get())
@@ -185,4 +261,8 @@ class PeerResult(unittest.TestCase):
             db.executemany("INSERT INTO steps VALUES (?,?,?)", [(i, *step) for i, step in enumerate(steps)])
             db.commit()
         self.assertEqual(self.get("agy"), "visible")
+        self.pi(("user", REVIEW), ("assistant", "summary"), n=2)
+        both = self.replies(worker={"agent": "agy", "id": sid(1)}, supervisor={"agent": "pi"})
+        self.assertEqual(both["worker"]["text"], "visible")
+        self.assertEqual(both["supervisor"]["text"], "summary")
         self.assertEqual(list(path.parent.iterdir()), [path])
