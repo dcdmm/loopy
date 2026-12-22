@@ -1638,6 +1638,21 @@ test("inline history wraps CJK and emoji, preserves code and locates adjacent du
   assert.equal(turns.promptAt(starts, rows.length + 15), 2);
 });
 
+test("fixed-width lines keep exact boundaries and mixed lines preserve whole graphemes", async () => {
+  const wrap = async (answer, columns) => {
+    const { rows } = await turns.transcriptLines([{ text: "?", answer }], columns, async () => true);
+    return rows.filter(r => !r.prompt && r.text).map(r => r.text);
+  };
+  assert.deepEqual(await wrap("## **abcde**fghij\r\n\tz", 5), ["abcde", "fghij", "    z"]);
+  assert.deepEqual(await wrap("甲乙、丙丁。", 5), ["甲乙", "、丙", "丁。"]);
+  assert.deepEqual(await wrap("甲乙。", 1), ["甲", "乙", "。"]);
+  assert.deepEqual(await wrap("a甲b乙ce\u0301👩‍💻丁🇹🇼", 4), ["a甲b", "乙ce\u0301", "👩‍💻丁", "🇹🇼"]);
+  for (const answer of ["abcdef", "甲乙。"]) {
+    const items = [{ text: "?", answer: answer.repeat(5000) }];
+    assert.equal(await turns.transcriptLines(items, 77, async () => false), null);
+  }
+});
+
 test("long history yields inside a single reply and between short lines without losing text", async () => {
   const glyphs = ["字", "e\u0301", "🇹🇼", "👩‍💻", "界", "a", "👍🏽"];
   const answer = glyphs.join("").repeat(5000);

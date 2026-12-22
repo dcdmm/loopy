@@ -395,12 +395,12 @@ export function destination(scroll, row) {
 const cluster = /(?:\p{Regional_Indicator}{2}|[^\u200d][\p{Grapheme_Extend}\p{Emoji_Modifier}]*(?:\u200d[^\u200d][\p{Grapheme_Extend}\p{Emoji_Modifier}]*)*|\u200d)/uy;
 const wide = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe6f\uff01-\uff60\uffe0-\uffe6\u{20000}-\u{3fffd}\p{Emoji_Presentation}\ufe0f]/u;
 
-// Common ASCII and Han runs need no Unicode property lookups. A zero also
-// sends the preceding character through the cluster matcher (e.g. e + accent).
-function simpleWidth(c) {
-  if (c <= 0x7f) return 1;
-  if ((c >= 0x3400 && c <= 0x9fff) || (c >= 0xff01 && c <= 0xff60)) return 2;
-  return 0;
+// ASCII and common Han characters are one and two cells respectively.
+// A mark or joiner can change the preceding character's width too.
+const special = /[^\x00-\x7f\u3000-\u3002\u3400-\u9fff\uff01-\uff60]/g;
+function nextSpecial(text, from) {
+  special.lastIndex = from;
+  return special.test(text) ? special.lastIndex - 1 : Infinity;
 }
 
 // Visit one logical line at a time. Even skipped fences count toward the
@@ -417,13 +417,26 @@ function* messageLines(source, prompt, columns) {
     if (text.includes("\t")) text = text.replace(/\t/g, "    ");
     if (text.length * 2 <= columns) { yield text; continue; }
 
+    // A uniform line can be sliced directly, including a wide glyph
+    // that has to stand alone in a one-cell column.
+    let at = nextSpecial(text, 0);
+    if (at === Infinity) {
+      const ascii = !/[^\x00-\x7f]/.test(text);
+      if (ascii || !/[\x00-\x7f]/.test(text)) {
+        const step = Math.max(1, Math.floor(ascii ? columns : columns / 2));
+        for (let i = 0; i < text.length; i += step) yield text.slice(i, i + step);
+        continue;
+      }
+    }
+
     let start = 0, width = 0;
     for (let i = 0; i < text.length;) {
-      let size = simpleWidth(text.charCodeAt(i)), next = i + 1;
-      if (!size || (next < text.length && !simpleWidth(text.charCodeAt(next)))) {
+      let size = text.charCodeAt(i) < 128 ? 1 : 2, next = i + 1;
+      if (next >= at) {
         cluster.lastIndex = i;
         const glyph = cluster.exec(text)[0];
         next = cluster.lastIndex;
+        if (next > at) at = nextSpecial(text, next);
         size = wide.test(glyph) ? 2 : 1;
       }
       if (width && width + size > columns) {
