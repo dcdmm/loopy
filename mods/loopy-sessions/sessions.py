@@ -54,7 +54,7 @@ def project(cwd):
     return root
 
 
-def inventory(home, agents):
+def inventory(home, agents, *, versions=None):
     for agent in agents:
         try:
             if agent == "codex":
@@ -81,6 +81,8 @@ def inventory(home, agents):
                     sql = threads.pop(suffix, None) if threads else None
                     if sql:
                         paired.add(suffix)
+                    if versions and not sql and (agent, path) in versions:
+                        versions[agent, path] = info
                     modified = sql["updated"] * 1000000 if sql else info.st_mtime_ns
                     token = "codex:" + sql["id"] if sql else str(path)
                     key = hashlib.sha256(os.fsencode(token)).hexdigest()[:32]
@@ -137,7 +139,7 @@ def list_stamp(entries, root, stores, limit, pins):
     return stamp.hexdigest()[:32]
 
 
-def scan(req, home):
+def scan(req, home, *, cache=None):
     root = project(req.get("cwd")) if req.get("scope") == "project" else None
     if req.get("scope") == "project" and root is None:
         return {"error": "Select a local project first."}
@@ -166,7 +168,11 @@ def scan(req, home):
     more = None
     # A large inventory is rebuilt once per request. Budget the actual
     # message reads separately so a slow directory cannot force one row per process.
-    entries = sorted(inventory(home, stores), key=lambda it: it[:2], reverse=True)
+    versions = dict.fromkeys(cache.entries) if query and cache is not None else None
+    entries = sorted(inventory(home, stores, versions=versions), key=lambda it: it[:2], reverse=True)
+    if versions:
+        cache.validate(versions, stores)
+        del versions
     result = {"rows": rows, "root": str(root) if root else None}
     if not query and not before:
         result["stamp"] = list_stamp(entries, root, stores, limit, pins)
@@ -196,7 +202,11 @@ def scan(req, home):
         pinned = key in pins
         pins.discard(key)
         try:
-            item = read(agent, path, sql)
+            source = None
+            if query and cache is not None and not sql and agent in json_store.STORES:
+                item, source = cache.read(agent, path)
+            else:
+                item = read(agent, path, sql)
             if not item:
                 continue
             cwd = local(item.get("cwd"))
@@ -210,7 +220,8 @@ def scan(req, home):
                 continue
             match = ""
             if query and agent + "/" + sid not in names and query not in (title + "\n" + cwd + "\n" + sid).casefold():
-                match = snippet(agent, path, sql, query)
+                match = (cache.search(agent, source, query) if source is not None
+                         else snippet(agent, path, sql, query))
                 if not match:
                     continue
                 match = " ".join(clean(match).split())[:210]

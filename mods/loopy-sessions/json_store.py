@@ -5,6 +5,7 @@ import os
 import re
 import stat
 from collections import deque
+from io import BytesIO
 from pathlib import Path
 
 # A session can include hundreds of MiB of tool output or inline images.
@@ -290,7 +291,70 @@ def _turns(fp, size, agent, events, query, latest=False, *, delegation=False):
             yield msg
 
 
-def _scan(agent, path, full, query="", latest=False, *, delegation=False):
+def _match(fp, size, agent, events, query):
+    for msg in _turns(fp, size, agent, events, query):
+        text = msg["text"]
+        idx = text.casefold().find(query)
+        if idx >= 0:
+            return text[max(0, idx - 42):idx + 158]
+
+
+def _version(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+class SearchCache:
+    """Keep small, verified JSONL snapshots only for the lifetime of a list reader."""
+    MAX_FILE = 256 * 1024
+    MAX_BYTES = 16 * 1024 * 1024
+    MAX_FILES = 8192
+
+    def __init__(self):
+        self.entries = {}
+        self.size = 0
+
+    def validate(self, versions, agents):
+        # Only entries returned by this scan's safe directory walk can be
+        # reused. A renamed, deleted or replaced log loses its old snapshot.
+        for key, info in versions.items():
+            if key[0] in agents and (info is None or self.entries[key][0] != _version(info)):
+                self.size -= len(self.entries.pop(key)[-1])
+
+    def capture(self, agent, path, fp, opened, item, events):
+        if opened.st_size > min(self.MAX_FILE, self.MAX_BYTES):
+            return item, None
+        fp.seek(0)
+        data = fp.read(opened.st_size)
+        if len(data) != opened.st_size or _version(opened) != _version(os.fstat(fp.fileno())):
+            return item, None
+        # Scans visit newest first. Cycling older files through a full LRU
+        # would evict every useful entry before the next scan could hit one.
+        if self.size + len(data) <= self.MAX_BYTES and len(self.entries) < self.MAX_FILES:
+            self.entries[agent, path] = (_version(opened), item, events, data)
+            self.size += len(data)
+        return item, (events, data)
+
+    def read(self, agent, path):
+        cached = self.entries.get((agent, path))
+        if cached:
+            _, item, events, data = cached
+            return item, (events, data)
+        return _scan(agent, path, False, cache=self) or (None, None)
+
+    @staticmethod
+    def search(agent, source, query):
+        # Use the same line limits, role filtering, escapes and case folding
+        # as an uncached search. Preview text is truncated and cannot be used.
+        events, data = source
+        # Apply _turns' negative ASCII check to the entire small buffer.
+        # Escaped Unicode and non-ASCII case folds still need the decoder.
+        if data.isascii() and b'\\u' not in data and '\\' not in query and '"' not in query:
+            if not query.isascii() or query.encode() not in data.lower():
+                return None
+        return _match(BytesIO(data), len(data), agent, events, query)
+
+
+def _scan(agent, path, full, query="", latest=False, *, delegation=False, cache=None):
     if agent not in STORES or path.suffix != ".jsonl" or not _safe_parents(path):
         return
     info = path.lstat()
@@ -314,30 +378,28 @@ def _scan(agent, path, full, query="", latest=False, *, delegation=False):
             return
         title = " ".join(first["text"].split())[:240]
         item = {"id": sid, "cwd": cwd, "title": title, "messages": []}
+        if cache is not None:
+            return cache.capture(agent, path, fp, opened, item, events)
         if latest:
             last = next(_turns(fp, size, agent, events, "", latest=True), None)
             item["messages"] = [last] if last else []
             return item
         if not full:
             return item
+        if query:
+            return _match(fp, size, agent, events, query)
         turns = deque()
         chars = 0
         for msg in _turns(fp, size, agent, events, query, delegation=delegation):
             text = msg["text"]
-            if query:
-                idx = text.casefold().find(query)
-                if idx >= 0:
-                    return text[max(0, idx - 42):idx + 158]
-                continue
             if len(text) > 65536:
                 msg["text"] = text[:65535] + "…"
             chars += len(msg["text"])
             turns.append(msg)
             while chars > MAX_TEXT or len(turns) > MAX_MESSAGES:
                 chars -= len(turns.popleft()["text"])
-        if not query:
-            item["messages"] = list(turns)
-            return item
+        item["messages"] = list(turns)
+        return item
 
 
 def read(agent: str, path: Path, *, full: bool = False, latest: bool = False, delegation=False):

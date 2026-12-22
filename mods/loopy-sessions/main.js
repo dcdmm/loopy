@@ -920,6 +920,7 @@ export default class Sessions extends View {
         el.child(scope("project", "Project")).child(scope("all", "All")))
       .child(button(t, "refresh-sessions", svg("frame/settings/refresh.svg").size(14), cx => {
         this.historyPages.clear();
+        this.reader.close();
         this.watch = this.recentPage = null; this.search(cx); cx.notify();
       }).tooltip("Refresh sessions"));
   }

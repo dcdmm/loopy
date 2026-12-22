@@ -83,6 +83,78 @@ class SessionRequests(unittest.TestCase):
         self.assertIn("error", self.request(scope="project", cwd="relative"))
         self.assertIn("error", self.request(query="x" * 257))
 
+    def cached_search(self, cache, query, **filters):
+        request = {"op": "list", "query": query, **filters}
+        with patch.object(sys, "path", [str(MOD), *sys.path]):
+            return sessions.scan(request, self.home, cache=cache)
+
+    def test_cached_search_uses_the_same_turns_and_never_reopens_a_hit(self):
+        self.pi(texts=("ask", "answer " + "x" * 70000 + " behind preview"))
+        self.claude()
+        self.pi(3, self.other, texts=("other", 'Quote "foo" and \\bar'))
+        cache = sessions.json_store.SearchCache()
+        cases = [
+            ("missing", {}), ("behind preview", {}), ("STRASSE", {}), ("标签", {}),
+            ('"foo"', {}), ("\\bar", {}), ("hidden-tool", {}), ("private", {}),
+            ("secret result", {}), ("修复", {}), ("other", {"scope": "project", "cwd": str(self.repo)}),
+            ("alias", {"nameMatches": ["pi/" + sid(1)]}),
+        ]
+        expected = [self.request(query=query, **opts) for query, opts in cases]
+        self.assertIn("behind preview", expected[1]["rows"][0]["match"])
+        self.assertEqual(self.cached_search(cache, "warm up")["rows"], [])
+        self.assertEqual(len(cache.entries), 3)
+        with patch.object(Path, "open", side_effect=AssertionError("reopened a cached log")):
+            for (query, filters), page in zip(cases, expected):
+                with self.subTest(query=query):
+                    self.assertEqual(self.cached_search(cache, query, **filters), page)
+
+    def test_search_revalidates_append_replacement_rename_and_removal(self):
+        cache = sessions.json_store.SearchCache()
+        path = self.pi(texts=("title", "old"))
+        def search(query):
+            return self.cached_search(cache, query, agent="pi")["rows"]
+
+        self.assertTrue(search("old"))
+        with path.open("a", encoding="utf-8") as fp:
+            fp.write("\n" + json.dumps({"type": "message", "message": {"role": "assistant", "content": "added"}}))
+        self.assertTrue(search("added"))
+        previous = path.stat()
+        replacement = path.with_suffix(".new")
+        replacement.write_bytes(path.read_bytes().replace(b"added", b"fresh"))
+        os.utime(replacement, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+        os.replace(replacement, path)
+        self.assertFalse(search("added"))
+        key = search("fresh")[0]["key"]
+        renamed = path.rename(path.with_name("renamed.jsonl"))
+        self.assertNotEqual(search("fresh")[0]["key"], key)
+        self.assertEqual(len(cache.entries), 1)
+        renamed.unlink()
+        self.assertFalse(search("fresh"))
+        self.assertEqual(cache.size, 0)
+
+    def test_search_limits_retained_files_and_scans_oversized_logs_normally(self):
+        paths = [self.pi(i, texts=("title", "answer")) for i in range(5)]
+        self.pi(10, texts=("large", "x" * 5000 + "answer"))
+        for count, size in ((2, 4096), (20, paths[0].stat().st_size * 2)):
+            cache = sessions.json_store.SearchCache()
+            cache.MAX_FILES, cache.MAX_BYTES, cache.MAX_FILE = count, size, 1024
+            expected = self.request(query="answer")
+            for i in range(3):
+                self.assertEqual(self.cached_search(cache, "answer"), expected)
+                self.assertEqual(len(cache.entries), 2)
+                self.assertLessEqual(cache.size, size)
+                self.assertEqual(cache.size, sum(p.stat().st_size for _, p in cache.entries))
+
+    @unittest.skipIf(os.name == "nt", "Windows symlink creation needs extra permissions")
+    def test_cached_folder_cannot_be_substituted_by_a_symlink(self):
+        path = self.pi(texts=("prompt", "answer"))
+        cache = sessions.json_store.SearchCache()
+        self.assertTrue(self.cached_search(cache, "answer")["rows"])
+        moved = path.parent.rename(self.home / "outside")
+        path.parent.symlink_to(moved, target_is_directory=True)
+        self.assertFalse(self.cached_search(cache, "answer")["rows"])
+        self.assertEqual(cache.size, 0)
+
     def test_recent_limit_stops_opening_logs_and_keeps_a_valid_cursor(self):
         for i in range(20):
             self.pi(i)
@@ -305,6 +377,9 @@ class SessionRequests(unittest.TestCase):
         write(path, {"type": "session_meta", "payload": {"id": sid(1), "cwd": str(self.repo)}},
               {"type": "event_msg", "payload": {"type": "user_message", "message": "from rollout"}},
               {"type": "event_msg", "payload": {"type": "agent_message", "message": "answer from file"}})
+        cache = sessions.json_store.SearchCache()
+        self.assertEqual(self.cached_search(cache, "answer from file"), self.request(query="answer from file"))
+        self.assertEqual(len(cache.entries), 1)
         with closing(sqlite3.connect(codex / "state_5.sqlite")) as db:
             db.execute("CREATE TABLE threads(id TEXT, cwd TEXT, name TEXT, first_user_message TEXT, updated_at INTEGER)")
             db.executemany("INSERT INTO threads VALUES (?,?,?,?,?)", [
@@ -315,6 +390,8 @@ class SessionRequests(unittest.TestCase):
         rows = self.request()["rows"]
         self.assertEqual([r["title"] for r in rows], ["SQLite title", "SQLite only"])
         self.assertEqual(self.request(query="answer from file")["rows"][0]["key"], rows[0]["key"])
+        self.assertEqual(self.cached_search(cache, "answer from file"), self.request(query="answer from file"))
+        self.assertEqual(cache.size, 0)
         self.assertEqual(self.request("preview", **ref(rows[0]))["messages"][-1]["text"], "answer from file")
         path.unlink()
         self.assertEqual(self.request()["rows"][0]["key"], rows[0]["key"])
