@@ -1836,7 +1836,7 @@ export default class Files extends View {
         // Center dots and file badges in the same 16px column.
         .when(Boolean(mark), el => el.child(entry.dir
           ? div().size(6).mx(5).flex_none().rounded(3).bg(color).opacity(0.4)
-          : div().w(16).flex_none().text_center().text_size(11.5).font_semibold().text_color(color).opacity(0.75).child(mark))));
+          : div().w(16).flex_none().text_center().text_size(this.bare ? 12 : 11.5).font_semibold().text_color(color).opacity(0.75).child(mark))));
     }
     if (end < rows.length) out.push(div().h((rows.length - end) * ROW).flex_none());
     return out;
@@ -1933,6 +1933,9 @@ export default class Files extends View {
     const highlight = focusedTree ? this.cursor ?? shown ?? this.entries.get("")?.[0]?.name : shown;
     // What a drag from a row of several selected hands a terminal: all of their paths.
     const dragAll = this.root && this.selection.size > 1 ? outermost([...this.selection]).map(p => ops.under(this.root, p)) : null;
+    // Bare in the sheet, as Herdr's own Files: no frame of its own, a 32 px header with no line.
+    // A window (`props().overlay`) is never in the sheet; `props().bare` says so outright.
+    const p = props(), bare = this.bare = p?.bare === true || (!p?.overlay && inSheet());
     const loopy = settings().theme === "loopy-monokai";
     const list = this.rows("", 0, [], t, {
       light: isLight(t.background), ignored: this.inIgnored, git: this.git, highlight, dragAll, loopy, indent: loopy ? 10 : 18, focused: focusedTree,
@@ -1952,10 +1955,7 @@ export default class Files extends View {
       this.anchor = null;
       this.cursor = this.tree.includes(shown) ? shown : this.tree[0] ?? null;
     }
-    // Bare in the sheet, as Herdr's own Files: no frame of its own, a 32 px header with no line.
-    // A window (`props().overlay`) is never in the sheet; `props().bare` says so outright.
-    const p = props(), bare = this.bare = p?.bare === true || (!p?.overlay && inSheet());
-    return v_flex().id("files").track_focus(this.handle).on_key_down((e, cx) => this.treeKey(e, cx)).size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
+    return v_flex().id("files").track_focus(this.handle).on_key_down((e, cx) => this.treeKey(e, cx)).size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(bare ? 14 : 13)
       .on_hover((over, cx) => { if (over && this.root) Menu.preload(cx, this.on); })
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
       // Only while an entry is pressed: every move in the window is a call into the script.
@@ -1966,11 +1966,11 @@ export default class Files extends View {
       .on_mouse_down("left", (e, cx) => this.panelPress(e, cx))
       .on_mouse_down_out((_e, cx) => { this.pendingPreview = null; this.still(cx); })
       .child(h_flex().id("files-head").h(bare ? BARE_HEAD : 42).flex_none().px(14).gap(8).items_center()
-        .when(bare, el => el.text_size(12.5))
+        .text_size(13)
         .when(!bare, el => el.border_b(1).border_color(t.border))
         .on_mouse_down("right", () => this.menu())
-        .child((bare ? div().font_medium() : div().font_semibold()).child("Files"))
-        .child(div().flex_1().min_w(0).truncate().text_right().text_size(bare ? 12.5 : 12).text_color(t.dim).child(this.root?.split(/[\\/]/).pop() ?? ""))
+        .child(div().font_semibold().child("Files"))
+        .child(div().flex_1().min_w(0).truncate().text_right().text_size(bare ? 13 : 12).text_color(t.dim).child(this.root?.split(/[\\/]/).pop() ?? ""))
         .when(Boolean(active), el => el.child(h_flex().id("files-reveal").size(24).flex_none().items_center().justify_center().rounded(6).cursor_pointer()
           .hover(st => st.bg(t.hover)).tooltip("Reveal active file in Files").on_click((_e, cx) => this.reveal(cx))
           .child(svg("mods/file-explorer/reveal.svg").size(15).text_color(t.muted))))
@@ -2000,8 +2000,8 @@ export default class Files extends View {
         // From Finder, anywhere a row didn't take it: the top folder.
         .on_drop((e, cx) => this.dropped(e.paths, "", cx))
         .children(list)
-        .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
-        .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))
+        .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(bare ? 13 : 12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
+        .when(this.limited, el => el.child(div().p(8).text_size(bare ? 12 : 11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))
         .child(this.tail()));
   }
 }
