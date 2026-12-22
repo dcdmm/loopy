@@ -2,19 +2,14 @@
 // system clipboard or a shell command line.
 import { div, image, svg } from "gpui-kit";
 import { Textarea, TextareaState, h_flex, v_flex } from "gpui-base";
-import { checking, closeOverlay, hc, notify, settings, window } from "herdr";
-import { agents, identities, liveRows, localTerminals, read } from "./reader.js";
+import { checking, closeOverlay, hc, notify } from "herdr";
+import { agents, environment, identities, liveRows, localTerminals, read } from "./reader.js";
 import { delegatePrompt, peerCommand } from "./delegate.js";
-import { startRelay } from "./relay.js";
+import { sendToAgent, startRelay } from "./relay.js";
 
 const LIMIT = 12000;
 const changed = "This agent changed or closed. Select it again.";
 const uncertain = "Delivery unconfirmed. Check the terminal before resending.";
-
-function environment() {
-  const wsl = settings()?.wsl || null;
-  return { wsl, windows: !wsl && window()?.platform === "windows" };
-}
 
 function draftError(text, delegate) {
   if (delegate && text.length > 8000) return "Use at most 8,000 characters for a task.";
@@ -35,10 +30,14 @@ function matches(target, t) {
     t.foreground?.pid === target.foreground && target.signature === signature(t);
 }
 
-export function choices(terminals = localTerminals()) {
-  return terminals.filter(t => Object.hasOwn(agents, t.agent) && t.pid && t.created &&
+export function eligible(t) {
+  return Object.hasOwn(agents, t.agent) && t.pid && t.created &&
     /^t[0-9a-z]+$/i.test(t.address) && !["bash", "sh", "zsh", "fish", "pwsh", "powershell", "cmd"]
-      .includes(program(t.foreground?.name))).map(t => ({
+      .includes(program(t.foreground?.name));
+}
+
+function choices(terminals) {
+  return terminals.filter(eligible).map(t => ({
     address: t.address, agent: t.agent, pid: t.pid, created: t.created, foreground: t.foreground?.pid,
     signature: signature(t), status: t.status,
     name: t.name || t.title || t.cwd?.split(/[\\/]/).filter(Boolean).pop() || "",
@@ -66,7 +65,7 @@ function ownsInput(term, agent) {
     (agent === "claude" && /[\\/]claude-code[\\/]cli\.js$/i.test(script));
 }
 
-function readiness(target, term, done) {
+function readiness(target, term, allowDone) {
   if (term?.state !== "live" || term.address !== target.address || term.pid !== target.pid ||
       term.created_ms !== target.created || (target.foreground && term.foreground?.pid !== target.foreground) ||
       (term.status?.app && program(term.status.app) !== target.agent))
@@ -77,36 +76,36 @@ function readiness(target, term, done) {
     case "working": return "Wait for the current reply to finish.";
     case "blocked": return "Resolve the prompt in the agent's terminal first.";
     case "done":
-      if (done && Number.isSafeInteger(term.turn) && term.turn >= 0) {
-        done[target.address] = term.turn;
-        return null;
-      }
+      if (allowDone) return null;
       return "Check the latest reply and wait for the agent to become idle.";
     default: return "This agent hasn't reported that it is ready.";
   }
 }
 
-async function verify(where, target, done, snapshots) {
+async function verify(where, targets, snapshots) {
+  if (!sameHost(where)) return changed;
   const current = localTerminals();
-  if (!/^t[0-9a-z]+$/i.test(target.address) || !Object.hasOwn(agents, target.agent) ||
-      !target.pid || !target.created || !current.some(t => matches(target, t))) return changed;
-  // A Sessions row refers to a specific conversation. A terminal chosen
-  // explicitly in Add to Agent can be new and have no history yet.
-  if (target.id) {
+  if (targets.some(target => !current.some(t => eligible(t) && matches(target, t)))) return changed;
+  // One lookup covers both linked conversations. New terminals need only
+  // the live Herdr checks below. Never reuse a lookup across turns.
+  const linked = targets.filter(t => t.id);
+  if (linked.length) {
     const result = await read(where, { op: "running", terminals: identities(current) });
-    const owner = liveRows([target], current, result.running || {}, where.windows).get(target.key);
-    if (owner?.address !== target.address) return changed;
+    const owners = liveRows(linked, current, result.running || {}, where.windows);
+    if (linked.some(t => owners.get(t.key)?.address !== t.address)) return changed;
   }
-  const info = await hc(["get", "--json", target.address]);
-  if (info.code) return changed;
-  const raw = JSON.parse(info.stdout);
-  const reason = readiness(target, raw, done);
-  if (!reason && snapshots) {
+  for (const target of targets) {
+    const info = await hc(["get", "--json", target.address]);
+    if (info.code) return changed;
+    const raw = JSON.parse(info.stdout);
+    const reason = readiness(target, raw, !!snapshots);
+    if (reason) return reason;
+    if (!snapshots) continue;
     if (!Number.isSafeInteger(raw.turn) || raw.turn < 0) return changed;
     snapshots[target.address] = { turn: raw.turn, status: raw.status.state,
       relay: target.agent === "codex" && ![raw.foreground?.argv, raw.argv].some(argv => argv?.includes("--no-daemon")) };
   }
-  return reason;
+  return null;
 }
 
 function sameHost(where) {
@@ -117,7 +116,7 @@ function sameHost(where) {
 function recheck(where) {
   return async (target, turn) => {
     const snapshots = {};
-    if (!sameHost(where) || await verify(where, target, {}, snapshots) || !sameHost(where) ||
+    if (await verify(where, [target], snapshots) || !sameHost(where) ||
         !localTerminals().some(t => matches(target, t)) || snapshots[target.address].turn !== turn) throw Error();
     return snapshots[target.address];
   };
@@ -125,19 +124,14 @@ function recheck(where) {
 
 // Only a definite rejection is safe to retry. An interrupted call may have
 // reached the terminal even when no receipt came back.
-async function deliver(address, body, idle = true) {
+async function deliver(address, body, info) {
   try {
-    const guard = idle ? ["--if", "idle"] : [];
-    const reply = await hc(["send", "--json", ...guard, "--", address, body]);
-    const receipt = JSON.parse(reply.stdout || reply.stderr);
-    if (["blocked", "status_mismatch"].includes(receipt.error?.kind))
+    const receipt = await sendToAgent(address, body, info);
+    if (!receipt)
       return { state: "failed", reason: "Agent is busy or needs attention. Nothing was sent." };
-    if (!reply.code && !receipt.error && Number.isInteger(receipt.turn)) {
-      if (receipt.started === false) return { state: "unknown", reason: uncertain, started: false };
-      return { state: "sent" };
-    }
-  } catch { /* Never display raw errors, which can contain the draft. */ }
-  return { state: "unknown", reason: uncertain };
+    if (receipt.started === false) return { state: "unknown", reason: uncertain, started: false };
+    return { state: "sent" };
+  } catch { return { state: "unknown", reason: uncertain }; }
 }
 
 function recipient(t, target, result) {
@@ -161,13 +155,13 @@ export class AgentMessage {
     this.links = agentMessage.links;
     this.selected = new Map();
     this.results = new Map();
-    const { initiator } = agentMessage;
+    const { initiator } = agentMessage, terminals = localTerminals();
     if (initiator) {
-      const current = localTerminals().find(t => t.address === initiator.address);
+      const current = terminals.find(t => t.address === initiator.address);
       this.initiator = { ...initiator, signature: current && signature(current) };
     }
     this.source = (agentMessage.source || "").replace(/[\x00-\x1f\x7f]/g, " ");
-    this.options = this.peers();
+    this.options = this.peers(terminals);
     const placeholder = this.initiator ? "What should they work on together?" : "Write a message…";
     this.input = TextareaState.new({ rows: 6, placeholder, value: agentMessage.text || "" });
     this.input.on("change", (_, cx) => { this.error = this.confirm = null; cx.notify(); });
@@ -180,12 +174,18 @@ export class AgentMessage {
     this.input.release();
   }
 
+  finish(title, level = "success") {
+    this.sent = true;
+    notify({ title, level, timeout: 2200 });
+    closeOverlay(this.overlay);
+  }
+
   draft() {
     return this.input.value().replace(/\r\n?/g, "\n");
   }
 
-  peers() {
-    return choices().filter(t => t.address !== this.initiator?.address).map(t => {
+  peers(terminals = localTerminals()) {
+    return choices(terminals).filter(t => t.address !== this.initiator?.address).map(t => {
       const link = this.links?.[t.address];
       return link?.agent === t.agent ? { ...t, ...link } : t;
     });
@@ -244,8 +244,7 @@ export class AgentMessage {
 
   async sendSelection(target, text) {
     try {
-      if (!sameHost(this.where)) return { state: "failed", reason: changed };
-      const reason = await verify(this.where, target);
+      const reason = await verify(this.where, [target]);
       if (this.closed) return;
       if (reason || !sameHost(this.where) || !localTerminals().some(t => matches(target, t)))
         return { state: "failed", reason: reason || changed };
@@ -285,13 +284,9 @@ export class AgentMessage {
       const sent = results.filter(r => r.state === "sent").length;
       const unknown = results.filter(r => r.state === "unknown").length;
       if (sent === results.length) {
-        this.sent = true;
         const one = targets[0];
-        const title = sent === 1 ? "Message sent to " + agents[one.agent].label + " · " + one.address
-          : "Sent to " + sent + " agents";
-        notify({ title, level: "success", timeout: 2200 });
-        closeOverlay(this.overlay);
-        return;
+        return this.finish(sent === 1 ? "Message sent to " + agents[one.agent].label + " · " + one.address
+          : "Sent to " + sent + " agents");
       }
       this.error = results.length === 1 ? results[0].reason : [sent + " sent",
         this.selected.size && this.selected.size + " not sent",
@@ -313,19 +308,22 @@ export class AgentMessage {
     cx.notify();
     cx.spawn(async cx => {
       try {
-        const done = {}, snapshots = {};
-        const reason = !sameHost(this.where) ? changed : (await verify(this.where, target, done, snapshots)) ||
-          await verify(this.where, from, done, snapshots);
+        const snapshots = {}, participants = [target, from];
+        const reason = await verify(this.where, participants, snapshots);
         if (this.closed) return;
-        const relay = !reason && snapshots[from.address].relay;
-        const command = !reason && !relay && await peerCommand(this.where);
-        if (this.closed) return;
-        const live = localTerminals();
-        if (reason || !sameHost(this.where) || !live.some(t => matches(target, t)) || !live.some(t => matches(from, t))) {
-          this.error = reason || changed;
+        if (reason) {
+          this.error = reason;
           return;
         }
-        if (!relay && !command) {
+        const caller = snapshots[from.address];
+        const command = !caller.relay && await peerCommand(this.where);
+        if (this.closed) return;
+        const live = localTerminals();
+        if (!sameHost(this.where) || participants.some(p => !live.some(t => matches(p, t)))) {
+          this.error = changed;
+          return;
+        }
+        if (!caller.relay && !command) {
           this.error = "Could not locate the collaboration tool in this environment.";
           return;
         }
@@ -333,47 +331,34 @@ export class AgentMessage {
           this.error = "Draft changed. Send again when ready.";
           return;
         }
-        if (Object.keys(done).length && confirmation !== JSON.stringify(snapshots)) {
+        const done = Object.keys(snapshots).filter(id => snapshots[id].status === "done");
+        if (done.length && confirmation !== JSON.stringify(snapshots)) {
           this.confirm = JSON.stringify(snapshots);
-          this.error = "Completed reply in " + Object.keys(done).join(", ") + ". Start a new turn?";
+          this.error = "Completed reply in " + done.join(", ") + ". Start a new turn?";
           return;
         }
         // Share only local agent types and terminal numbers. Never include
         // titles, folder names, command lines or other conversations.
-        snapshots[from.address].roster = choices(live)
-          .filter(t => t.address !== from.address).slice(0, 24)
+        caller.roster = live.filter(t => t.address !== from.address && eligible(t)).slice(0, 24)
           .map(t => t.agent + " " + t.address).join(", ");
-        if (relay) {
+        if (caller.relay) {
           if (!startRelay(cx, this.where, from, target, text, snapshots, recheck(this.where))) {
             this.error = "One of these agents is already in a delegation.";
             return;
           }
-          this.sent = true;
-          notify({ title: "Delegating · " + from.address + " → " + target.address, level: "info", timeout: 2200 });
-          closeOverlay(this.overlay);
-          return;
+          return this.finish("Delegating · " + from.address + " → " + target.address, "info");
         }
         // Give the initiating agent the user's task. Its own tool call
         // contacts the peer and receives the answer in the same turn.
-        const body = delegatePrompt(command, from, target, text, done,
-          snapshots[target.address].turn, snapshots[from.address].roster);
+        const body = delegatePrompt(command, from, target, text, snapshots[target.address], caller.roster);
         this.submitted = true;
-        const result = await deliver(from.address, body, done[from.address] == null);
+        const result = await deliver(from.address, body, caller);
         if (this.closed) return;
-        if (result.started === false) {
-          this.sent = true;
-          notify({ title: "Check " + from.address + " before resending. Turn not confirmed.", level: "warning" });
-          closeOverlay(this.overlay);
-          return;
-        }
-        if (result.state !== "sent") {
-          this.error = result.reason;
-          return;
-        }
-        this.sent = true;
-        notify({ title: "Task sent to " + agents[from.agent].label + " · " + from.address,
-          level: "success", timeout: 2200 });
-        closeOverlay(this.overlay);
+        if (result.started === false)
+          return this.finish("Check " + from.address + " before resending. Turn not confirmed.", "warning");
+        if (result.state === "sent")
+          return this.finish("Task sent to " + agents[from.agent].label + " · " + from.address);
+        this.error = result.reason;
       } catch {
         this.error = this.submitted ? uncertain : "Could not verify the agent. Nothing was sent.";
       } finally {

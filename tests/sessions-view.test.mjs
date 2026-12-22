@@ -62,7 +62,7 @@ function fixture(read, storage = new Map(), prepareJump) {
     props: () => host.props ?? {}, savedNames: () => ({}), prepareJump,
     AgentMessage: class { constructor({ overlay }) { this.overlay = overlay; } close() {} },
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
-    ...helpers, ...state, ...functionsFrom(message, { agents: helpers.agents }, ["choices"]), checking: () => false,
+    ...helpers, ...state, ...functionsFrom(message, { agents: helpers.agents }, ["eligible"]), checking: () => false,
     launch: (where, item, result, before) => item.terminal ? helpers.launch(where, item, result, before)
       : result.address ? jumps.push(result.address) : launches.push(item.key),
     read: (_, req) => { requests.push(req); return read?.(req) ?? (req.op === "list" ? result : req.op === "resume" ?

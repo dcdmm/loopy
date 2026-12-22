@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { events, functionsFrom } from "../mod-view.mjs";
+import { functionsFrom } from "../mod-view.mjs";
 
 const [python, source, target, task] = process.argv.slice(2);
 const { HC_SESSION, HOME, HC_SOCKET, HC_TERMINAL_ID } = process.env;
@@ -20,14 +20,15 @@ async function command(exe, args) {
   return { code: 0, stdout };
 }
 const hc = args => command("hc", args);
-const { read, agents } = functionsFrom(mod("reader"), {
+const { read, agents, environment } = functionsFrom(mod("reader"), {
+  window: () => ({ platform: "linux" }), settings: () => ({}),
   appHome: () => fileURLToPath(new URL("../..", import.meta.url)),
   exec: (exe, args) => {
     assert.equal(exe, "python3");
     assert.equal(JSON.parse(args.at(-1)).op, "peer-answer");
     return command(python, args);
   },
-}, ["read", "agents"]);
+}, ["read", "agents", "environment"]);
 
 // Supply only the desktop's local terminal roster. Initial checks and every
 // handoff revalidate identities, foreground agents and turns with real hc get.
@@ -35,12 +36,12 @@ const roster = [source, target].map(ref => {
   const [address, agent, pid, created] = ref.split(".");
   return { address, agent, pid: Number(pid), created: Number(created) };
 });
-const { choices, verify, recheck, environment } = functionsFrom(mod("message"), {
-  agents, hc, localTerminals: () => roster, window: () => ({ platform: "linux" }), settings: () => ({}),
-}, ["choices", "verify", "recheck", "environment"]);
-const [from, to] = choices();
+const { choices, verify, recheck } = functionsFrom(mod("message"), {
+  agents, hc, environment, localTerminals: () => roster,
+}, ["choices", "verify", "recheck"]);
+const [from, to] = choices(roster);
 const initial = {}, where = environment();
-for (const t of [from, to]) assert.equal(await verify(where, t, {}, initial), null);
+assert.equal(await verify(where, [to, from], initial), null);
 assert.equal(initial[from.address].relay, true);
 const { exchange } = functionsFrom(mod("relay"), { hc, read, randomUUID }, ["exchange"]);
-await exchange(events().cx, where, from, to, task, initial, recheck(where));
+await exchange(where, from, to, task, initial, recheck(where));

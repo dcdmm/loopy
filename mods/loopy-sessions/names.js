@@ -1,18 +1,13 @@
 // The Sessions stack child may not be mounted yet when a terminal is
 // renamed. Keep only explicit names, keyed by host and conversation ID.
-import { panes, shared, setShared, settings, spaces, window } from "herdr";
-import { identities, localTerminals, read } from "./reader.js";
+import { panes, shared, setShared, spaces } from "herdr";
+import { environment, identities, localTerminals, read } from "./reader.js";
 
 const key = where => "loopy.sessions.names." + (where.wsl ? "wsl:" + where.wsl : where.windows ? "windows" : "local");
 
 export function savedNames(where) {
   const stored = shared(key(where));
   return stored && typeof stored === "object" ? stored : {};
-}
-
-function environment() {
-  const wsl = settings()?.wsl || null;
-  return { wsl, windows: window()?.platform === "windows" && !wsl };
 }
 
 function identity(t) {

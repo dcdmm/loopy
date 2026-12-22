@@ -34,7 +34,7 @@ function dialog(options = {}) {
     } });
     return el;
   }
-  const { AgentMessage } = functionsFrom(mod("message"), {
+  const host = {
     ...functionsFrom(mod("delegate"), {
       appHome: () => "C:\\Users\\Loopy Test\\.config\\herdr-app",
       exec: async (exe, args) => {
@@ -44,7 +44,6 @@ function dialog(options = {}) {
         return { code: 0, stdout: "/mnt/c" + args[1].slice(2).replaceAll("\\", "/") };
       },
     }, ["delegatePrompt", "peerCommand"]),
-    ...functionsFrom(mod("reader"), {}, ["agents", "liveRows", "identities"]),
     startRelay: options.relay,
     checking: () => false, window: () => ({ platform: "windows" }), settings: () => settings,
     localTerminals: () => terminals, closeOverlay: id => closed.push(id), notify: info => notices.push(info),
@@ -59,6 +58,10 @@ function dialog(options = {}) {
     },
     TextareaState: { new: opts => { state.text = opts.value ?? ""; return input; } },
     Textarea: { new: element }, div: element, image: element, svg: element, h_flex: element, v_flex: element,
+  };
+  const { AgentMessage } = functionsFrom(mod("message"), {
+    ...host, ...functionsFrom(mod("reader"), host, ["agents", "environment", "liveRows", "identities"]),
+    ...functionsFrom(mod("relay"), host, ["sendToAgent"]),
   }, ["AgentMessage"]);
   const view = new AgentMessage({ overlay: "sheet", agentMessage: options.message ?? {
     links: { t7: { key: target.key, agent: target.agent, id: target.id, cwd: target.cwd } },
@@ -135,14 +138,17 @@ test("closing or switching while verifying cannot deliver to a different target"
 
 const message = { text: "const 你好 = 1;\n  // 💡", source: "index.js:26" };
 
-function delegate(windows = false, relay) {
+function delegate(windows = false, relay, linked = false) {
   const caller = { ...target, id: undefined, foreground: { pid: 456, name: "codex" } };
   const peer = { address: "t8", agent: "pi", pid: 201, created: 301, foreground: { pid: 401, name: "pi" } };
   const terminals = [caller, peer];
   const cores = Object.fromEntries(terminals.map(t => [t.address, { ...t, state: "live", created_ms: t.created,
     status: { app: t.agent, state: "idle" }, turn: 3 }]));
   cores.t7.foreground.argv = relay ? ["codex"] : ["codex", "--no-daemon"];
-  const f = dialog({ message: { initiator: { ...target, id: undefined } }, terminals, cores, windows, relay });
+  const message = linked ? { initiator: target, links: { t8: { key: "two", agent: "pi", id: "review" } } }
+    : { initiator: { ...target, id: undefined } };
+  const f = dialog({ message, terminals, cores, windows, relay });
+  f.running.t8 = { agent: "pi", id: "review" };
   assert.deepEqual(f.view.options.map(o => o.address).join(","), "t8");
   assert.ok(!f.clicks.has("message-to-t7"));
   f.click("message-to-t8");
@@ -165,7 +171,28 @@ test("Delegate asks the initiating agent to invoke the chosen peer and review th
     assert.ok(prompt.includes(windows ? "py -3 -I" : "python3 -I"));
     assert.ok(prompt.endsWith(f.state.text));
     assert.equal(f.cli.length, 3);
+    assert.equal(f.reads.length, 0);
     assert.deepEqual(f.closed, ["sheet"]);
+  }
+});
+
+test("one conversation lookup covers both linked terminals but each gets a fresh Core check", async () => {
+  for (const windows of [true, false]) {
+    for (const stale of [null, "t7", "t8"]) {
+      const f = delegate(windows, undefined, true);
+      if (stale) f.running[stale].id = "different";
+      f.submit(); await f.settle();
+      assert.equal(f.reads.length, 1);
+      assert.equal(f.reads[0].op, "running");
+      assert.deepEqual(f.reads[0].terminals.map(t => t.address), ["t7", "t8"]);
+      assert.ok(!JSON.stringify(f.reads).includes(f.state.text));
+      const sends = f.cli.filter(args => args[0] === "send");
+      assert.equal(sends.length, stale ? 0 : 1);
+      if (!stale) {
+        assert.deepEqual(f.cli.slice(0, 2), [["get", "--json", "t8"], ["get", "--json", "t7"]]);
+        assert.match(sends[0].at(-1), /--expected-id review/);
+      }
+    }
   }
 });
 
@@ -177,6 +204,29 @@ test("no delegate on stale endpoints, stalled CLI, lost host or modified task", 
     f.submit(); change(f); await f.settle();
     assert.ok(!f.cli.some(a => a[0] === "send"));
   }
+});
+
+test("a shared lookup cannot carry a delegation to another host or a replaced participant", async () => {
+  for (const change of [f => f.settings.wsl = "other", f => f.terminals[0].pid++,
+    f => f.terminals[1].foreground.pid++, f => f.terminals[0].title = "different"]) {
+    const f = delegate(false, undefined, true);
+    f.submit();
+    change(f);
+    await f.settle();
+    assert.equal(f.reads.length, 1);
+    assert.ok(!f.cli.some(a => a[0] === "send"));
+  }
+});
+
+test("a finished initiator requires confirmation, then only its own idle guard is lifted", async () => {
+  const f = delegate();
+  f.cores.t7.status.state = "done";
+  f.submit(); await f.settle(); f.paint();
+  assert.match(f.view.error, /Completed reply in t7/);
+  assert.ok(!f.cli.some(a => a[0] === "send"));
+  f.click("message-send"); await f.settle();
+  assert.deepEqual(f.cli.at(-1).slice(0, -1), ["send", "--json", "--", "t7"]);
+  assert.match(f.cli.at(-1).at(-1), /ask --expected-turn 3 t8\.pi/);
 });
 
 test("only an extra explicit click can continue the same completed delegation turn", async () => {

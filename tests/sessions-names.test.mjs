@@ -15,7 +15,7 @@ function fixture() {
     spaces: () => [{ tabs }], settings: () => settings, window: () => ({ platform: "windows" }),
     shared: key => values.get(key), setShared: (key, value) => values.set(key, value),
   };
-  const reader = functionsFrom(source("reader"), host, ["localTerminals", "identities"]);
+  const reader = functionsFrom(source("reader"), host, ["environment", "localTerminals", "identities"]);
   const { NameObserver, savedNames } = functionsFrom(source("names"), {
     ...host, ...reader,
     read: async (where, req) => {

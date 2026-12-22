@@ -31,10 +31,9 @@ export async function peerCommand(where) {
   return "python3 -I -B -S -X utf8 '" + local.replaceAll("'", "'\\''") + "'";
 }
 
-export function delegatePrompt(command, from, to, task, done, expected, roster) {
+export function delegatePrompt(command, from, to, task, peer, roster) {
   const tool = command + " " + ref(from);
-  const turn = done[to.address];
-  const option = (turn == null ? " --expected-turn " + expected : " --completed-turn " + turn) +
+  const option = (peer.status === "done" ? " --completed-turn " : " --expected-turn ") + peer.turn +
     (/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(to.id || "") ? " --expected-id " + to.id : "");
   // Only local process references become command arguments. The model
   // receives the user's instructions separately, never as shell source.

@@ -203,14 +203,8 @@ def ask(source, target, text, *, completed_turn=None, expected_turn=None, expect
             end.get("status") not in ("idle", "done") or end.get("turn") != turn + 1):
         raise PeerError("No confirmed completion. Check the target terminal. Do not resubmit.")
 
-    # Status alone carries no answer. Wait briefly for a delayed transcript
-    # flush, and never use the terminal screen or an unrelated latest reply.
-    for pause in (0, .25, .75, 1.5):
-        if pause:
-            time.sleep(pause)
-        answer = peer_result.answer(Path.home(), peer["agent"], token, since, expected_id=expected_id)
-        if answer:
-            break
+    answer = peer_result.wait_answer(Path.home(), peer["agent"], token, since, expected_id=expected_id,
+                                     delays=(0, .25, .75, 1.5))
     if not answer:
         raise PeerError("No unique recorded answer for this request. Check the target. Do not resubmit.")
     caller(source)

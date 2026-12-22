@@ -19,9 +19,8 @@ const selected = [roster[0].address, roster[2].address];
 const sent = [], closed = [];
 const run = promisify(execFile);
 const mod = name => new URL("../../mods/loopy-sessions/" + name + ".js", import.meta.url);
-const { agents } = functionsFrom(mod("reader"), {}, ["agents"]);
-const { AgentMessage } = functionsFrom(mod("message"), {
-  agents, localTerminals: () => roster, window: () => ({ platform: "linux" }), settings: () => ({}),
+const host = {
+  localTerminals: () => roster, window: () => ({ platform: "linux" }), settings: () => ({}),
   checking: () => false, closeOverlay: id => closed.push(id), notify() {},
   TextareaState: { new: () => ({ value: () => draft, on() {}, focus() {}, release() {} }) },
   hc: async args => {
@@ -36,6 +35,10 @@ const { AgentMessage } = functionsFrom(mod("message"), {
     const { stdout } = await run("hc", args, { timeout: 12000 });
     return { code: 0, stdout };
   },
+};
+const { AgentMessage } = functionsFrom(mod("message"), {
+  ...host, ...functionsFrom(mod("reader"), host, ["agents", "environment"]),
+  ...functionsFrom(mod("relay"), host, ["sendToAgent"]),
 }, ["AgentMessage"]);
 
 const { cx, settle } = events();

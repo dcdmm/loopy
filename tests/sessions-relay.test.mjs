@@ -13,7 +13,6 @@ function fixture(options = {}) {
   const calls = [], notices = [], reads = [];
   const tokens = new Set();
   const live = structuredClone(initial);
-  cx.sleep = async () => {};
   const api = functionsFrom(file("relay"), {
     randomUUID, notify: notice => notices.push(notice),
     hc: async args => {
@@ -56,6 +55,11 @@ test("desktop relay uses each agent's actual response and delivers only one roun
   assert.equal(f.start(), false);
   await f.settle();
   assert.deepEqual(f.calls.map(a => a.at(-2)), ["t1", "t2", "t1"]);
+  assert.deepEqual(f.calls.map(a => [...a.slice(0, -3)]), [
+    ["send", "--json", "--if", "idle", "--wait", "--timeout", "180"],
+    ["send", "--json", "--wait", "--timeout", "180"],
+    ["send", "--json"],
+  ]);
   assert.match(f.calls[0].at(-1), /请审查/);
   assert.match(f.calls[0].at(-1), /pi t2, claude t3/);
   assert.doesNotMatch(f.calls[1].at(-1), /claude t3/);
@@ -68,6 +72,15 @@ test("desktop relay uses each agent's actual response and delivers only one roun
   assert.doesNotMatch(JSON.stringify(f.notices), /answer from B|请审查/);
 });
 
+test("a missing recorded reply starts the reader once and cannot trigger a resubmission", async () => {
+  const f = fixture({ missing: true });
+  f.start();
+  await f.settle();
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.reads.length, 1);
+  assert.equal(f.notices[0].level, "warning");
+});
+
 test("a changed peer, interrupted turn or missing answer stops forwarding", async () => {
   for (const [options, count] of [
     [{ onRead: live => live.t2.turn++ }, 1],
@@ -75,6 +88,9 @@ test("a changed peer, interrupted turn or missing answer stops forwarding", asyn
     [{ respond: r => r.wait.status = "blocked" }, 1],
     [{ respond: r => r.wait.terminal = "t3" }, 1],
     [{ respond: r => r.wait.reason = "timeout" }, 1],
+    [{ respond: r => r.error = { kind: "status_mismatch" } }, 1],
+    [{ respond: (r, n) => { if (n === 2) r.turn++; } }, 2],
+    [{ respond: (r, n) => { if (n === 3) r.started = false; } }, 3],
     [{ respond: r => r.started = false }, 1],
     [{ missing: true }, 1],
   ]) {

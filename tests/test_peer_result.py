@@ -6,7 +6,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from test_agy_store import answer as planner, field, user
 from test_codex_store import question
@@ -49,6 +49,28 @@ class PeerResult(unittest.TestCase):
         self.assertEqual(self.get(), "答案\n测试")
         self.assertEqual(self.get(expected_id=sid(1)), "答案\n测试")
         self.assertIsNone(self.get(expected_id=sid(2)))
+
+    def test_relay_waits_for_the_selected_conversation_in_one_reader_request(self):
+        req = dict(op="peer-answer", agent="pi", id=sid(1), token=TOKEN, since=SINCE)
+        self.pi(("user", REQUEST), ("assistant", "other session"), n=2)
+
+        def flush(delay):
+            if delay == 1:
+                self.pi(("user", REQUEST), ("assistant", "selected reply"))
+
+        with patch("time.sleep", side_effect=flush) as sleep:
+            self.assertEqual(sessions.request(req, self.home), {"answer": "selected reply"})
+        self.assertEqual(sleep.call_args_list, [call(.3), call(1)])
+
+    def test_relay_preserves_text_limit_and_skips_delays_for_ready_replies(self):
+        req = dict(op="peer-answer", agent="pi", token=TOKEN, since=SINCE)
+        text = "答" * 10000
+        with patch("time.sleep") as sleep:
+            self.pi(("user", REQUEST), ("assistant", text))
+            self.assertEqual(sessions.request(req, self.home), {"answer": text})
+            sleep.assert_not_called()
+            self.pi(("user", REQUEST), ("assistant", text + "!"))
+            self.assertEqual(sessions.request(req, self.home), {"answer": None})
 
     def test_repeated_request_interruption_and_unrelated_output(self):
         ask = ("user", REQUEST)

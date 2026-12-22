@@ -3,7 +3,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popup, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { checking, openOverlay, props, theme, window } from "herdr";
-import { AgentMessage, choices } from "./message.js";
+import { AgentMessage, eligible } from "./message.js";
 import { NameObserver, savedNames } from "./names.js";
 import { agents, identities, launch, liveRows, localTerminals, location, prepareJump, read, reference } from "./reader.js";
 
@@ -237,17 +237,15 @@ export default class Sessions extends View {
   // until a verified conversation can supply the normal history actions.
   runningRows(terminals) {
     if (!terminals.length) return [];
-    const sources = new Map(terminals.map(t => [t.address, t]));
     const linked = new Map();
     for (const row of this.items) {
       const terminal = this.live.get(row.key);
       if (terminal?.agent === row.agent && !linked.has(terminal.address)) linked.set(terminal.address, row);
     }
-    return choices(terminals).filter(t => !this.agent || t.agent === this.agent).map(t => {
+    return terminals.filter(t => eligible(t) && (!this.agent || t.agent === this.agent)).map(t => {
       if (linked.has(t.address)) return linked.get(t.address);
-      const terminal = sources.get(t.address);
-      return { key: ["terminal", t.agent, t.address, t.created, t.pid, t.foreground].join("-"), terminal,
-        agent: t.agent, title: terminal.name || terminal.title || agents[t.agent].label, cwd: terminal.cwd || "" };
+      return { key: ["terminal", t.agent, t.address, t.created, t.pid, t.foreground?.pid].join("-"), terminal: t,
+        agent: t.agent, title: t.name || t.title || agents[t.agent].label, cwd: t.cwd || "" };
     });
   }
 

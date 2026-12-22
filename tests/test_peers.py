@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 MOD = Path(__file__).resolve().parents[1] / "mods/loopy-sessions"
 with patch.object(sys, "path", [str(MOD), *sys.path]):
@@ -127,6 +127,16 @@ class PeerTests(unittest.TestCase):
         self.assertIn(f"[Loopy request {reply['request']}]", packet[-1])
         self.assertIn("from codex t1", packet[-1])
         self.assertTrue(packet[-1].endswith("question"))
+
+    def test_ask_retries_only_the_recorded_answer_and_preserves_the_peer_limit(self):
+        text = "答" * 24000
+        with patch.object(peer_result, "answer", side_effect=[None, None, None, text + "!"]), \
+                patch("time.sleep") as sleep:
+            reply = peers.ask(self.source, self.target, "question")
+        self.assertEqual(sleep.call_args_list, [call(.25), call(.75), call(1.5)])
+        self.assertEqual(reply["answer"], text)
+        self.assertTrue(reply["truncated"])
+        self.assertEqual([a[0] for a in self.calls if a[0] != "get"], ["send"])
 
     def test_blocked_early_or_wrong_turn_does_not_expose_history(self):
         for field, value in (("terminal", "t9"), ("turn", 9), ("reason", "timeout"),

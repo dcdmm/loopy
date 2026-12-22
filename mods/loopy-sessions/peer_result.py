@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 
 import json_store
@@ -9,6 +10,17 @@ import sessions
 
 
 _MAX_CANDIDATES = 8
+
+
+def wait_answer(home, agent, token, since_ms, *, expected_id=None, delays, max_chars=None):
+    """After hc confirms the turn, retry only the transcript read in this process."""
+    for delay in delays:
+        if delay:
+            time.sleep(delay)
+        text = answer(home, agent, token, since_ms, expected_id=expected_id)
+        if text and (max_chars is None or len(text) <= max_chars):
+            return text
+    return None
 
 
 def answer(home: Path, agent: str, token: str, since_ms: int, *, expected_id=None) -> str | None:

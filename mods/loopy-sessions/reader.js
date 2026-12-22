@@ -9,6 +9,11 @@ export const agents = {
   pi: { label: "Pi", icon: "pi" },
 };
 
+export function environment() {
+  const wsl = settings()?.wsl || null;
+  return { wsl, windows: !wsl && window()?.platform === "windows" };
+}
+
 export function location() {
   const side = layout()?.children?.find(n => n.id === "sidebar");
   if (!side || side.hidden || side.children?.find(n => n.id === "panel-body")?.active !== "sessions") return null;
@@ -20,8 +25,7 @@ export function location() {
   const cwd = here?.cwd || (focus?.space === space?.id && focus?.cwd) ||
     all.find(p => p.terminal && p.cwd && p.tab === here?.tab)?.cwd ||
     all.find(p => p.terminal && p.cwd && tabs.has(p.tab))?.cwd || space?.folder || "";
-  const wsl = settings()?.wsl || null;
-  const windows = window()?.platform === "windows" && !wsl;
+  const { wsl, windows } = environment();
   return { wsl, windows, cwd, space: space?.id, key: JSON.stringify([wsl, windows, space?.id, cwd]) };
 }
 
