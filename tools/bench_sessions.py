@@ -1,0 +1,89 @@
+"""Time the bundled reader on generated logs, without opening a real agent store."""
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+READER = ROOT / "mods" / "loopy-sessions" / "sessions.py"
+
+
+def fixture(home, count):
+    logs = home / ".pi/agent/sessions/sample"
+    logs.mkdir(parents=True)
+    project = home / "project"
+    project.mkdir()
+    for i in range(count):
+        sid = f"00112233-4455-6677-8899-{i:012d}"
+        records = [{"type": "session", "id": sid, "cwd": str(project)}]
+        for j in range(10):
+            text = f"sample {i} message {j} " + "alpha beta gamma delta " * 8
+            records.append({"type": "message", "message": {
+                "role": "assistant" if j % 2 else "user", "content": text}})
+        (logs / f"2026-01-02_{sid}.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in records), encoding="utf-8")
+
+
+def measure(label, runs, task):
+    times = []
+    for i in range(runs + 1):
+        start = time.perf_counter()
+        result = task(i)
+        if i:
+            times.append(1000 * (time.perf_counter() - start))
+    p95 = sorted(times)[math.ceil(runs * .95) - 1]
+    print(f"{label:24s} {statistics.median(times):8.2f} {p95:8.2f}", flush=True)
+    return result
+
+
+def benchmark(home, count, runs):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX_", "CLAUDE_", "PI_", "AGY_"))}
+    env.update(HOME=str(home), USERPROFILE=str(home), TEMP=str(home), TMP=str(home), TMPDIR=str(home))
+    python = [sys.executable, "-I", "-B", "-S", "-X", "utf8"]
+
+    def execute(*args):
+        return subprocess.check_output([*python, *args], cwd=home, env=env, timeout=30)
+
+    def read(**params):
+        request = {"op": "list", "scope": "all", **params}
+        return json.loads(execute(READER, json.dumps(request)))
+
+    def miss(i):
+        before = None
+        while True:
+            page = read(query=f"zebra_absent_{i}", before=before)
+            assert page["rows"] == []
+            before = page["before"]
+            if not before:
+                return
+
+    assert Path(execute("-c", "import pathlib;print(pathlib.Path.home())").decode().strip()) == home
+    print(f"{sys.platform} Python {sys.version.split()[0]}, {count} Pi sessions, {runs} runs + 1 warm-up")
+    print(f"{'milliseconds':24s} {'p50':>8s} {'p95':>8s}")
+    measure("interpreter", runs, lambda i: execute("-c", "pass"))
+    first = measure("recent", runs, lambda i: read(limit=12))
+    assert len(first["rows"]) == min(count, 12)
+    same = measure("unchanged", runs, lambda i: read(limit=12, since=first["stamp"]))
+    assert same.get("unchanged")
+    measure("search (no match)", runs, miss)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--count", type=int, default=1000)
+    parser.add_argument("--runs", type=int, default=20)
+    args = parser.parse_args()
+    if args.count < 1 or args.runs < 1:
+        parser.error("count and runs must be positive")
+    if os.name == "nt" and ROOT.drive.startswith("\\\\"):
+        parser.error("Run in a local Windows checkout. The reader rejects network shares.")
+    with tempfile.TemporaryDirectory(prefix="sessions-bench-", dir=ROOT) as folder:
+        base = Path(folder)
+        fixture(base, args.count)
+        benchmark(base, args.count, args.runs)
