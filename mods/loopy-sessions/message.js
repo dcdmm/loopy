@@ -10,6 +10,7 @@ import { sendToAgent, startRelay } from "./relay.js";
 
 const LIMIT = 12000;
 const changed = "This agent changed or closed. Select it again.";
+const changedTurns = "The selected turns changed. Review the sessions before sending.";
 const uncertain = "Delivery unconfirmed. Check the terminal before resending.";
 
 function draftError(text, delegate) {
@@ -94,6 +95,10 @@ async function verify(where, targets, snapshots, current = localTerminals()) {
     const owners = liveRows(linked, current, result.running || {}, where.windows);
     if (linked.some(t => owners.get(t.key)?.address !== t.address)) return changed;
   }
+  return checkTurns(targets, snapshots);
+}
+
+async function checkTurns(targets, snapshots) {
   for (const target of targets) {
     const info = await hc(["get", "--json", target.address]);
     if (info.code) return changed;
@@ -135,7 +140,7 @@ async function deliver(address, body, info) {
     const receipt = await sendToAgent(address, body, info);
     if (!receipt)
       return { state: "failed", reason: "Agent is busy or needs attention. Nothing was sent." };
-    if (receipt.started === false) return { state: "unknown", reason: uncertain, started: false };
+    if (receipt.started === false) return { state: "unknown", reason: uncertain };
     return { state: "sent" };
   } catch { return { state: "unknown", reason: uncertain }; }
 }
@@ -343,26 +348,44 @@ export class AgentMessage {
           return;
         }
         const caller = snapshots[from.address];
-        const command = !caller.relay && await peerCommand(this.where);
-        if (this.closed) return;
+        const turns = JSON.stringify(snapshots);
+        const done = participants.filter(p => snapshots[p.address].status === "done");
+        if (done.length && confirmation?.turns !== turns) {
+          if (!sameHost(this.where) || this.draft() !== text) return;
+          const note = done.length === 2 ? "Both sessions have unread replies. Start new turns?"
+            : this.label(done[0]) + " has an unread reply. Start a new turn?";
+          this.confirm = { turns, note };
+          return;
+        }
+        if (confirmation && confirmation.turns !== turns) {
+          this.error = changedTurns;
+          return;
+        }
+        let command;
+        if (!caller.relay) {
+          command = await peerCommand(this.where);
+          if (this.closed) return;
+          if (!command) {
+            this.error = "Could not locate the collaboration tool in this environment.";
+            return;
+          }
+          // Locating Python can take time. Recheck both turns with Core,
+          // supervisor last, without starting another history reader.
+          const latest = {};
+          const stale = sameHost(this.where) ? await checkTurns(participants, latest) : changed;
+          if (this.closed) return;
+          if (stale || JSON.stringify(latest) !== turns) {
+            this.error = stale || changedTurns;
+            return;
+          }
+        }
         const live = localTerminals();
         if (!sameHost(this.where) || participants.some(p => !live.some(t => matches(p, t)))) {
           this.error = changed;
           return;
         }
-        if (!caller.relay && !command) {
-          this.error = "Could not locate the collaboration tool in this environment.";
-          return;
-        }
         if (this.draft() !== text) {
           this.error = "Draft changed. Send again when ready.";
-          return;
-        }
-        const done = participants.filter(p => snapshots[p.address].status === "done");
-        if (done.length && confirmation?.turns !== JSON.stringify(snapshots)) {
-          const note = done.length === 2 ? "Both sessions have unread replies. Start new turns?"
-            : this.label(done[0]) + " has an unread reply. Start a new turn?";
-          this.confirm = { turns: JSON.stringify(snapshots), note };
           return;
         }
         // Notifications can appear outside Herdr. Use only manually assigned
@@ -390,7 +413,7 @@ export class AgentMessage {
         const result = await deliver(from.address, body, caller);
         if (result.state === "sent") remember(job);
         if (this.closed) return;
-        if (result.started === false)
+        if (result.state === "unknown")
           return this.finish("Check " + supervisor + " before resending. Turn not confirmed.", "warning");
         if (result.state === "sent")
           return this.finish(notice, "info");

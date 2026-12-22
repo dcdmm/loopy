@@ -42,6 +42,7 @@ function dialog(options = {}) {
     ...functionsFrom(mod("delegate"), {
       appHome: () => "C:\\Users\\Loopy Test\\.config\\herdr-app",
       exec: async (exe, args) => {
+        state.onProbe?.();
         if (exe === "py") return { code: 0, stdout: "1\n" };
         assert.equal(exe, "wslpath");
         assert.equal(args[0], "-u");
@@ -58,7 +59,8 @@ function dialog(options = {}) {
         await Promise.resolve();
         return { code: 0, stdout: JSON.stringify(options.cores?.[args[2]] ?? core) };
       }
-      return options.send?.(args.at(-2)) ?? { code: 0, stdout: '{"turn":0,"started":true}' };
+      const turn = options.cores?.[args.at(-2)]?.turn ?? 0;
+      return options.send?.(args.at(-2)) ?? { code: 0, stdout: JSON.stringify({ turn, started: true }) };
     },
     TextareaState: { new: opts => { state.text = opts.value ?? ""; return input; } },
     Textarea: { new: element }, div: element, image: element, svg: element, h_flex: element, v_flex: element,
@@ -167,8 +169,9 @@ test("Delegate asks the initiating agent to invoke the chosen peer and review th
     f.submit(false); assert.deepEqual(f.cli, []);
     f.submit(); f.submit(); await f.settle();
     assert.deepEqual(f.cli.slice(0, 2), [["get", "--json", "t8"], ["get", "--json", "t7"]]);
-    assert.deepEqual(f.cli[2].slice(0, -1), ["send", "--json", "--if", "idle", "--", "t7"]);
-    const prompt = f.cli[2].at(-1);
+    assert.deepEqual(f.cli.slice(2, 4), f.cli.slice(0, 2));
+    assert.deepEqual(f.cli[4].slice(0, -1), ["send", "--json", "--if", "idle", "--", "t7"]);
+    const prompt = f.cli[4].at(-1);
     assert.equal(f.jobs.length, 1);
     const [job] = f.jobs;
     assert.equal(job.host, windows ? "windows" : "wsl:Ubuntu");
@@ -184,7 +187,7 @@ test("Delegate asks the initiating agent to invoke the chosen peer and review th
     assert.match(prompt, /t7\.codex\.123\.123456\.456 list/);
     assert.ok(prompt.includes(windows ? "py -3 -I" : "python3 -I"));
     assert.ok(prompt.endsWith(f.state.text));
-    assert.equal(f.cli.length, 3);
+    assert.equal(f.cli.length, 5);
     assert.equal(f.reads.length, 0);
     assert.deepEqual(f.closed, ["sheet"]);
   }
@@ -201,6 +204,53 @@ test("rejected and unconfirmed direct sends never create a delegation record", a
     assert.equal(f.cli.filter(a => a[0] === "send").length, 1);
     assert.equal(f.jobs.length, 0);
   }
+});
+
+test("direct delegation refuses stale turns after tool lookup, including completed-turn approval", async () => {
+  for (const windows of [true, false]) for (const address of ["t7", "t8"]) {
+    for (const state of ["idle", "working", "done"]) {
+      const f = delegate(windows);
+      if (state !== "idle") {
+        f.cores[address].status.state = "done";
+        f.submit(); await f.settle(); f.paint();
+        assert.ok(f.labels.includes("Delegate anyway"));
+      }
+      f.state.onProbe = () => {
+        f.cores[address].turn++;
+        f.cores[address].status.state = state;
+      };
+      f.click("message-send"); await f.settle();
+      assert.ok(!f.cli.some(a => a[0] === "send"), [windows, address, state]);
+      assert.equal(f.jobs.length, 0);
+      assert.ok(f.view.error);
+    }
+  }
+});
+
+test("a missing or mismatched direct receipt cannot report success or replay the same draft", async () => {
+  for (const receipt of [{ turn: 4, started: true }, { turn: 3 }, { turn: 3, started: false }, null]) {
+    const f = delegate(false, undefined, false, () => {
+      if (!receipt) throw Error("lost");
+      return { code: 0, stdout: JSON.stringify(receipt) };
+    });
+    f.submit(); await f.settle();
+    f.submit(); await f.settle();
+    assert.equal(f.jobs.length, 0);
+    assert.equal(f.notices[0].level, "warning");
+    assert.equal(f.cli.filter(a => a[0] === "send").length, 1);
+  }
+});
+
+test("an approval cannot be carried over to a different idle turn", async () => {
+  const f = delegate();
+  const caller = f.cores.t7;
+  caller.status.state = "done";
+  f.submit(); await f.settle(); f.paint();
+  caller.status.state = "idle";
+  caller.turn++;
+  f.click("message-send"); await f.settle();
+  assert.equal(f.cli.filter(a => a[0] === "send").length, 0);
+  assert.match(f.view.error, /turns changed/);
 });
 
 test("one conversation lookup covers both linked terminals but each gets a fresh Core check", async () => {

@@ -157,6 +157,8 @@ test("a changed peer, interrupted turn or missing answer stops forwarding", asyn
     [{ respond: r => r.error = { kind: "status_mismatch" } }, 1],
     [{ respond: (r, n) => { if (n === 2) r.turn++; } }, 2],
     [{ respond: (r, n) => { if (n === 3) r.started = false; } }, 3],
+    [{ respond: (r, n) => { if (n === 3) delete r.started; } }, 3],
+    [{ respond: (r, n) => { if (n === 3) r.turn++; } }, 3],
     [{ respond: r => r.started = false }, 1],
     [{ missing: true }, 1],
   ]) {
