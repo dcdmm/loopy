@@ -351,11 +351,21 @@ class SearchCache:
         # Use the same line limits, role filtering, escapes and case folding
         # as an uncached search. Preview text is truncated and cannot be used.
         events, data = source
-        # Apply _turns' negative ASCII check to the entire small buffer.
-        # Escaped Unicode and non-ASCII case folds still need the decoder.
-        if data.isascii() and b'\\u' not in data and '\\' not in query and '"' not in query:
-            if not query.isascii() or query.encode() not in data.lower():
-                return None
+        if '\\' not in query and '"' not in query:
+            token = query.encode()
+            if data.isascii():
+                if b'\\u' not in data and (not token.isascii() or token not in data.lower()):
+                    return None
+            # _text can join parts with newlines or synthesize "[Image]".
+            # Keep escapes and literal hits on the original path so an
+            # early match never needs a whole-file Unicode case fold.
+            elif (query.isprintable() and query not in "[image]" and "/" not in query
+                  and token not in data and b'\\u' not in data and b"\0" not in data):
+                try:
+                    if query not in data.decode("utf-8").casefold():
+                        return None
+                except UnicodeDecodeError:
+                    pass
         return _match(BytesIO(data), len(data), agent, events, query)
 
 

@@ -108,6 +108,26 @@ class SessionRequests(unittest.TestCase):
                 with self.subTest(query=query):
                     self.assertEqual(self.cached_search(cache, query, **filters), page)
 
+    def test_unicode_search_skips_json_decoding_only_for_definite_misses(self):
+        path = self.pi(texts=("问题", "答复 Straße", "路径/文件\t地址", [
+            {"type": "text", "text": "段落一"}, {"type": "text", "text": "段落二"}],
+            [{"type": "image", "name": "照片"}]))
+        path.write_bytes(path.read_bytes().replace(b"/", b"\\/"))
+        cache = sessions.json_store.SearchCache()
+        self.assertEqual(self.cached_search(cache, "不存在")["rows"], [])
+        with patch.object(sessions.json_store, "_record", side_effect=AssertionError("decoded a miss")):
+            self.assertEqual(self.cached_search(cache, "换个关键词")["rows"], [])
+        for query in ("答复", "STRASSE", "路径/文件", "文件\t地址", "一\n段落二", "[image]"):
+            with self.subTest(query=query):
+                page = self.request(query=query)
+                self.assertEqual(len(page["rows"]), 1)
+                self.assertEqual(self.cached_search(cache, query), page)
+
+        path.write_bytes(path.read_bytes().replace("答复".encode(), br"\u7b54\u590d"))
+        self.assertEqual(self.cached_search(cache, "答复"), self.request(query="答复"))
+        path.write_bytes(path.read_bytes().replace(br"\u7b54\u590d", "答复".encode()) + b"\n\xff")
+        self.assertEqual(self.cached_search(cache, "答复"), self.request(query="答复"))
+
     def test_search_revalidates_append_replacement_rename_and_removal(self):
         cache = sessions.json_store.SearchCache()
         path = self.pi(texts=("title", "old"))

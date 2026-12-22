@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 READER = ROOT / "mods" / "loopy-sessions" / "sessions.py"
 
 
-def fixture(home, count):
+def fixture(home, count, *, chinese=False):
     logs = home / ".pi/agent/sessions/sample"
     logs.mkdir(parents=True)
     project = home / "project"
@@ -24,11 +24,12 @@ def fixture(home, count):
         sid = f"00112233-4455-6677-8899-{i:012d}"
         records = [{"type": "session", "id": sid, "cwd": str(project)}]
         for j in range(10):
-            text = f"sample {i} message {j} " + "alpha beta gamma delta " * 8
+            text = (f"第 {i} 个会话第 {j} 条 " + "这是用于测试会话正文搜索性能的短消息。" * 3
+                    if chinese else f"sample {i} message {j} " + "alpha beta gamma delta " * 8)
             records.append({"type": "message", "message": {
                 "role": "assistant" if j % 2 else "user", "content": text}})
         (logs / f"2026-01-02_{sid}.jsonl").write_text(
-            "".join(json.dumps(row) + "\n" for row in records), encoding="utf-8")
+            "".join(json.dumps(row, ensure_ascii=not chinese) + "\n" for row in records), encoding="utf-8")
 
 
 def measure(label, runs, task):
@@ -43,7 +44,7 @@ def measure(label, runs, task):
     return result
 
 
-def benchmark(home, count, runs, reuse):
+def benchmark(home, count, runs, reuse, *, chinese=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX_", "CLAUDE_", "PI_", "AGY_"))}
     env.update(HOME=str(home), USERPROFILE=str(home), TEMP=str(home), TMP=str(home), TMPDIR=str(home))
     python = [sys.executable, "-I", "-B", "-S", "-X", "utf8"]
@@ -63,7 +64,8 @@ def benchmark(home, count, runs, reuse):
     def miss(i):
         before = None
         while True:
-            page = read(query=f"zebra_absent_{i}", before=before)
+            query = f"未出现的关键词{i}" if chinese else f"zebra_absent_{i}"
+            page = read(query=query, before=before)
             assert page["rows"] == []
             before = page["before"]
             if not before:
@@ -99,6 +101,7 @@ if __name__ == "__main__":
     parser.add_argument("--count", type=int, default=1000)
     parser.add_argument("--runs", type=int, default=20)
     parser.add_argument("--reuse", action="store_true", help="also run the private loopback reader")
+    parser.add_argument("--chinese", action="store_true", help="use UTF-8 Chinese messages and queries")
     args = parser.parse_args()
     if args.count < 1 or args.runs < 1:
         parser.error("count and runs must be positive")
@@ -106,5 +109,5 @@ if __name__ == "__main__":
         parser.error("Run in a local Windows checkout. The reader rejects network shares.")
     with tempfile.TemporaryDirectory(prefix="sessions-bench-", dir=ROOT) as folder:
         base = Path(folder)
-        fixture(base, args.count)
-        benchmark(base, args.count, args.runs, args.reuse)
+        fixture(base, args.count, chinese=args.chinese)
+        benchmark(base, args.count, args.runs, args.reuse, chinese=args.chinese)
