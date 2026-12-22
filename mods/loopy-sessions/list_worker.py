@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import select
 import socket
 import sys
 
@@ -24,31 +25,63 @@ def start():
         return json.loads(pipe.readline(512))
 
 
+def _line(conn, pending, limit):
+    # Keep read-ahead visible to interrupted() when the request and its
+    # cancellation arrived in the same TCP packet.
+    start = 0
+    while True:
+        end = pending.find(b"\n", start)
+        if end >= 0:
+            line = pending[:end]
+            del pending[:end + 1]
+            return line
+        start = len(pending)
+        if start >= limit:
+            return None
+        chunk = conn.recv(min(8192, limit - start))
+        if not chunk:
+            return None
+        pending.extend(chunk)
+
+
 def serve(listener, home, address, idle=IDLE):
     # Both ends verify a fresh random value before exchanging private data.
     # Only one client can use this endpoint. Stop listening as soon as it arrives.
     listener.settimeout(5)
     conn, _ = listener.accept()
     listener.close()
-    with conn, conn.makefile("rb") as reader:
+    with conn:
+        pending = bytearray()
         conn.settimeout(2)
         conn.sendall((address["hello"] + "\n").encode())
-        if reader.readline(128) != (address["key"] + "\n").encode():
+        if _line(conn, pending, 128) != address["key"].encode():
             return
         import sessions
+
+        def interrupted():
+            if pending:
+                return pending.startswith(b"\n")
+            try:
+                if select.select([conn], [], [], 0)[0]:
+                    return conn.recv(1, socket.MSG_PEEK) in (b"", b"\n")
+            except OSError:
+                return True
+            return False
 
         cache = sessions.json_store.SearchCache()
         index = sessions.ListIndex()
         conn.settimeout(idle)
         while True:
-            raw = reader.readline(MAX_REQUEST + 1)
-            if len(raw) > MAX_REQUEST or not raw.endswith(b"\n"):
+            raw = _line(conn, pending, MAX_REQUEST)
+            if raw is None:
                 return
+            if not raw:
+                continue  # A cancellation never has a reply of its own.
             req = json.loads(raw)
             if not isinstance(req, dict) or req.get("op") != "list":
                 return
             # Never dispatch resume, preview, or terminal identity checks here.
-            result = sessions.scan(req, home, cache=cache, index=index)
+            result = sessions.scan(req, home, cache=cache, index=index, interrupted=interrupted)
             data = json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode("ascii")
             if len(data) > MAX_REPLY:
                 return

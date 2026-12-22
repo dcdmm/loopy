@@ -42,6 +42,17 @@ export class ListReader {
     previous?.socket?.close();
   }
 
+  cancel(id) {
+    const state = this.current, search = state?.search;
+    if (!search || search.id !== id) return false;
+    search.cancelled = true;
+    // One outstanding request per socket. An empty line following its
+    // complete frame asks the worker to stop, without losing its cache.
+    if (search.write) search.stop ??= search.write.then(() => state.socket.write("\n"))
+      .catch(() => { if (this.current === state) this.close(); });
+    return true;
+  }
+
   async open(state, { port, hello, key }) {
     try {
       await deadline(this.cx, 1200, async () => {
@@ -88,20 +99,28 @@ export class ListReader {
       }
     }
     state.busy = true;
+    const search = state.search = request.cancel ? { id: request.cancel } : null;
     let reply;
     try {
       await state.ready;
+      if (search?.cancelled) return { rows: [], cancelled: true };
       if (this.current !== state) throw Error("Session reader closed.");
       reply = await deadline(this.cx, 20000, async () => {
-        await state.socket.write(data + "\n");
-        return JSON.parse(await receive(state.socket, 8 * 1024 * 1024));
+        const write = state.socket.write(data + "\n");
+        if (search) search.write = write;
+        await write;
+        const response = await receive(state.socket, 8 * 1024 * 1024);
+        if (search?.stop) await search.stop;
+        return JSON.parse(response);
       });
       state.last = Date.now();
     } catch (error) {
       this.fail(state);
+      if (search?.cancelled) return { rows: [], cancelled: true };
       if (!state.failed || this.host !== host) throw error;
       return this.read(where, request);
     } finally {
+      state.search = null;
       state.busy = false;
     }
     if (reply.error) throw Error(reply.error);

@@ -88,3 +88,24 @@ class SessionWorkerTests(unittest.TestCase):
                 worker.join(2)
                 self.assertFalse(worker.is_alive())
                 self.assertEqual(listener.fileno(), -1)
+
+    def test_cancel_frame_handles_read_ahead_and_never_adds_a_reply(self):
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            port = listener.getsockname()[1]
+            worker = threading.Thread(target=list_worker.serve,
+                                      args=(listener, self.home, {"hello": "ready", "key": "ok"}), daemon=True)
+            worker.start()
+            link, reader = self.connect(port, "ready")
+            search = {"op": "list", "query": "old", "cancel": "00112233-4455-6677-8899-001122334455"}
+            link.sendall(b"ok\n" + json.dumps(search).encode() + b'\n\n{"op":')
+            self.assertEqual(json.loads(reader.readline()), {"rows": [], "cancelled": True})
+            link.sendall(b'"list"}\n')
+            self.assertIn("stamp", json.loads(reader.readline()))
+            # A late signal preceding a fresh request does not cancel it.
+            link.sendall(b"\n" + json.dumps(search).encode() + b"\n")
+            self.assertNotIn("cancelled", json.loads(reader.readline()))
+            link.shutdown(socket.SHUT_WR)
+            worker.join(2)
+            self.assertFalse(worker.is_alive())

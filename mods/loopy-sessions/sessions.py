@@ -58,10 +58,12 @@ class SearchCancelled(Exception):
     pass
 
 
-def cancellation(gate):
+def cancellation(gate, interrupted=None):
     if not isinstance(gate, str) or not json_store.UUID.fullmatch(gate):
         return None
-    signal = Path(__file__).absolute().parents[2] / "data" / ("loopy-sessions-cancel-" + gate)
+    if interrupted is None:
+        signal = Path(__file__).absolute().parents[2] / "data" / ("loopy-sessions-cancel-" + gate)
+        interrupted = signal.is_dir
     due = 0
 
     def check():
@@ -71,7 +73,7 @@ def cancellation(gate):
             # The signal can be across the Windows/WSL filesystem boundary.
             due = now + 0.025
             try:
-                if signal.is_dir():
+                if interrupted():
                     raise SearchCancelled
             except OSError:
                 pass  # A missing or unreadable signal must not break search.
@@ -211,21 +213,21 @@ def list_stamp(entries, root, stores, limit, pins):
     return stamp.hexdigest()[:32]
 
 
-def scan(req, home, *, cache=None, index=None):
+def scan(req, home, *, cache=None, index=None, interrupted=None):
     try:
-        return _scan(req, home, cache, index)
+        return _scan(req, home, cache, index, interrupted)
     except SearchCancelled:
         return {"rows": [], "cancelled": True}
 
 
-def _scan(req, home, cache, index):
+def _scan(req, home, cache, index, interrupted):
     root = project(req.get("cwd")) if req.get("scope") == "project" else None
     if req.get("scope") == "project" and root is None:
         return {"error": "Select a local project first."}
     query = req.get("query", "").strip().casefold()
     if len(query) > 256:
         return {"error": "Search up to 256 characters."}
-    check = cancellation(req.get("cancel")) if query else None
+    check = cancellation(req.get("cancel"), interrupted) if query else None
     if check:
         check()
     agent = req.get("agent")

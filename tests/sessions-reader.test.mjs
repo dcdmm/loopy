@@ -20,7 +20,7 @@ function fixture({ greeting = hello, fail, reply = '{"rows":["\\u4e2d"]}' } = {}
       close() { this.closed = true; },
       async write(data) {
         this.writes.push(data);
-        if (data === key + "\n") return;
+        if (data === key + "\n" || data === "\n") return;
         if (fail === "eof") return;
         chunks.push(reply.slice(0, 10), reply.slice(10) + "\n");
       },
@@ -87,5 +87,38 @@ test("a failed query does not break a healthy channel or get executed twice", as
   await assert.rejects(reader.list(wsl, { ...request, query: "q".repeat(257) }), /256/);
   assert.equal(launches.length, 1);
   assert.equal(sockets[0].closed, false);
+  reader.close();
+});
+
+test("cancel just the active query and keep the next reply aligned", async () => {
+  const { reader, sockets, launches } = fixture();
+  await reader.list(wsl, request);
+  await reader.current.ready;
+  const link = sockets[0];
+  const pending = reader.list(wsl, { ...request, cancel: "early", query: "old" });
+  assert.equal(reader.cancel("early"), true);
+  assert.ok((await pending).cancelled);
+  assert.deepEqual(link.writes, [key + "\n"]);
+
+  const send = link.write.bind(link);
+  let sent, release;
+  const writing = new Promise(resolve => { sent = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  link.write = async data => {
+    if (data !== "\n") { sent(); await gate; }
+    await send(data);
+  };
+  const search = { ...request, query: "discard", cancel: "current" };
+  const result = reader.list(wsl, search);
+  await writing;
+  assert.equal(reader.cancel("early"), false);
+  assert.equal(reader.cancel("current"), true);
+  assert.equal(reader.cancel("current"), true);
+  release();
+  await result;
+  assert.deepEqual(link.writes.slice(1), [JSON.stringify(search) + "\n", "\n"]);
+  assert.equal(reader.cancel("current"), false);
+  assert.equal((await reader.list(wsl, request)).rows[0], "中");
+  assert.equal(launches.length, 1);
   reader.close();
 });

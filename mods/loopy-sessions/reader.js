@@ -52,8 +52,8 @@ export async function read(where, request) {
   throw Error("Sessions needs Python 3.9+ in this environment.");
 }
 
-// Both the reusable and the one-shot reader can see the installed mod's
-// data directory. Only a cancelled search creates an empty directory.
+// A one-shot reader has no socket. Only a cancelled search on that path
+// needs an empty directory under the installed mod's app home.
 export function searchSignal() {
   const id = randomUUID();
   const path = appHome() + "/data/loopy-sessions-cancel-" + id;

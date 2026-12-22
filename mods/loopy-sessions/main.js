@@ -144,7 +144,7 @@ export default class Sessions extends View {
 
   invalidate() {
     this.generation++;
-    this.searching?.cancel();
+    if (this.searching && !this.reader.cancel(this.searching.id)) this.searching.cancel();
     this.searching = null;
     this.delegations.clear();
     this.resetRefresh();
@@ -168,22 +168,21 @@ export default class Sessions extends View {
     // A hidden stack child may receive no render at all until it reopens.
     // Don't leave a cancelled read looking like a load in progress.
     this.where = null;
-    this.reader.close();
     this.invalidate();
+    this.reader.close();
     return false;
   }
 
   sync(cx) {
     const where = checking() ? null : location();
     if (where?.key === this.where?.key) return;
-    if (!where || where.remote) this.reader.close();
     this.where = where;
     this.watch = null;
     this.live.clear();
     this.invalidate();
     this.items = this.rows = [];
     this.root = null;
-    if (!where || where.remote) return;
+    if (!where || where.remote) return this.reader.close();
     this.storageKey = JSON.stringify(["sessions.done", where.wsl ? "wsl:" + where.wsl : where.windows ? "windows" : "local"]);
     this.done = new Set();
     this.restored = new Map();
