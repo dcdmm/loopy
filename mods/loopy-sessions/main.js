@@ -120,7 +120,15 @@ export default class Sessions extends View {
     this.input = InputState.new({ placeholder: "Search sessions…" });
     this.scroll = VirtualListScrollHandle.new();
     this.input.on("change", (_e, cx) => {
-      if (this.input.value().trim() !== this.query) this.search(cx, 320);
+      const query = this.input.value().trim();
+      if (query !== this.query) {
+        // Allow another keystroke at the current typing pace, with a little
+        // slack. Start each new burst at the longer delay.
+        const now = Date.now();
+        const delay = this.lastEdit ? Math.min(180, Math.max(100, now - this.lastEdit + 50)) : 180;
+        this.lastEdit = query ? now : null;
+        this.search(cx, query ? delay : 0);
+      }
       cx.notify();
     });
     this.input.on("submit", (_e, cx) => this.search(cx));
@@ -954,7 +962,9 @@ export default class Sessions extends View {
         .child(icon("search", 16).text_color(t.dim))
         .child(Input.new(this.input).flex_1().min_w(0).text_size(13).text_color(t.foreground))
         .when(!!this.input.value(), el => el.child(button(t, "sessions-clear", icon("x", 12), cx => {
-          this.input.set_value(""); this.input.focus(); this.search(cx); cx.notify();
+          this.input.set_value(""); this.input.focus();
+          if (this.query) this.search(cx); // set_value may already have fired change
+          cx.notify();
         }))))
       .child(h_flex().items_center().gap(7).border_b(1).border_color(t.border)
         .child(tab("recent", "Recent")).child(tab("history", "History")).child(div().flex_1())

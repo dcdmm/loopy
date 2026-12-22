@@ -87,6 +87,7 @@ function fixture(read, storage = new Map(), prepareJump) {
   const click = (id, count = 1) => { nodes.get(id)({ click_count: count }, cx); paint(); };
   const pointer = y => ({ bounds: { height: scroll.height * 2, width: 500 }, local_position: { x: 70, y: y * 2 } });
   return { mod, paint, click, pick: key => pick(key, cx), expire, settle, input, requests, jumps, launches, nodes, timers, terminals,
+    advance(ms) { now += ms; }, submit() { inputEvents.submit({}, cx); },
     move(to) { where = to; }, right(key) { right(key, {}, cx); paint(); },
     labels, hover(y) { over(true, cx); hover(pointer(y), cx); }, leave() { over(false, cx); },
     host, signals, overlays, refresh, tick() {
@@ -1008,6 +1009,43 @@ test("project and agent filters, debounced query, and a late response from the p
   f.click("sessions-clear"); f.expire(); await f.settle();
   assert.equal(f.requests.at(-1).query, "");
   f.mod.close();
+});
+
+test("search adapts to typing speed and only submits the last edit in a burst", async () => {
+  const f = fixture();
+  const queries = () => f.requests.filter(r => r.op === "list").map(r => r.query);
+  f.paint(); await f.settle();
+  for (const [text, gap, delay] of [["d", 0, 180], ["du", 45, 100], ["对", 90, 140], ["对话", 132, 180]]) {
+    f.advance(gap);
+    f.input.set_value(text);
+    assert.deepEqual([...f.timers].map(t => t.delay), [delay]);
+  }
+  assert.deepEqual(queries(), [""]);
+  f.expire(); await f.settle();
+  assert.deepEqual(queries(), ["", "对话"]);
+  f.advance(600);
+  f.input.set_value("对话 history");
+  assert.equal([...f.timers][0].delay, 180);
+  f.submit(); await f.settle();
+  f.expire(); await f.settle();
+  assert.deepEqual(queries(), ["", "对话", "对话 history"]);
+  f.mod.close();
+});
+
+test("clearing an unfinished edit reloads an expired Recent page immediately and only once", async () => {
+  for (const button of [false, true]) {
+    const f = fixture();
+    f.paint(); await f.settle();
+    f.advance(4000);
+    f.input.set_value("pending"); f.paint();
+    if (button) f.click("sessions-clear");
+    else f.input.set_value("");
+    await f.settle();
+    assert.equal(f.mod.items.length, result.rows.length);
+    f.expire(); await f.settle();
+    assert.deepEqual(f.requests.filter(r => r.op === "list").map(r => r.query), ["", ""]);
+    f.mod.close();
+  }
 });
 
 test("new input, clearing, leaving the project and closing retire only the running search", async () => {
