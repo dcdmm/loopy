@@ -7,13 +7,13 @@ const wsl = { wsl: "Ubuntu", windows: false };
 const request = { op: "list", limit: 12 };
 const key = "a".repeat(64), hello = "b".repeat(64);
 
-function fixture({ greeting = hello, fail, reply = '{"rows":["\\u4e2d"]}' } = {}) {
+function fixture({ greeting = hello, fail, refused = 0, reply = '{"rows":["\\u4e2d"]}' } = {}) {
   let now = 1000;
   const sockets = [], launches = [];
   const connect = async (host, port) => {
     assert.equal(host, "127.0.0.1");
     assert.equal(port, 55555);
-    if (fail === "connect") throw Error("no route");
+    if (fail === "connect" || refused-- > 0) throw Error("no route");
     const chunks = [greeting.slice(0, 4), greeting.slice(4) + "\n"];
     const link = {
       writes: [], closed: false,
@@ -66,6 +66,60 @@ test("a different distribution, Windows or a long idle period gets a fresh proce
   reader.close();
 });
 
+test("WSL port forwarding may arrive late without delaying or replaying reads", async () => {
+  const { reader, sockets, launches } = fixture({ refused: 2 });
+  const retries = [];
+  reader.cx.timer.after = (ms, run) => {
+    if (ms < 1200) retries.push(run);
+    return { cancel() {} };
+  };
+  await reader.request(wsl, request);
+  const preview = { op: "preview", key: "first" };
+  await reader.request(wsl, preview);
+  assert.equal(launches[1].req, preview);
+  retries.shift()();
+  await reader.request(wsl, { ...request, query: "early", cancel: "id" });
+  assert.equal(reader.cancel("id"), false);
+  retries.shift()();
+  assert.equal((await reader.request(wsl, request)).rows[0], "中");
+  assert.equal(launches.length, 3);
+  assert.deepEqual(sockets[0].writes, [key + "\n", JSON.stringify(request) + "\n"]);
+  reader.close();
+});
+
+test("retries stop on close, after a bounded wait or before authentication on native hosts", async () => {
+  for (const mode of ["close", "exhaust", "native", "wrong greeting"]) {
+    const { reader, sockets } = fixture(mode === "wrong greeting" ? { greeting: "no" } : { fail: "connect" });
+    const retries = [];
+    reader.cx.timer.after = (ms, run) => {
+      const job = { ms, run, cancel() { this.cancelled = true; } };
+      if (ms < 1200) retries.push(job);
+      return job;
+    };
+    await reader.request(mode === "native" ? { windows: true } : wsl, request);
+    const state = reader.current;
+    await state.ready;
+    if (mode === "close") {
+      reader.close();
+      assert.ok(retries[0].cancelled);
+      retries[0].run();
+      assert.equal(retries.length, 1);
+    } else if (mode === "exhaust") {
+      let elapsed = 0;
+      while (retries.length) {
+        const job = retries.shift();
+        elapsed += job.ms;
+        assert.ok(elapsed > 0 && elapsed <= 1200);
+        job.run();
+        await state.ready;
+      }
+      assert.ok(elapsed && reader.retryAt > 0);
+    } else assert.equal(retries.length, 0);
+    assert.equal(reader.current, null);
+    assert.ok(sockets.every(link => link.closed && !link.writes.length));
+  }
+});
+
 test("only an existing idle list connection can serve snippets", async () => {
   const { reader, sockets, launches } = fixture({ reply: '{"latest":{"k":{"text":"hello"}}}' });
   const latest = { op: "latest", rows: [{ key: "k" }] };
@@ -96,6 +150,7 @@ test("bad handshake, unreachable worker and interrupted replies fall back exactl
     assert.ok(sockets.every(s => s.closed));
     await reader.request(wsl, request);
     assert.equal(launches[2].req.reuse, undefined);
+    reader.close();
   }
 });
 
