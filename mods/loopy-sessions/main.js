@@ -7,7 +7,7 @@ import { AgentMessage, eligible } from "./message.js";
 import { ListReader } from "./list-reader.js";
 import { Delegations } from "./delegations.js";
 import { NameObserver, savedNames } from "./names.js";
-import { agents, identities, launch, liveRows, localTerminals, location, prepareJump, read, reference } from "./reader.js";
+import { agents, identities, launch, liveRows, localTerminals, location, prepareJump, read, reference, searchSignal } from "./reader.js";
 
 const icon = (name, size = 14) => svg("mods/workspace-chrome/" + name + ".svg").size(size).flex_none();
 const logo = (agent, t) => {
@@ -144,6 +144,8 @@ export default class Sessions extends View {
 
   invalidate() {
     this.generation++;
+    this.searching?.cancel();
+    this.searching = null;
     this.delegations.clear();
     this.resetRefresh();
     this.overList = this.extended = false;
@@ -603,14 +605,20 @@ export default class Sessions extends View {
     const target = compact ? RECENT_LIMIT : firstHistory ? HISTORY_PAGE : this.items.length + HISTORY_PAGE;
     this.loading = true;
     this.error = this.listError = null;
+    const signal = this.searching = this.query ? searchSignal() : null;
     cx.spawn(async cx => {
       try {
-        // Deliver matches progressively. A slow search may finish one
-        // outstanding slice, but cannot replace a newer search or project.
+        // Cancellation saves work. The generation check remains authoritative
+        // even when the reader cannot see the signal or has already replied.
         do {
           const request = this.listRequest(this.more, this.items.length);
           if (firstHistory && !this.items.length) request.headLimit = request.latestLimit;
           if (this.mode === "history" && this.more) request.limit = target - this.items.length;
+          if (signal) {
+            // Preserve the existing request size limit even with many named terminals.
+            request.cancel = signal.id;
+            if (JSON.stringify(request).length > 24000) delete request.cancel;
+          }
           const result = await this.reader.list(where, request);
           if (!this.current(ticket)) return;
           if (!this.more) this.auto.stamp = result.stamp;
@@ -636,7 +644,9 @@ export default class Sessions extends View {
       } catch (err) {
         if (this.current(ticket)) this.error = this.listError = err.message;
       } finally {
+        if (this.searching === signal) this.searching = null;
         if (this.current(ticket)) { this.loading = false; cx.notify(); }
+        if (signal) await signal.finish();
       }
     });
   }

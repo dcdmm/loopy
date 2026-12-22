@@ -53,8 +53,11 @@ function fixture(read, storage = new Map(), prepareJump) {
   const scroll = { height: 150, offset: () => ({ y: 0 }), viewport_size: () => ({ height: scroll.height }),
     scroll_to_item() {}, release() {} };
   const state = { location: () => where, localTerminals: () => terminals.slice() };
-  const readerHost = { panes: () => host.panes || [], run: (action, args) => jumps.push([action, { ...args }]) };
-  const helpers = functionsFrom(reader, readerHost, ["agents", "reference", "liveRows", "identities", "launch"]);
+  const signals = [];
+  const readerHost = { appHome: () => "test", randomUUID: () => "test-marker",
+    fs: { async mkdir(path) { signals.push(["create", path]); }, async rmdir(path) { signals.push(["remove", path]); } },
+    panes: () => host.panes || [], run: (action, args) => jumps.push([action, { ...args }]) };
+  const helpers = functionsFrom(reader, readerHost, ["agents", "reference", "liveRows", "identities", "launch", "searchSignal"]);
   // Exercise the actual terminal focus guard with the same simulated snapshots as the UI.
   Object.assign(readerHost, state);
   const mod = view(main, {
@@ -86,7 +89,7 @@ function fixture(read, storage = new Map(), prepareJump) {
   return { mod, paint, click, pick: key => pick(key, cx), expire, settle, input, requests, jumps, launches, nodes, timers, terminals,
     move(to) { where = to; }, right(key) { right(key, {}, cx); paint(); },
     labels, hover(y) { over(true, cx); hover(pointer(y), cx); }, leave() { over(false, cx); },
-    host, overlays, refresh, tick() {
+    host, signals, overlays, refresh, tick() {
       assert.equal(refresh.size, 1);
       const [task] = refresh;
       now += task.delay;
@@ -1005,6 +1008,46 @@ test("project and agent filters, debounced query, and a late response from the p
   f.click("sessions-clear"); f.expire(); await f.settle();
   assert.equal(f.requests.at(-1).query, "");
   f.mod.close();
+});
+
+test("new input, clearing, leaving the project and closing retire only the running search", async () => {
+  for (const action of ["input", "clear", "move", "close"]) {
+    const delayed = pending();
+    const f = fixture(req => req.query === "first" && req.cwd === first.cwd ? delayed.promise : undefined);
+    f.paint(); await f.settle(); f.paint();
+    f.input.set_value("first"); f.expire();
+    assert.equal(f.requests.at(-1).cancel, "test-marker");
+    assert.deepEqual(f.signals, []);
+    if (action === "input") f.input.set_value("second");
+    if (action === "clear") f.input.set_value("");
+    if (action === "move") { f.move({ key: "work", cwd: "/work" }); f.paint(); }
+    if (action === "close") f.mod.close();
+    const path = "test/data/loopy-sessions-cancel-test-marker";
+    assert.deepEqual(f.signals, [["create", path]]);
+    delayed.resolve({ rows: [{ ...first, title: "obsolete" }] });
+    f.expire(); await f.settle();
+    assert.deepEqual(f.signals, [["create", path], ["remove", path]]);
+    assert.ok(!f.mod.items.some(row => row.title === "obsolete"));
+    if (action !== "close") f.mod.close();
+  }
+});
+
+test("cancellation cleanup waits for mkdir and leaves a pre-existing directory alone", async () => {
+  for (const success of [true, false]) {
+    const creating = pending(), removed = [];
+    const { searchSignal } = functionsFrom(reader, {
+      randomUUID: () => "unique", appHome: () => "root",
+      fs: { mkdir: () => creating.promise.then(() => { if (!success) throw Error("already exists"); }),
+        async rmdir(path) { removed.push(path); } },
+    }, ["searchSignal"]);
+    const signal = searchSignal();
+    signal.cancel();
+    const finished = signal.finish();
+    assert.equal(removed.length, 0);
+    creating.resolve();
+    await finished;
+    assert.deepEqual(removed, success ? ["root/data/loopy-sessions-cancel-unique"] : []);
+  }
 });
 
 test("one click previews without launching, handles a stale preview, expands and closes", async () => {

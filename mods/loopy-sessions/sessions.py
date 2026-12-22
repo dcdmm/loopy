@@ -54,7 +54,32 @@ def project(cwd):
     return root
 
 
-def inventory(home, agents, *, versions=None, previous=None):
+class SearchCancelled(Exception):
+    pass
+
+
+def cancellation(gate):
+    if not isinstance(gate, str) or not json_store.UUID.fullmatch(gate):
+        return None
+    signal = Path(__file__).absolute().parents[2] / "data" / ("loopy-sessions-cancel-" + gate)
+    due = 0
+
+    def check():
+        nonlocal due
+        now = time.monotonic()
+        if now >= due:
+            # The signal can be across the Windows/WSL filesystem boundary.
+            due = now + 0.025
+            try:
+                if signal.is_dir():
+                    raise SearchCancelled
+            except OSError:
+                pass  # A missing or unreadable signal must not break search.
+
+    return check
+
+
+def inventory(home, agents, *, versions=None, previous=None, check=None):
     for agent in agents:
         try:
             if agent == "codex":
@@ -67,7 +92,9 @@ def inventory(home, agents, *, versions=None, previous=None):
             threads = {r["id"]: r for r in codex_store.records(home)} if agent == "codex" else {}
             paired = set()
             paths = agy_store.candidates(home) if agent == "agy" else json_store.entries(agent, home)
-            for entry in paths:
+            for i, entry in enumerate(paths):
+                if check and i % 64 == 0:
+                    check()
                 try:
                     if agent == "agy":
                         name, info = str(entry), entry.lstat()
@@ -120,13 +147,13 @@ class ListIndex:
         self.rows = self.ordered = None
         self.until = 0
 
-    def collect(self, home, stores, versions):
+    def collect(self, home, stores, versions, check):
         now = time.monotonic()
         if now >= self.until:
             self.files.clear()
             self.rows = self.ordered = None
             self.until = now + self.REBUILD
-        rows = list(inventory(home, stores, versions=versions, previous=self.files))
+        rows = list(inventory(home, stores, versions=versions, previous=self.files, check=check))
         if rows == self.rows:
             return self.ordered
         ordered = sorted(rows, key=lambda it: it[:2], reverse=True)
@@ -185,12 +212,22 @@ def list_stamp(entries, root, stores, limit, pins):
 
 
 def scan(req, home, *, cache=None, index=None):
+    try:
+        return _scan(req, home, cache, index)
+    except SearchCancelled:
+        return {"rows": [], "cancelled": True}
+
+
+def _scan(req, home, cache, index):
     root = project(req.get("cwd")) if req.get("scope") == "project" else None
     if req.get("scope") == "project" and root is None:
         return {"error": "Select a local project first."}
     query = req.get("query", "").strip().casefold()
     if len(query) > 256:
         return {"error": "Search up to 256 characters."}
+    check = cancellation(req.get("cancel")) if query else None
+    if check:
+        check()
     agent = req.get("agent")
     stores = (agent,) if agent in AGENTS else AGENTS
     names = set(req.get("nameMatches", []))
@@ -214,8 +251,8 @@ def scan(req, home, *, cache=None, index=None):
     # Budget the actual message reads separately so a slow directory
     # cannot force one row per process.
     versions = dict.fromkeys(cache.entries) if query and cache is not None else None
-    entries = (index.collect(home, stores, versions) if index is not None else
-               sorted(inventory(home, stores, versions=versions), key=lambda it: it[:2], reverse=True))
+    entries = (index.collect(home, stores, versions, check) if index is not None else
+               sorted(inventory(home, stores, versions=versions, check=check), key=lambda it: it[:2], reverse=True))
     if versions:
         cache.validate(versions, stores)
         del versions
@@ -233,7 +270,9 @@ def scan(req, home, *, cache=None, index=None):
     if first_screen:
         limit = min(limit, head)
     last = None
-    for entry in entries:
+    for i, entry in enumerate(entries):
+        if check and i % 8 == 0:
+            check()
         modified, key, agent, path, sql = entry
         if before and (modified, key) >= (int(before[0]), before[1]):
             continue
@@ -386,7 +425,7 @@ if __name__ == "__main__":
     try:
         params = json.loads(sys.argv[1])
         result = request(params, Path.home())
-        if params.get("op") == "list" and params.get("reuse") and "error" not in result:
+        if params.get("op") == "list" and params.get("reuse") and "error" not in result and not result.get("cancelled"):
             try:
                 from list_worker import start
                 result["worker"] = start()

@@ -52,6 +52,24 @@ export async function read(where, request) {
   throw Error("Sessions needs Python 3.9+ in this environment.");
 }
 
+// Both the reusable and the one-shot reader can see the installed mod's
+// data directory. Only a cancelled search creates an empty directory.
+export function searchSignal() {
+  const id = randomUUID();
+  const path = appHome() + "/data/loopy-sessions-cancel-" + id;
+  let created;
+  return {
+    id,
+    cancel() {
+      created ??= fs.mkdir(path).then(() => true, () => false);
+    },
+    async finish() {
+      // The request can complete while mkdir is still running.
+      if (created && await created) await fs.rmdir(path).catch(() => {});
+    },
+  };
+}
+
 // Starting a reader through Herdr can take longer than the lookup itself.
 // Warm just one invocation. An empty, single-use directory signals a click.
 // Session identifiers and results never pass through the filesystem.

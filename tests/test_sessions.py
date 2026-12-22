@@ -330,6 +330,37 @@ class SessionRequests(unittest.TestCase):
         self.assertNotEqual(renamed["stamp"], stamp)
         self.assertFalse((store / "thread_history_1.sqlite").exists())
 
+    def test_cancelled_queries_stop_at_batch_boundaries_and_do_not_poison_the_next_search(self):
+        for i in range(80):
+            self.pi(i, texts=("prompt", f"answer {i}"))
+        signal = self.home / "data" / ("loopy-sessions-cancel-" + sid(1))
+        script = self.home / "mods/loopy-sessions/sessions.py"
+        index = sessions.ListIndex()
+        cache = sessions.json_store.SearchCache()
+        req = dict(agent="pi", query="missing", cancel=sid(1))
+        clock = [1.0]
+        reads = []
+        original = cache.read
+
+        def read(agent, path):
+            reads.append(path)
+            if len(reads) == 10:
+                signal.mkdir(parents=True)
+                clock[0] += .030
+            return original(agent, path)
+
+        with patch.object(sessions, "__file__", str(script)), \
+                patch.object(sessions.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(cache, "read", side_effect=read):
+            self.assertTrue(sessions.scan(req, self.home, index=index, cache=cache)["cancelled"])
+            self.assertEqual(len(reads), 16)
+            self.assertTrue(sessions.scan(req, self.home)["cancelled"])
+            self.assertEqual(sessions.scan(dict(req, cancel="../" + sid(1)), self.home)["rows"], [])
+            self.assertEqual(len(sessions.scan(dict(req, query="", limit=12), self.home)["rows"]), 12)
+            signal.rmdir()
+            fresh = sessions.scan(dict(req, query="answer 79"), self.home, index=index, cache=cache)
+            self.assertEqual([row["id"] for row in fresh["rows"]], [sid(79)])
+
     def test_only_a_local_click_wakes_a_warm_identity_check(self):
         signal = self.home / "data" / ("loopy-sessions-jump-" + sid(1))
         script = self.home / "mods/loopy-sessions/sessions.py"
