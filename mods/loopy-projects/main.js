@@ -41,8 +41,8 @@ function programIcon(t, node, color) {
 
 function indicator(t, state, count) {
   const color = t[state] ?? t.dim;
-  return h_flex().flex_none().items_center().justify_center().gap(3).text_size(11).text_color(color)
-    .when(state === "blocked", el => el.bg(color + "24").rounded(4).h(17).px(5).font_semibold().child("!"))
+  return h_flex().flex_none().items_center().justify_center().gap(3).text_size(12).text_color(color)
+    .when(state === "blocked", el => el.bg(color + "24").rounded(4).h(18).px(5).font_semibold().child("!"))
     .when(state === "working", el => el.child(icon("spinner", 12).spin(900)))
     .when(state === "done", el => el.child(div().size(7).rounded_full().bg(color)))
     .when(state === "idle", el => el.child(div().size(7).rounded_full().border_1().border_color(color)))
@@ -183,8 +183,8 @@ export default class Projects extends View {
       .on_key_down((e, cx) => {
         if (e.key === "escape") { cx.stop_propagation(); this.finishRename(false, cx); }
       })
-      .child(Input.new(this.nameInput).w_full().h(21).px(4).rounded(4).border_1()
-        .border_color(t.accent).bg(t.background).text_color(t.foreground).text_size(13));
+      .child(Input.new(this.nameInput).w_full().h(23).px(4).rounded(4).border_1()
+        .border_color(t.accent).bg(t.background).text_color(t.foreground).text_size(14));
   }
 
   project(t, node, depth, closed, colors) {
@@ -243,14 +243,14 @@ export default class Projects extends View {
         .child(h_flex().items_center().gap(4)
           .child(this.projectName(t, space, name, space.active || selected))
           .when(Boolean(node.note), el => el.child(icon("file-text", 11).text_color(t.dim))))
-        .when(Boolean(branch), el => el.child(h_flex().gap(4).items_center().text_size(11).text_color(selected ? t.muted : t.dim)
+        .when(Boolean(branch), el => el.child(h_flex().gap(4).items_center().text_size(12).text_color(selected ? t.muted : t.dim)
           .child(icon("git-branch", 11)).child(label(branch))
           .when(repo?.ahead > 0, row => row.child("↑" + repo.ahead))
           .when(repo?.behind > 0, row => row.child("↓" + repo.behind)))))
       .when(counts.blocked > 0, el => el.child(this.badge(t, node, "blocked")))
       .when(counts.working > 0, el => el.child(this.badge(t, node, "working")))
       .when(!counts.blocked && !counts.working && counts.done > 0, el => el.child(this.badge(t, node, "done")))
-      .when(closed && !counts.blocked && !counts.working && !counts.done, el => el.child(div().text_color(t.dim).text_size(11).child(String(counts.agents + counts.shells))));
+      .when(closed && !counts.blocked && !counts.working && !counts.done, el => el.child(div().text_color(t.dim).text_size(12).child(String(counts.agents + counts.shells))));
     return v_flex().h(branch ? 47 : 33).flex_none().justify_center().child(card(trigger));
   }
 
@@ -278,20 +278,20 @@ export default class Projects extends View {
       })
       .child(h_flex().h_full().border_l(1).border_color(t.border).items_center().child(this.chevron(t, node, closed)))
       .child(programIcon(t, node, color))
-      .child(label(node.label).text_size(12.5).text_color(color ?? (active || node.isAgent ? t.foreground : t.muted)))
+      .child(label(node.label).text_color(color ?? (active || node.isAgent ? t.foreground : t.muted)))
       .when(node.reported && pin, el => el.child(
         div().id("pin-" + node.key).p(2).rounded(4).flex_none().text_color(node.pinned ? t.accent : t.dim)
           .hover(s => s.bg(t.hover).text_color(t.foreground))
           .tooltip(node.pinned ? "Unpin" : "Pin in project")
           .on_click((_e, cx) => { cx.stop_propagation(); run("terminal.pin", { terminal: node.address, pinned: !node.pinned }); })
           .child(icon(node.pinned && this.hover === node.key ? "pin-off" : "pin", 12))))
-      .when(closed && node.children.length > 0, el => el.child(div().text_size(11).text_color(t.dim).child(String(node.counts.agents + node.counts.shells - 1))))
+      .when(closed && node.children.length > 0, el => el.child(div().text_size(12).text_color(t.dim).child(String(node.counts.agents + node.counts.shells - 1))))
       .when(Boolean(state), el => el.child(indicator(t, state)));
   }
 
   heading(t) {
     const waiting = this.sessions.filter(n => n.status === "blocked");
-    return h_flex().h(30).flex_none().px(this.rail ? 0 : 14).gap(8).items_center().text_size(11.5).font_medium().text_color(t.dim)
+    return h_flex().h(30).flex_none().px(this.rail ? 0 : 14).gap(8).items_center().text_size(13).font_semibold().text_color(t.muted)
       .when(this.rail, el => el.justify_center())
       .when(!this.rail, el => el.child(label("Projects")))
       .when(!this.rail && waiting.length > 0, el => el.child(div().id("waiting").cursor_pointer().text_color(t.blocked)
@@ -350,7 +350,7 @@ export default class Projects extends View {
     });
     const key = [this.rail, this.active?.key, this.focus?.key, this.activeAt].join("/");
     if (key !== this.revealed) { this.revealed = key; this.scrollToActive(); }
-    return v_flex().size_full().min_h(0).text_size(13)
+    return v_flex().size_full().min_h(0).text_size(14)
       .on_window_mouse_move((e, cx) => { if (e.pressed_button !== "left") this.cancelDrag(cx); })
       .child(this.heading(t))
       .child(v_flex().id("projects").flex_1().min_h(0).px(this.rail ? 0 : 7)
