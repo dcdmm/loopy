@@ -8,13 +8,18 @@
 2. 下载并解压完整仓库，在仓库根目录运行 [安装脚本](install.py)。PowerShell 用 `py -3 install.py`，WSL 用 `python3 install.py`，任选一个。
 3. 重新打开 Herdr，在 PowerShell 运行 `herdr-app.exe do layout.switch --name loopy`，在左侧图标栏切换项目、会话历史、文件、搜索和 Git。
 
-**只检查环境** 可在 PowerShell 运行 `py -3 install.py --check`，或在 WSL 运行 `python3 install.py --check`。这条命令不安装插件、不修改配置。
+首次安装、`--upgrade` 和 `--check` 都会读取 Herdr 设置。**无论从哪个终端运行，检查范围都由 Herdr 选中的模式决定。** Windows 模式只检查 Windows。WSL 模式检查选中的发行版，以及 Windows 上的 PowerShell 和剪贴板编译工具。
 
-首次安装和 `--upgrade` 都会先检查 Windows 工具。从 PowerShell 运行时还会检查 Herdr 选中的 WSL 发行版（如有），从 WSL 运行时检查当前发行版。检查不加载个人启动脚本。若已安装的工具显示缺失，请先核对对应环境的 PATH。
+| 只检查环境，不安装或修改配置 | PowerShell | WSL |
+| --- | --- | --- |
+| Herdr 当前模式 | `py -3 install.py --check` | `python3 install.py --check` |
+| Windows 和 WSL | `py -3 install.py --check --all` | `python3 install.py --check --all` |
 
-- **必需项** 缺少 Herdr 配置或运行脚本的 Python 版本过低时，安装会停止。
-- **建议和可选项** 缺少工具时会列出受影响的功能和安装建议，不会自动安装依赖。在提示处按回车继续，输入 `n` 取消。加 `-y` 或在非交互环境运行时直接继续，仍会检查必需项。
-- **未检查** 表示检测失败，例如 WSL 启动超时。可在对应环境重试 `--check`。
+`--check --all` 会检查 Windows 和一个 WSL 发行版。优先检查 Herdr 选中的发行版。若 Herdr 使用 Windows 模式，从 WSL 运行时检查当前发行版，从 PowerShell 运行时检查默认发行版。
+
+缺少 Herdr 配置或运行脚本的 Python 版本过低时，安装会停止。缺少建议或可选工具时，脚本会提示受影响的功能和安装建议，直接继续安装 Loopy，不会自动安装依赖。**未检查** 表示检测失败，可稍后重试。
+
+WSL 检查默认通过 `wsl.exe` 使用发行版的默认用户，不加载个人启动脚本。若终端能用某个工具但检查未找到，请核对该用户的 PATH。仅当当前终端就在目标发行版内，且 `wsl.exe` 检查失败时，才改用当前终端的 PATH。
 
 脚本把 9 个模块、布局、主题和字体装入 `%USERPROFILE%\.config\herdr-app`，保留已有快捷键并备份到 `keys.json.bak-loopy`。遇到冲突会停止。
 

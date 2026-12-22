@@ -358,9 +358,13 @@ def selected_wsl(app):
     path = app / "settings.json"
     if path.is_file():
         settings = json.loads(path.read_text(encoding="utf-8-sig"))
-        distro = settings.get("wsl") if isinstance(settings, dict) else None
-        if isinstance(distro, str) and distro.strip():
-            return distro
+        if not isinstance(settings, dict):
+            raise ValueError("Herdr settings.json 格式错误")
+        distro = settings.get("wsl")
+        if distro:
+            if not isinstance(distro, str) or not distro.isprintable():
+                raise ValueError("Herdr 的 WSL 发行版名称无效")
+            return distro.strip() or None
 
 
 def pi_profiles(app):
@@ -422,6 +426,12 @@ def require_herdr(app):
 
 # Run one bounded probe per environment. Never open a document viewer or an
 # agent, load shell profiles, or invoke a package manager to check availability.
+# Even in WSL mode the desktop clipboard helper is built on Windows.
+WINDOWS_HOST = r"""
+if (Test-Path -LiteralPath ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory() + 'csc.exe')) { 'csc' }
+'done'
+"""
+
 WINDOWS_TOOLS = r"""
 function Find-Program($name) {
     (Get-Command -Name $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
@@ -460,9 +470,7 @@ foreach ($name in 'soffice','libreoffice','pdfinfo','pdftoppm','mutool') {
 foreach ($root in 'C:\Program Files','C:\Program Files (x86)') {
     if (Test-Path -LiteralPath "$root\LibreOffice\program\soffice.com" -PathType Leaf) { 'soffice' }
 }
-if (Test-Path -LiteralPath ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory() + 'csc.exe')) { 'csc' }
-'done'
-"""
+""" + WINDOWS_HOST
 
 WSL_TOOLS = r"""
 for name in python3 git rg node; do
@@ -490,7 +498,7 @@ def probe_tools(command):
     return tools
 
 
-def report_tools(tools, windows):
+def report_tools(tools, windows, host_only=False):
     """Report only the features affected in this environment."""
     missing = []
 
@@ -503,6 +511,13 @@ def report_tools(tools, windows):
         if windows:
             print(f"         {win_hint}")
         missing.append(package)
+
+    if windows:
+        print("  [OK] Windows PowerShell")
+        report("C# 编译器 (csc.exe)", "csc" in tools, "无法编译剪贴板工具",
+               "仍可使用已编译的工具或 PowerShell。", None)
+        if host_only:
+            return bool(missing)
 
     version = tools.get("python" if windows else "python3")
     python_ok = version and tuple(map(int, version.split("."))) >= (3, 9)
@@ -529,55 +544,63 @@ def report_tools(tools, windows):
     report(pdf or "Poppler 或 MuPDF", pdf,
            "PDF 和 Office 文档的分页预览不可用",
            "将 Poppler 的 pdfinfo 和 pdftoppm 或 MuPDF 的 mutool 加入 PATH。", "poppler-utils")
-    if windows:
-        report("C# 编译器 (csc.exe)", "csc" in tools, "无法编译剪贴板工具",
-               "仍可使用已编译的工具或 PowerShell。", None)
-    elif missing:
+    if not windows and missing:
         print("  Ubuntu / Debian 可按需安装以下软件包")
         print("    sudo apt install " + " ".join(missing))
     return bool(missing)
 
 
-def check_dependencies(app):
-    print("正在检查系统环境…")
+def check_wsl_tools(distro):
+    # Use the same default user and PATH from either installer entry point.
+    # An activated virtual environment in the caller may shadow system tools.
+    current = os.environ.get("WSL_DISTRO_NAME") if os.name != "nt" else None
+    target = distro or current
+    print(f"WSL · {target or '默认发行版'}")
+    selection = ["--distribution", target] if target else []
+    shell = ["sh", "-c", WSL_TOOLS]
+    commands = [["wsl.exe", *selection, "--exec", *shell]]
+    if current and current.casefold() == target.casefold():
+        commands.append(shell)
+    for command in commands:
+        try:
+            tools = probe_tools(command)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            continue
+        if command == shell:
+            print("  无法通过 wsl.exe 检查，已改用当前终端的 PATH。")
+        return report_tools(tools, windows=False)
+    print("  [未检查] 无法检测 WSL 工具，请确认该发行版可用。")
+    return True
+
+
+def check_dependencies(app, *, all_envs=False):
+    print("正在检测 Herdr 运行环境…")
     print(f"[OK] 安装器使用 Python {sys.version.split()[0]}")
     require_herdr(app)
     print(f"[OK] Herdr Desktop 配置 {app}")
-    print("Windows")
     try:
-        tools = probe_tools(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_TOOLS])
-        warnings = report_tools(tools, windows=True)
+        distro = selected_wsl(app)
+    except (OSError, ValueError):
+        print("[未检查] 无法从 Herdr 的 settings.json 读取运行模式，请检查配置。")
+        if not all_envs:
+            return True
+        distro = None
+    else:
+        print(f"[OK] 当前模式 WSL（{distro}）" if distro else "[OK] 当前模式 Windows")
+
+    host_only = bool(distro) and not all_envs
+    print("Windows 宿主组件" if host_only else "Windows")
+    script = WINDOWS_HOST if host_only else WINDOWS_TOOLS
+    try:
+        tools = probe_tools(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script])
     except (OSError, subprocess.SubprocessError, ValueError):
         print("  [未检查] 无法检测 Windows 工具，请检查 powershell.exe 是否可用。")
         warnings = True
-
-    try:
-        if os.name == "nt":
-            distro = selected_wsl(app)
-            if not distro:
-                return warnings
-            prefix = ["wsl.exe", "--distribution", distro, "--exec"]
-        else:
-            distro = os.environ.get("WSL_DISTRO_NAME", "当前发行版")
-            prefix = []
-        print(f"WSL · {distro}")
-        tools = probe_tools([*prefix, "sh", "-c", WSL_TOOLS])
-        return report_tools(tools, windows=False) or warnings
-    except (OSError, subprocess.SubprocessError, ValueError):
-        print("  [未检查] 无法检测 WSL 工具，可在对应发行版运行 python3 install.py --check。")
-        return True
-
-
-def confirm_install():
-    while True:
-        try:
-            answer = input("是否继续安装？[Y/n] ").strip().lower()
-        except (EOFError, KeyboardInterrupt):
-            answer = "n"
-        if answer in ("", "y", "yes"):
-            return
-        if answer in ("n", "no"):
-            raise SystemExit("已取消安装，未写入任何文件。")
+    else:
+        warnings = report_tools(tools, windows=True, host_only=host_only)
+    if distro or all_envs:
+        warnings = check_wsl_tools(distro) or warnings
+    return warnings
 
 
 def install(app, upgrade=False):
@@ -641,18 +664,22 @@ def install(app, upgrade=False):
     if upgrade:
         print(f"已更新 Loopy 到 {app}。" if changes else "Loopy 已是当前版本。")
     else:
-        print(f"已安装到 {app}，打开 Herdr 后切换到 loopy 布局即可。")
+        print(f"已将 {len(MODS)} 个插件、主题、字体和布局安装到 {app}，打开 Herdr 后切换到 loopy 布局即可。")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="安装 Loopy 到 Windows 版 Herdr Desktop")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--check", action="store_true", help="仅检查系统依赖，不安装或修改配置")
+    mode.add_argument("--check", action="store_true", help="仅检查 Herdr 当前模式的依赖，不安装或修改配置")
     mode.add_argument("--pi", action="store_true", help="仅安装或更新当前环境的 Pi 时间轴扩展")
     mode.add_argument("--font", action="store_true", help="仅给已有的 Loopy 布局安装 Lark Plus 字体和开关")
     mode.add_argument("--upgrade", action="store_true", help="增量更新 Loopy 和 Pi 时间轴扩展，保留快捷键与个人设置")
-    parser.add_argument("-y", "--yes", action="store_true", help="缺少可选工具时直接继续，仍检查必需项")
+    parser.add_argument("--all", action="store_true", help="配合 --check 检查 Windows 和 WSL 两个环境")
+    # Older unattended installs may still pass this flag.
+    parser.add_argument("-y", "--yes", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.all and not args.check:
+        parser.error("--all 只能与 --check 一起使用")
     try:
         if args.font:
             install_font(herdr_home())
@@ -665,7 +692,7 @@ def main(argv=None):
             if sys.version_info < (3, 9):
                 raise SystemExit(f"当前 Python {sys.version.split()[0]} 版本过低，请使用 Python 3.9 或更高版本。")
             app = herdr_home()
-            warnings = check_dependencies(app)
+            warnings = check_dependencies(app, all_envs=args.all)
             if warnings:
                 print("如已安装相关工具，请检查对应环境的 PATH。")
             if args.check:
@@ -673,8 +700,7 @@ def main(argv=None):
                 return
             if warnings:
                 print("以上提示不影响 Loopy 安装，可稍后按需补装。")
-                if not args.yes and sys.stdin and sys.stdin.isatty():
-                    confirm_install()
+            print("正在更新 Loopy…" if args.upgrade else "正在安装 Loopy…")
             install(app, upgrade=args.upgrade)
             sync_pi_profiles(app)
     except (OSError, subprocess.SubprocessError, ValueError) as error:

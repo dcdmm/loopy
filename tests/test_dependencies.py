@@ -1,7 +1,7 @@
 """Installer checks in temporary profiles, without starting Windows or WSL."""
 import io
 import subprocess
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -23,13 +23,13 @@ class DependencyTests(HerdrProfile):
         self.output = io.StringIO()
         enter(redirect_stdout(self.output))
         enter(patch.object(installer, "herdr_home", return_value=self.app))
-        enter(patch.object(installer, "os", SimpleNamespace(name="nt")))
+        enter(patch.object(installer, "os", SimpleNamespace(name="nt", environ={})))
         self.commands = enter(patch.object(subprocess, "check_output", return_value=WINDOWS))
         self.install = enter(patch.object(installer, "install"))
         self.sync = enter(patch.object(installer, "sync_pi_profiles"))
         self.stdin = enter(patch.object(installer.sys, "stdin"))
         self.stdin.isatty.return_value = True
-        self.prompt = enter(patch("builtins.input", return_value=""))
+        self.prompt = enter(patch("builtins.input", side_effect=AssertionError("unexpected prompt")))
 
     def test_windows_only_does_not_start_an_unselected_wsl_or_prompt_when_complete(self):
         installer.main([])
@@ -45,11 +45,18 @@ class DependencyTests(HerdrProfile):
 
     def test_check_uses_selected_distro_and_never_installs_or_prompts(self):
         (self.app / "settings.json").write_text('{"wsl":"Ubuntu Dev"}', encoding="utf-8-sig")
-        self.commands.side_effect = [WINDOWS.replace("rg ripgrep 14.1.0\n", ""), WSL]
+        self.commands.side_effect = ["csc\ndone\n", WSL]
         installer.main(["--check"])
         host, guest = self.output.getvalue().split("WSL · Ubuntu Dev")
-        self.assertIn("全文搜索", host)
-        self.assertIn("winget install BurntSushi.ripgrep.MSVC", host)
+        self.assertIn("当前模式 WSL（Ubuntu Dev）", host)
+        self.assertIn("Windows PowerShell", host)
+        self.assertIn("csc.exe", host)
+        for unrelated in ("全文搜索", "winget", "Git", "Node.js", "LibreOffice", "会话历史"):
+            self.assertNotIn(unrelated, host)
+        script = self.commands.call_args_list[0].args[0][-1]
+        self.assertIn("csc.exe", script)
+        for command in ("git", "rg.exe", "node", "python.exe", "soffice"):
+            self.assertNotIn(command, script)
         self.assertIn("ripgrep (rg) 13.0.0", guest)
         self.assertNotIn("sudo apt", guest)
         cmd = self.commands.call_args.args[0]
@@ -60,12 +67,63 @@ class DependencyTests(HerdrProfile):
         self.install.assert_not_called()
         self.sync.assert_not_called()
 
-    def test_current_wsl_and_windows_report_separate_missing_tools(self):
+    def test_from_wsl_native_mode_only_checks_windows(self):
+        installer.os.name = "posix"
+        installer.os.environ = {"WSL_DISTRO_NAME": "Current"}
+        (self.app / "settings.json").write_text('{"wsl":null}')
+        self.commands.return_value = WINDOWS.replace("rg ripgrep 14.1.0\n", "")
+        installer.main(["--upgrade"])
+        self.assertEqual(self.commands.call_count, 1)
+        self.assertEqual(self.commands.call_args.args[0][0], "powershell.exe")
+        self.assertIn("当前模式 Windows", self.output.getvalue())
+        self.assertIn("winget install BurntSushi.ripgrep.MSVC", self.output.getvalue())
+        self.assertNotIn("WSL ·", self.output.getvalue())
+        self.install.assert_called_once_with(self.app, upgrade=True)
+
+    def test_from_wsl_targets_the_configured_distro_even_if_different(self):
         installer.os.name = "posix"
         installer.os.environ = {"WSL_DISTRO_NAME": "Current"}
         (self.app / "settings.json").write_text('{"wsl":"Other"}')
-        self.commands.side_effect = ["python 3.8\nsh\ndone\n", "python3 Python 3.9.0\nffmpeg\npdfinfo\nsoffice\ndone\n"]
+        self.commands.side_effect = ["csc\ndone\n", WSL]
+        installer.main([])
+        cmd = self.commands.call_args.args[0]
+        self.assertEqual(cmd[:4], ["wsl.exe", "--distribution", "Other", "--exec"])
+        self.assertIn("WSL · Other", self.output.getvalue())
+        self.install.assert_called_once_with(self.app, upgrade=False)
+
+    def test_matching_wsl_uses_the_same_path_as_a_windows_launch(self):
+        installer.os.name = "posix"
+        installer.os.environ = {"WSL_DISTRO_NAME": "Ubuntu"}
+        (self.app / "settings.json").write_text('{"wsl":"ubuntu"}')
+        self.commands.side_effect = ["done\n", WSL.replace("rg ripgrep 13.0.0\n", "")]
         installer.main(["--check"])
+        self.assertEqual(self.commands.call_args.args[0][:4], ["wsl.exe", "--distribution", "ubuntu", "--exec"])
+        text = self.output.getvalue()
+        self.assertIn("剪贴板", text)
+        self.assertIn("sudo apt install ripgrep", text)
+        self.assertNotIn("winget", text)
+
+    def test_local_shell_fallback_is_limited_to_the_selected_distribution(self):
+        installer.os.name = "posix"
+        installer.os.environ = {"WSL_DISTRO_NAME": "Ubuntu"}
+        (self.app / "settings.json").write_text('{"wsl":"ubuntu"}')
+        self.commands.side_effect = ["csc\ndone\n", FileNotFoundError("wsl.exe"), WSL]
+        installer.main(["--check"])
+        self.assertEqual(self.commands.call_args.args[0][0], "sh")
+        self.assertIn("当前终端的 PATH", self.output.getvalue())
+        self.assertIn("ripgrep (rg) 13.0.0", self.output.getvalue())
+
+        (self.app / "settings.json").write_text('{"wsl":"Other"}')
+        self.commands.side_effect = ["csc\ndone\n", FileNotFoundError("wsl.exe")]
+        installer.main(["--check"])
+        self.assertEqual(self.commands.call_args.args[0][:3], ["wsl.exe", "--distribution", "Other"])
+        self.assertIn("[未检查]", self.output.getvalue())
+
+    def test_check_all_in_native_mode_uses_current_wsl_and_reports_separate_tools(self):
+        installer.os.name = "posix"
+        installer.os.environ = {"WSL_DISTRO_NAME": "Current"}
+        self.commands.side_effect = ["python 3.8\nsh\ndone\n", "python3 Python 3.9.0\nffmpeg\npdfinfo\nsoffice\ndone\n"]
+        installer.main(["--check", "--all"])
         host, guest = self.output.getvalue().split("WSL · Current")
         self.assertIn("Python 3.8", host)
         self.assertIn("Python 3.9+", host)
@@ -76,7 +134,39 @@ class DependencyTests(HerdrProfile):
         self.assertIn("ffprobe", guest)
         self.assertIn("sudo apt install git ripgrep nodejs ffmpeg poppler-utils", guest)
         self.assertNotIn("winget", guest)
-        self.assertEqual(self.commands.call_args.args[0][0], "sh")
+        self.assertEqual(self.commands.call_args.args[0][:3], ["wsl.exe", "--distribution", "Current"])
+        self.install.assert_not_called()
+        self.sync.assert_not_called()
+
+    def test_check_all_from_windows_checks_default_wsl_if_none_selected(self):
+        self.commands.side_effect = [WINDOWS, FileNotFoundError("wsl.exe")]
+        installer.main(["--check", "--all"])
+        self.assertEqual(self.commands.call_args.args[0][:4], ["wsl.exe", "--exec", "sh", "-c"])
+        self.assertIn("[未检查]", self.output.getvalue())
+        self.assertNotIn("sudo apt", self.output.getvalue())
+        self.install.assert_not_called()
+        self.sync.assert_not_called()
+
+    def test_check_all_in_wsl_mode_checks_both_windows_tools_and_selected_distro(self):
+        (self.app / "settings.json").write_text('{"wsl":"Ubuntu"}')
+        self.commands.side_effect = [WINDOWS.replace("rg ripgrep 14.1.0\n", ""), WSL]
+        installer.main(["--check", "--all"])
+        self.assertIn("git.exe", self.commands.call_args_list[0].args[0][-1])
+        self.assertEqual(self.commands.call_args.args[0][:3], ["wsl.exe", "--distribution", "Ubuntu"])
+        host, guest = self.output.getvalue().split("WSL · Ubuntu")
+        self.assertIn("winget install BurntSushi.ripgrep.MSVC", host)
+        self.assertIn("ripgrep (rg) 13.0.0", guest)
+        self.install.assert_not_called()
+        self.sync.assert_not_called()
+
+    def test_all_alone_or_with_write_modes_never_starts_installation(self):
+        for mode in ([], ["--upgrade"], ["--font"], ["--pi"]):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exit_code:
+                installer.main([*mode, "--all"])
+            self.assertEqual(exit_code.exception.code, 2)
+        self.commands.assert_not_called()
+        self.install.assert_not_called()
+        self.sync.assert_not_called()
 
     def test_missing_required_items_stop_even_with_yes(self):
         with patch.object(installer.sys, "version_info", (3, 8, 10)), self.assertRaisesRegex(SystemExit, "3.9"):
@@ -89,23 +179,21 @@ class DependencyTests(HerdrProfile):
         self.install.assert_not_called()
         self.sync.assert_not_called()
 
-    def test_no_or_interrupted_input_stops_before_herdr_and_pi_writes(self):
-        self.commands.return_value = "done\n"
-        self.prompt.side_effect = ["N", EOFError, KeyboardInterrupt]
-        for _ in range(3):
-            with self.assertRaisesRegex(SystemExit, "已取消"):
-                installer.main([])
-        self.install.assert_not_called()
-        self.sync.assert_not_called()
+    def test_invalid_settings_do_not_guess_mode_or_block_install(self):
+        (self.app / "settings.json").write_text('{"wsl":')
+        installer.main([])
+        self.assertIn("[未检查]", self.output.getvalue())
+        self.assertNotIn("当前模式 Windows", self.output.getvalue())
+        self.commands.assert_not_called()
+        self.install.assert_called_once()
 
-    def test_default_accepts_warnings_and_unattended_modes_do_not_prompt(self):
+    def test_warnings_never_prompt_even_on_an_interactive_terminal(self):
         self.commands.return_value = "done\n"
         installer.main(["--upgrade"])
         self.install.assert_called_once_with(self.app, upgrade=True)
         installer.main(["-y"])
-        self.stdin.isatty.return_value = False
         installer.main([])
-        self.prompt.assert_called_once()
+        self.prompt.assert_not_called()
         self.assertEqual(self.commands.call_count, 3)
         self.assertEqual(self.sync.call_count, 3)
 
