@@ -54,7 +54,9 @@
 </details>
 
 <details>
-<summary><strong>编辑与预览</strong> · 快速打开、查找替换、分屏、Markdown、粘贴截图、CSV</summary>
+<summary><strong>编辑与预览</strong> · 快速打开、查找替换、分屏、PDF、Markdown、粘贴截图、CSV</summary>
+
+在文件树单击 **PDF**，可连续滚动、点击缩略图跳页或缩放。Windows x64 和 WSL 共用内置 PDFium，无需另装 PDF 工具。
 
 | 快速打开 | 文件内替换 |
 | :---: | :---: |

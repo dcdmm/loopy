@@ -2285,13 +2285,22 @@ export default class FileEditor extends View {
   // queue after each render so jumping far ahead never queues the intervening pages.
   requestPages(d, wanted, cx) {
     const m = d.media;
+    const moved = m.wanted.length !== wanted.length || wanted.some((key, i) => key !== m.wanted[i]);
     m.wanted = wanted;
-    if (m.loading || !wanted.some(key => !m.cache.has(key))) return;
+    if (m.loading || (!moved && wanted.every(key => m.cache.has(key)))) return;
     m.loading = true;
     cx.spawn(async cx => {
-      await step(cx);
       try {
+        await step(cx);
         while (this.docs.includes(d) && d.media === m && this.shown(d)) {
+          // A jump to an already-rendered page still needs eviction. Keep
+          // the visible strip, one full-size neighbour per side and small thumbnails.
+          for (const [k, item] of m.cache) {
+            if (k === d.page || m.wanted.includes(k) || (!item.asset && !item.failed)) continue;
+            if (Math.abs(Math.abs(k) - m.page) <= (k > 0 ? 1 : 10)) continue;
+            m.cache.delete(k);
+            if (item.file) previews.removePage(item.file);
+          }
           const key = m.wanted.find(k => !m.cache.has(k));
           if (!key) break;
           try { await previews.pageImage(m, Math.abs(key), key < 0); }
@@ -2305,12 +2314,6 @@ export default class FileEditor extends View {
           }
           cx.notify();
           if (current !== m) break;
-          for (const [k, item] of m.cache) {
-            if (k === d.page || m.wanted.includes(k) || (!item.asset && !item.failed)) continue;
-            if (Math.abs(Math.abs(k) - m.page) <= (k > 0 ? 2 : 10)) continue;
-            m.cache.delete(k);
-            if (item.file) previews.removePage(item.file);
-          }
         }
       } finally { m.loading = false; }
     });
@@ -2440,8 +2443,10 @@ export default class FileEditor extends View {
     }
     if (d.kind === "image" && media && mediaZoom.dimensions(d.kind, media).downsampled)
       items.push([`Preview ${media.displayWidth} × ${media.displayHeight} px`, "Downsampled to 2400 px max"]);
-    if (media?.pages && media.width && media.height)
-      items.push([`Preview ${media.width} × ${media.height} px`, "Rendered PDF page (1800 px on its long edge)"]);
+    if (media?.pages && media.width && media.height) {
+      const renderer = { pdfium: "PDFium", poppler: "Poppler", mutool: "MuPDF" }[media.renderer];
+      items.push([`Preview ${media.width} × ${media.height} px`, `${renderer || "PDF"} · 1800 px on the long edge`]);
+    }
     if ((d.kind === "csv" || d.kind === "sheet") && d.csv) items.push([`${d.csv.rowCount.toLocaleString()} rows × ${d.csv.columns.toLocaleString()} cols`]);
     if (d.saving) items.push(["Saving…"]);
     else if (d.dirty || d.csvEdit?.changed) items.push(["Unsaved"]);

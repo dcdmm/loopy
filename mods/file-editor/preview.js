@@ -6,7 +6,7 @@ import { appHome, exec, home, settings, window as app } from "herdr";
 import { sh } from "./sh.js";
 import { hostPath, nativeSnapshot, windowsImage } from "./windows-image.js";
 import { ImageCache } from "./image-cache.js";
-import { documentPreview, renderPage, forgetTools } from "./documents.js";
+import { documentPreview, renderPage, forgetTools, nativePdfSnapshot } from "./documents.js";
 import { exists, mkdir, readdir, rmdir, unlink, writeFile } from "fs/promises";
 
 const MAX_BYTES = 50 * 1024 * 1024;
@@ -78,6 +78,10 @@ async function checked(command, args, options, run = exec) {
 const helper = () => appHome() + "/mods/file-editor/image-snapshot.py";
 export async function stamp(path, on, run = exec) {
   const native = !on && windows() && !path.startsWith("/");
+  if (native && format(path) === "pdf" && run === exec && !settings()?.wsl) {
+    const info = await nativePdfSnapshot(path);
+    if (info !== undefined) return info;
+  }
   if (native && RASTER.test(path) && run === exec) {
     const snapshot = await nativeSnapshot(helper(), path, null, null, run, MAX_BYTES);
     if (snapshot) return snapshot.info;
@@ -152,10 +156,11 @@ export async function directory(run = exec) {
 export async function discard(dir) {
   if (!dir) return;
   if (windows()) {
-    // Most image tabs leave just one asset, or an empty directory on error.
-    // Only more complex caches need recursive cleanup through PowerShell.
+    // A PDF cache contains the staged copy and the remaining pages. Avoid
+    // starting PowerShell for every PDF tab close or failed preview.
     try {
-      await Promise.all(["image.png", "image.jpg", "source"].map(name => removePage(dir + "/" + name)));
+      const files = await readdir(dir);
+      await Promise.all(files.map(name => removePage(dir + "/" + name)));
       await rmdir(dir);
       return;
     } catch {
@@ -192,6 +197,28 @@ export function prune() {
 // keeping binary bytes out of Herdr's text API.
 async function stage(path, on, info, destination) {
   if (info.size > MAX_BYTES) throw new Error("This file exceeds the 50 MiB preview limit");
+  if (windows() && !on && format(path) === "pdf") {
+    if (path.startsWith("/")) {
+      // Keep the original filename entirely on Linux. Check both ends of
+      // the copy in one call, including paths Windows cannot represent.
+      const copy = FILE_STAMP + `
+set -e
+dest=$(wslpath -u "$2")
+[ "$(file_stamp "$1")" = "$3" ] || exit 17
+head -c "$4" -- "$1" > "$dest"
+[ "$(stat -c %s -- "$dest")" = "$5" ] && [ "$(file_stamp "$1")" = "$3" ] || exit 17`;
+      const r = await exec("sh", ["-c", copy, "loopy-pdf-copy", path, hostPath(destination), info.key,
+        String(info.size + 1), String(info.size)], { timeout: 10000 });
+      if (r.code === 17) throw new Error("The file changed while copying. Try again.");
+      if (r.code !== 0) throw new Error("Could not copy the PDF to the preview cache");
+      return;
+    }
+    const copy = await nativePdfSnapshot(path, destination);
+    if (copy !== undefined) {
+      if (copy?.key !== info.key) throw new Error("The file changed while copying. Try again.");
+      return;
+    }
+  }
   const script = `set -e
 if [ -z "$1" ]; then
   exec head -c "$4" "$2" > "$3"
@@ -335,7 +362,7 @@ fi`;
 
 export function retryTools() { forgetTools(); }
 
-async function pdfPage(media, requested) {
+async function pdfPage(media, requested = 1) {
   const page = Math.max(1, Math.min(media.pages, requested));
   if (media.cache.get(page)?.failed) media.cache.delete(page);
   const rendered = await pageImage(media, page);
@@ -352,8 +379,8 @@ export async function pageImage(media, page, thumb = false) {
   const file = prefix + ".png";
   const job = (async () => {
     try {
-      await renderPage(media, page, prefix, thumb ? 160 : 1800);
-      const result = { file, asset: asset(file), ...await pngSize(file) };
+      const dimensions = await renderPage(media, page, prefix, thumb ? 160 : 1800);
+      const result = { file, asset: asset(file), ...(dimensions ?? await pngSize(file)) };
       cache.set(key, result);
       return result;
     } catch (e) {

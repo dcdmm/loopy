@@ -206,8 +206,10 @@ class DependencyTests(HerdrProfile):
         self.assertIn("PowerShell", host)
         self.assertIn("[OK] Python 3.9.0", guest)
         self.assertIn("ffprobe", guest)
-        self.assertIn("sudo apt install git ripgrep nodejs ffmpeg poppler-utils", guest)
-        self.assertIn("PDF 分页预览不可用", guest)
+        self.assertIn("sudo apt install git ripgrep nodejs ffmpeg", guest)
+        self.assertIn("内置 PDFium", host)
+        self.assertNotIn("poppler-utils", guest)
+        self.assertNotIn("PDF 分页预览不可用", guest)
         self.assertNotIn("office", self.output.getvalue().lower())
         for call in self.commands.call_args_list:
             self.assertNotIn("office", call.args[0][-1].lower())

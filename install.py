@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import re
@@ -10,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 
@@ -29,6 +31,9 @@ MANIFEST = ".loopy-files.json"
 LOOPY_SETTINGS = "loopy/settings.json"
 CLIPBOARD_SOURCE = "mods/file-explorer/clipboard.cs"
 CLIPBOARD_EXE = "loopy/clipboard.exe"
+PDF_EXE = "loopy/pdf/loopy-pdf.exe"
+PDF_DLL = "loopy/pdf/pdfium.dll"
+PDF_ARCHIVE_SHA256 = "f3d5a488f4da559f493830782822511cdd80f356eccd7f92eaf0faab477bcea0"
 DEFAULT_EXCLUDES = {f"**/{name}": True for name in ("__pycache__", ".idea", ".ipynb_checkpoints", "out", "target")}
 DEFAULT_TRASH = {"autoClean": True, "retentionDays": 30, "maxSizeGB": 5, "intervalDays": 1}
 FONT_FILES = {
@@ -102,7 +107,7 @@ def check_path(path, directory=False):
 def digest(path, data):
     # The Windows and WSL checkouts may use different endings for text assets.
     # Bash needs LF. Compare executables, user data and the manifest byte for byte.
-    if path.suffix not in (".bash", ".exe") and path.name not in (
+    if path.suffix not in (".bash", ".exe", ".dll") and path.name not in (
             "keys.json", "keys.json.bak-loopy", "settings.json", MANIFEST):
         data = data.replace(b"\r\n", b"\n")
     return hashlib.sha256(data).hexdigest()
@@ -148,7 +153,7 @@ def publish(app, changes):
                     raise SystemExit(f"备份时发现本机文件已变化，请重试。{name}")
             # DrvFS with Linux metadata creates the staged EXE as a data file.
             # Change only the verified staging copy, preserving private modes.
-            if name == CLIPBOARD_EXE and os.name != "nt" and not dest.stat().st_mode & stat.S_IXUSR:
+            if name in (CLIPBOARD_EXE, PDF_EXE) and os.name != "nt" and not dest.stat().st_mode & stat.S_IXUSR:
                 mode = (saved if old is not None else dest).stat().st_mode & 0o777
                 dest.chmod(mode | stat.S_IXUSR)
         for name, (_, old, new) in changes.items():
@@ -163,7 +168,7 @@ def publish(app, changes):
             # Record intent first. An interrupt can arrive immediately after
             # replace succeeds, before the next Python statement runs.
             published.append((name, old, new))
-            create_only = old is None and name in (PI_TARGET, CLIPBOARD_EXE)
+            create_only = old is None and name in (PI_TARGET, CLIPBOARD_EXE, PDF_EXE, PDF_DLL)
             if create_only and os.name == "nt":
                 # Windows rename refuses an existing destination, including
                 # on WSL shares where hard links may be unavailable.
@@ -251,6 +256,35 @@ def fonts():
         if not check_path(source) or font_digest(source) != expected:
             raise SystemExit(f"字体包缺失或损坏，请重新下载完整仓库。{name}")
         yield "fonts/" + name, source, expected
+
+
+def pdf_files():
+    """Verify the offline release before reading any members. Publish via the normal transaction."""
+    source = ROOT / "tools/pdf/windows-x64.zip"
+    data = source.read_bytes() if check_path(source) else b""
+    if hashlib.sha256(data).hexdigest() != PDF_ARCHIVE_SHA256:
+        raise SystemExit("PDFium 预览包缺失或损坏，请重新下载完整仓库。")
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for member in archive.namelist():
+            if not re.fullmatch(r"(?:licenses/)?[A-Za-z0-9][A-Za-z0-9_.-]*", member):
+                raise SystemExit("PDFium 预览包中的路径无效。")
+            name = "loopy/pdf/" + member
+            content = archive.read(member)
+            yield name, content, digest(Path(name), content)
+
+
+def pdf_installed(app):
+    # The editor also needs a matching record before it will launch the helper.
+    if not check_path(app / MANIFEST):
+        return False
+    try:
+        record = json.loads((app / MANIFEST).read_bytes())
+    except ValueError:
+        return False
+    files = record.get("files") if isinstance(record, dict) else None
+    return isinstance(files, dict) and all(
+        files.get(name) == expected == installed(app, name)
+        for name, _, expected in pdf_files() if name in (PDF_EXE, PDF_DLL))
 
 
 def compile_clipboard(app, expected=None):
@@ -417,6 +451,7 @@ def bundle():
     for name in ("themes/loopy-monokai.json", "layouts/loopy.json"):
         yield name, ROOT / name, fingerprint(ROOT / name)
     yield from fonts()
+    yield from pdf_files()
 
 
 def require_herdr(app):
@@ -550,10 +585,10 @@ def report_tools(tools, windows, host_only=False):
     if not windows:
         report("FFmpeg (ffmpeg + ffprobe)", {"ffmpeg", "ffprobe"} <= tools.keys(),
                "WSL 图片预览将使用备用方式", None, "ffmpeg")
-    pdf = "Poppler" if {"pdfinfo", "pdftoppm"} <= tools.keys() else "MuPDF" if "mutool" in tools else None
-    report(pdf or "Poppler 或 MuPDF", pdf,
-           "PDF 分页预览不可用",
-           "将 Poppler 的 pdfinfo 和 pdftoppm 或 MuPDF 的 mutool 加入 PATH。", "poppler-utils")
+    if {"pdfinfo", "pdftoppm"} <= tools.keys():
+        print("  [备用] Poppler")
+    elif "mutool" in tools:
+        print("  [备用] MuPDF")
     if not windows and missing:
         print("  Ubuntu / Debian 可按需安装以下软件包")
         print("    sudo apt install " + " ".join(missing))
@@ -583,11 +618,18 @@ def check_wsl_tools(distro):
     return True
 
 
-def check_dependencies(app, *, all_envs=False):
+def check_dependencies(app, *, all_envs=False, check_only=False):
     print("正在检测 Herdr 运行环境…")
     print(f"[OK] 安装器使用 Python {sys.version.split()[0]}")
     require_herdr(app)
     print(f"[OK] Herdr Desktop 配置 {app}")
+    if check_only:
+        if pdf_installed(app):
+            print("[OK] 内置 PDFium（Windows x64 和 WSL 共用）")
+        else:
+            print("[提示] 未找到匹配的内置 PDFium，安装或更新 Loopy 可补齐预览组件。")
+    else:
+        print("[内置] PDFium 随 Loopy 安装，Windows x64 和 WSL 共用。")
     try:
         distro = selected_wsl(app)
     except (OSError, ValueError):
@@ -645,6 +687,8 @@ def install(app, upgrade=False):
         inventory[name] = new
         old = installed(app, name)
         if new == old:
+            if name == PDF_EXE and os.name != "nt" and not (app / name).lstat().st_mode & stat.S_IXUSR:
+                changes[name] = (source, old, new)
             continue
         known = legacy.get("NOTICE" if name.endswith("/NOTICE") else name, ())
         if old is not None and old != previous.get(name) and old not in known:
@@ -702,7 +746,7 @@ def main(argv=None):
             if sys.version_info < (3, 9):
                 raise SystemExit(f"当前 Python {sys.version.split()[0]} 版本过低，请使用 Python 3.9 或更高版本。")
             app = herdr_home()
-            warnings = check_dependencies(app, all_envs=args.all)
+            warnings = check_dependencies(app, all_envs=args.all, check_only=args.check)
             if warnings:
                 print("如已安装相关工具，请检查对应环境的 PATH。")
             if args.check:

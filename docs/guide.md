@@ -108,6 +108,8 @@ WSL 下，Loopy 顶部 **+** 和右键菜单支持加速启动 Bash 和常用 Ag
 - 单击预览，双击保留标签。停止输入 1 秒后自动保存，`Ctrl + S` 立即保存。`Alt + Shift + F` 切换项目搜索，`Ctrl + Shift + L` 切换布局。
 - 搜索面板右上角的漏斗可设置文件范围。折叠后筛选仍生效，点范围摘要旁的 `×` 清除筛选。
 - 在 Files 中单击图片预览，按 `+`、`-` 缩放，`0` 适应窗口。SVG 可切换到 Edit，动图只显示首帧。常用 PNG 和 JPEG 可直接预览，Windows 自动使用已有的 Python 3，WSL 使用已有的 FFmpeg 工具。缺少工具时自动回退。
+- 在 Files 中单击 **PDF** 可只读预览 50 MiB 以内的文件。滚轮连续翻页，**Pages** 切换缩略图，点击缩略图可跳页。`Ctrl + 滚轮` 或 `+`、`-` 缩放，`0` 适应窗口。将鼠标悬停在底部的预览尺寸上可查看渲染引擎。
+- Windows x64 和 WSL 共用随 Loopy 安装的 PDFium。WSL 需能启动 Windows 程序。预览在本机按页生成，原文件保持不变。内置引擎无法打开时会尝试当前环境已有的 Poppler 或 MuPDF。需要密码的 PDF 可用 **Open externally** 打开。
 - `Ctrl + F` 在文件内查找。`Ctrl + Shift + P` 搜索 `Toggle Line Wrap` 切换换行。与编辑器或 Git 并排时，鼠标移到终端上边缘可显示分屏按钮。
 
 ### 文件操作

@@ -44,6 +44,12 @@ Copyright (c) 2025 Material Extensions, licensed under the MIT License.
 See mods/better-icons/LICENSE-material-icon-theme.txt.
 https://github.com/material-extensions/vscode-material-icon-theme
 
+The Windows x64 PDF preview uses PDFium 161.0.8218.0 (without V8 or XFA)
+from bblanchon/pdfium-binaries. The Loopy renderer includes the Go runtime
+and standard library. The distribution and third-party license texts are
+in LICENSE and licenses/ inside tools/pdf/windows-x64.zip, installed in loopy/pdf/.
+https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium/8218
+
 Loopy Lark Plus SC (Regular and Bold) combines Inconsolata, Noto Serif SC,
 Noto Sans SC and Sarasa Mono SC with adjusted terminal metrics and hinting.
 The fonts are licensed under the SIL Open Font License, version 1.1.

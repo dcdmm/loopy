@@ -1,0 +1,113 @@
+"""Exercise the verified offline PDF release in a disposable Herdr profile."""
+import hashlib
+import json
+import os
+import stat
+import struct
+import subprocess
+import unittest
+from unittest.mock import patch
+
+from test_install import HerdrProfile, installer
+
+
+class PdfInstallTests(HerdrProfile):
+    def setUp(self):
+        super().setUp()
+        self.exe = self.app / installer.PDF_EXE
+        self.dll = self.app / installer.PDF_DLL
+        self.record = self.app / installer.MANIFEST
+
+    def publish(self, upgrade=False):
+        with patch.object(installer, "bundle", installer.pdf_files), \
+                patch.object(subprocess, "run", side_effect=AssertionError("unexpected build or download")):
+            installer.install(self.app, upgrade=upgrade)
+
+    def test_upgrade_adds_only_verified_binaries_and_their_licenses(self):
+        with patch.object(installer, "bundle", return_value=[]):
+            installer.install(self.app)
+        self.assertFalse(installer.pdf_installed(self.app))
+        self.publish(True)
+        self.assertTrue(installer.pdf_installed(self.app))
+        files = json.loads(self.record.read_bytes())["files"]
+        for file in (self.exe, self.dll):
+            data = file.read_bytes()
+            self.assertEqual(data[:2], b"MZ")
+            self.assertEqual(hashlib.sha256(data).hexdigest(), files[file.relative_to(self.app).as_posix()])
+        self.assertIn(files[installer.PDF_DLL], (installer.ROOT / "tools/pdf/render_windows.go").read_text())
+        for name in ("LICENSE", "licenses/pdfium.txt", "licenses/go.txt", "licenses/rust-library.html"):
+            self.assertIn("loopy/pdf/" + name, files)
+        self.assertIn("pdf_enable_v8 = false", (self.exe.parent / "args.gn").read_text())
+        modified = self.exe.stat().st_mtime_ns
+        self.publish(True)
+        self.assertEqual(self.exe.stat().st_mtime_ns, modified)
+
+    def test_wrong_archive_hash_is_rejected_before_writes(self):
+        with patch.object(installer, "PDF_ARCHIVE_SHA256", "0" * 64), self.assertRaisesRegex(SystemExit, "PDFium"):
+            self.publish()
+        self.assertFalse(self.record.exists())
+        self.assertFalse(self.exe.parent.exists())
+
+    def test_upgrade_does_not_replace_an_unknown_dll(self):
+        self.publish()
+        before = self.record.read_bytes()
+        self.dll.write_bytes(b"local\r\n")
+        self.assertFalse(installer.pdf_installed(self.app))
+        self.assertNotEqual(installer.fingerprint(self.dll), installer.digest(self.dll, b"local\n"))
+        with self.assertRaisesRegex(SystemExit, "pdfium.dll"):
+            self.publish(True)
+        self.assertEqual(self.record.read_bytes(), before)
+        self.assertEqual(self.dll.read_bytes(), b"local\r\n")
+
+    @unittest.skipIf(os.name == "nt", "WSL file modes")
+    def test_wsl_uses_an_executable_staging_copy_and_repairs_a_lost_execute_bit(self):
+        self.publish()
+        self.assertTrue(self.exe.stat().st_mode & stat.S_IXUSR)
+        self.exe.chmod(0o600)
+        self.publish(True)
+        self.assertEqual(stat.S_IMODE(self.exe.stat().st_mode), 0o700)
+
+    @unittest.skipUnless(os.name == "nt" or os.environ.get("LOOPY_TEST_WSL_PDF") == "1",
+                         "requires Windows or opt-in WSL interop")
+    def test_real_windows_renderer(self):
+        self.publish()
+        folder = self.app / "预览 [1] it's a file"
+        folder.mkdir()
+        original, source, image = folder / "测试.PDF", folder / "file.pdf", folder / "page-1.png"
+        pdf = b"%PDF-1.4\n"
+        offsets = []
+        for obj in (b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                    b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << >> >>"):
+            offsets.append(len(pdf))
+            pdf += b"%d 0 obj\n%s\nendobj\n" % (len(offsets), obj)
+        xref = len(pdf)
+        pdf += b"xref\n0 4\n0000000000 65535 f \n"
+        pdf += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+        pdf += b"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % xref
+        original.write_bytes(pdf)
+
+        def host(path):
+            if os.name == "nt":
+                return str(path)
+            return subprocess.check_output(["wslpath", "-w", path], text=True).strip()
+
+        def invoke(*args, code=0):
+            result = subprocess.run([self.exe, *args], capture_output=True, timeout=15, text=True)
+            self.assertEqual(result.returncode, code, result.stderr)
+            return result.stdout.strip()
+
+        before = invoke("--snapshot", host(original))
+        self.assertEqual(invoke("--snapshot", host(original), host(source)), before)
+        self.assertEqual(source.read_bytes(), pdf)
+        self.assertEqual(invoke(host(source)), "1")
+        self.assertEqual(invoke(host(source), "1", "160", host(image)), "160 80")
+        self.assertEqual(struct.unpack(">II", image.read_bytes()[16:24]), (160, 80))
+        image.unlink()
+        invoke(host(source), "2", "1800", host(image), code=2)
+        invoke(host(source), "1", "99999", host(image), code=2)
+        self.assertFalse(image.exists())
+        source.write_bytes(b"invalid")
+        invoke(host(source), code=13)
+        self.dll.write_bytes(b"invalid")
+        invoke(host(source), code=11)
+        self.assertEqual(original.read_bytes(), pdf)

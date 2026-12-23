@@ -69,7 +69,8 @@ class FilesSettingsTests(HerdrProfile):
         link = os.link
 
         def create_first(src, dest):
-            self.config.write_text("concurrent")
+            if dest == self.config:
+                self.config.write_text("concurrent")
             link(src, dest)
 
         with patch.object(os, "link", create_first), self.assertRaises(FileExistsError):
