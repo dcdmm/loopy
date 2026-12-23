@@ -646,7 +646,10 @@ test("delegation previews the exact direct or relayed supervisor prompt and neve
     const seen = [];
     const f = delegate(false, relay ? (...args) => { seen.push(args); return true; } : undefined);
     f.view.items.push({ name: "test", body: "quoted data" });
-    f.click("message-preview"); await f.settle(); f.paint();
+    f.click("message-preview"); f.paint();
+    assert.ok(f.labels.includes("Preparing preview…"));
+    assert.ok(!f.labels.includes("Sending…"));
+    await f.settle(); f.paint();
     const preview = f.view.preview.body;
     assert.ok(preview.endsWith("quoted data"));
     assert.ok(f.labels.includes(preview));
@@ -666,4 +669,41 @@ test("delegation previews the exact direct or relayed supervisor prompt and neve
   f.click("message-send"); await f.settle();
   assert.ok(f.cli.every(c => c[0] === "get"));
   assert.match(f.view.error, /changed/);
+});
+
+test("changing from a collected draft to Delegate keeps the material but clears every broadcast target", () => {
+  const f = dialog({ message: { attachments: [pathOnly] } });
+  f.click("message-to-t7");
+  f.type("verify this");
+  f.click("message-collapse");
+  const task = dialog({ draft: f.draft, message: { initiator: target } });
+  assert.ok(task.view.draft().includes(pathOnly.source));
+  assert.equal(task.state.text, "verify this");
+  assert.equal(task.view.selected.size, 0);
+  assert.equal(task.view.initiator.address, "t7");
+  assert.ok(!task.clicks.has("message-send"));
+});
+
+test("a collapsed draft cannot cross environments or retry an unconfirmed send", async () => {
+  const f = broadcast(id => {
+    if (id === "t1") throw Error();
+    if (id === "t2") return { code: 1, stderr: '{"error":{"kind":"blocked"}}' };
+  });
+  for (const i of [0, 1, 2]) f.toggle(i);
+  f.submit(); await f.settle(); f.paint();
+  f.click("message-collapse");
+  const resumed = dialog({ draft: f.draft, message: { resume: true }, terminals: f.terminals, cores: f.cores });
+  assert.ok(resumed.labels.includes("Retry"));
+  assert.ok(!resumed.clicks.has("message-to-t0") && !resumed.clicks.has("message-to-t1"));
+  resumed.submit(); await resumed.settle();
+  assert.deepEqual(resumed.cli.filter(a => a[0] === "send").map(a => a.at(-2)), ["t2"]);
+
+  const g = dialog({ message: { attachments: [quote] } });
+  g.type("private");
+  g.click("message-collapse");
+  const other = dialog({ draft: g.draft, windows: true, message: { attachments: [pathOnly] } });
+  assert.equal(other.state.text, "");
+  assert.equal(other.view.items.length, 1);
+  assert.equal(other.view.items[0].body, pathOnly.source);
+  assert.doesNotMatch(JSON.stringify(g.notices), /private|repo/);
 });

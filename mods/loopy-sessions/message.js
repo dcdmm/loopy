@@ -260,7 +260,7 @@ export class AgentMessage {
       if (!this.selected.delete(key)) this.selected.set(key, target);
     }
     this.error = null;
-    this.input.focus();
+    if (!this.preview) this.input.focus();
     cx.notify();
   }
 
@@ -366,7 +366,7 @@ export class AgentMessage {
       return cx.notify();
     }
     if (!target || target.address === from.address) return;
-    this.busy = true;
+    this.busy = previewOnly ? "preview" : "send";
     this.error = null;
     cx.notify();
     cx.spawn(async cx => {
@@ -552,6 +552,6 @@ export class AgentMessage {
         .child(h_flex().id("message-send").h(28).px(14).rounded(5).items_center().font_semibold()
           .bg(enabled ? t.accent : t.raised).text_color(enabled ? t.background : t.dim)
           .when(enabled, el => el.cursor_pointer().on_click((_e, cx) => this.send(cx)))
-          .child(this.busy ? "Sending…" : label)));
+          .child(this.busy === "preview" ? "Preparing preview…" : this.busy ? "Sending…" : label)));
   }
 }
