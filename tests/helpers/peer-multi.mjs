@@ -10,7 +10,7 @@ assert.equal(HOME, "/tmp/" + HC_SESSION);
 assert.equal(process.cwd(), HOME);
 assert.ok(!HC_SOCKET && !HC_TERMINAL_ID);
 
-const [codex, claude, pi, draft] = process.argv.slice(2);
+const [codex, claude, pi, draft, mode] = process.argv.slice(2);
 const roster = [codex, claude, pi].map(ref => {
   const [address, agent, pid, created] = ref.split(".");
   return { address, agent, pid: Number(pid), created: Number(created), status: "idle" };
@@ -28,7 +28,7 @@ const host = {
       const address = args.at(-2);
       sent.push(address);
       assert.ok(selected.includes(address));
-      assert.deepEqual([...args], ["send", "--json", "--if", "idle", "--", address, draft]);
+      assert.deepEqual([...args], ["send", "--json", "--if", "idle", "--", address, preview]);
     } else {
       assert.equal(args[0], "get");
     }
@@ -43,11 +43,18 @@ const { AgentMessage } = functionsFrom(mod("message"), {
 }, ["AgentMessage"]);
 
 const { cx, settle } = events();
-const view = new AgentMessage({ overlay: "selection", agentMessage: { text: "original", source: "demo.js:1" } });
+const attachments = mode === "attachments" ? [
+  { label: "src/", source: "Folder · /repo/src" },
+  { label: "t1", source: "Terminal · t1", text: "check\r\n失败" },
+] : [];
+const view = new AgentMessage({ overlay: "selection", agentMessage: { attachments } });
 assert.equal(view.options.length, 3);
 // Leave the middle terminal unchecked. Repeated submits must not duplicate a paste.
 view.choose(view.options[0], cx);
 view.choose(view.options[2], cx);
+view.send(cx, true);
+const preview = view.preview.body;
+if (!attachments.length) assert.equal(preview, draft);
 assert.deepEqual(sent, []);
 view.send(cx);
 view.send(cx);

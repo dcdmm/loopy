@@ -246,6 +246,12 @@ class PeerCoreTest(unittest.TestCase):
         })
 
     def test_add_to_agent_delivers_the_same_draft_only_to_selected_terminals(self):
+        self.broadcast("text")
+
+    def test_mixed_draft_delivers_the_preview_to_each_selected_terminal(self):
+        self.broadcast("attachments")
+
+    def broadcast(self, mode):
         node = shutil.which("node")
         self.assertIsNotNone(node, "Install Node.js to run the multi-recipient test")
         refs = [self.launch(agent, "multi") for agent in ("codex", "claude", "pi")]
@@ -254,10 +260,12 @@ class PeerCoreTest(unittest.TestCase):
         untouched = self.idle(addresses[1])
         draft = "--检查 $HOME && 你好\n只读复核 ✅ " + uuid.uuid4().hex
         self.verify_core()
-        run = subprocess.run([node, HERE.parent / "helpers/peer-multi.mjs", *refs, draft],
+        run = subprocess.run([node, HERE.parent / "helpers/peer-multi.mjs", *refs, draft, mode],
                              cwd=self.home, env=self.env, stdin=subprocess.DEVNULL,
                              capture_output=True, text=True, timeout=45)
         self.assertEqual(run.returncode, 0, run.stderr)
+        if mode == "attachments":
+            draft += "\n\nReference material\n\nFolder · /repo/src\n\nTerminal · t1\n```\ncheck\n失败\n```"
         for agent in ("codex", "pi"):
             inbox = self.home / f"{agent}.inbox"
             wait_for(inbox.exists)
