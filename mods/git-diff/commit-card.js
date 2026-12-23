@@ -1,7 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Popup } from "gpui-base";
 import { settings } from "herdr";
-import { commitInfo, oid, when } from "./git.js";
+import { commitInfo, commitStats, commitTotals, STATS_BATCH, oid, when } from "./git.js";
 
 const stamp = date => date.replace("T", " ").replace(/([+-]\d\d:\d\d)$/, " $1");
 const identity = (name, mail) => mail ? name + " <" + mail + ">" : name;
@@ -38,11 +38,76 @@ function content(t, id, row, refs, info) {
 
 // One cache per graph. A hover never selects a commit or loads its file list.
 export class CommitCards {
-  constructor(read, files, anchor) {
+  constructor(read, files, anchor, local) {
     this.read = read;
     this.files = files;
     this.anchor = anchor;
+    this.local = local;
     this.cache = new Map();
+  }
+
+  remember(sha, info) {
+    if (!this.cache.has(sha) && this.cache.size >= 64) this.cache.delete(this.cache.keys().next().value);
+    this.cache.set(sha, info);
+  }
+
+  known(row) {
+    if (this.cache.has(row.sha)) return true;
+    const files = row.info && this.files(row.sha);
+    if (!files) return false;
+    this.remember(row.sha, { ...row.info, ...commitTotals(files) });
+    return true;
+  }
+
+  // Start after layout, independently of the log read. During fast scrolling
+  // keep only the newest window behind the one Git is already reading.
+  warm(rows, scroll, pitch, cx, index) {
+    if (!this.local) return;
+    const first = Math.floor(scroll.offset().y / pitch);
+    const count = Math.min(STATS_BATCH - 4, Math.ceil(scroll.viewport_size().height / pitch) || 12);
+    const start = Math.max(first, (index ?? first) - count + 1);
+    if (this.range?.rows === rows && this.range.start <= start && this.range.end >= start + count) return;
+    this.range = { rows, start: Math.max(0, start - 2), end: start + count + 2 };
+    if (!this.batch) this.fetch(cx);
+  }
+
+  fetch(cx) {
+    const range = this.range;
+    const rows = range.rows.slice(range.start, range.end).filter(row => row.info && oid(row.sha) && !this.known(row));
+    if (!rows.length) return;
+    const ids = rows.map(row => row.sha);
+    const batch = this.batch = { ids };
+    cx.spawn(async cx => {
+      try {
+        const stats = await commitStats(this.read, ids);
+        for (const row of rows) this.remember(row.sha, { ...row.info, ...stats.get(row.sha) });
+        if (stats.has(this.visible?.sha)) cx.notify();
+      } catch {
+        // A failed or truncated batch can still be read one commit at a time.
+      }
+      this.batch = null;
+      if (batch.waiting && batch.waiting.sha === this.visible?.sha) this.load(batch.waiting, cx);
+      if (this.range && this.range !== range) this.fetch(cx);
+    });
+  }
+
+  load(row, cx) {
+    const sha = row.sha;
+    if (this.known(row)) return;
+    if (this.batch?.ids.includes(sha)) {
+      this.batch.waiting = row;
+      return;
+    }
+    this.remember(sha, null);
+    cx.spawn(async cx => {
+      try {
+        const info = await commitInfo(this.read, sha, this.files(sha), row.info);
+        if (this.cache.has(sha)) this.cache.set(sha, info);
+        if (this.visible?.sha === sha) cx.notify();
+      } catch {
+        this.cache.delete(sha);
+      }
+    });
   }
 
   cancel() {
@@ -51,6 +116,7 @@ export class CommitCards {
     this.wheel?.cancel();
     this.timer = this.hide = this.wheel = null;
     this.pointed = this.visible = this.over = null;
+    this.range = null;
   }
 
   enter(part) {
@@ -97,24 +163,16 @@ export class CommitCards {
       this.visible = { sha, index };
       cx.notify();
     };
-    if (this.visible) show(cx);
-    if (this.visible && this.cache.has(sha)) return;
+    if (this.visible) {
+      const ready = this.known(row);
+      show(cx);
+      if (ready) return;
+    }
     this.timer = cx.timer.after(DWELL, cx => {
       this.timer = null;
       if (this.pointed !== sha) return;
       if (!this.visible) show(cx);
-      if (this.cache.has(sha)) return;
-      if (this.cache.size >= 24) this.cache.delete(this.cache.keys().next().value);
-      this.cache.set(sha, null);
-      cx.spawn(async cx => {
-        try {
-          const info = await commitInfo(this.read, sha, this.files(sha), row.info);
-          if (this.cache.has(sha)) this.cache.set(sha, info);
-          if (this.visible?.sha === sha) cx.notify();
-        } catch {
-          this.cache.delete(sha);
-        }
-      });
+      this.load(row, cx);
     });
   }
 
@@ -140,12 +198,14 @@ export class CommitCards {
         ? total / count : Math.round(height * zoom) / zoom;
     };
     const move = (y, cx) => {
-      const index = Math.floor((scroll.offset().y + y / zoom) / step());
+      const pitch = step(), index = Math.floor((scroll.offset().y + y / zoom) / pitch);
+      if (rows[index]?.sha !== this.pointed) this.warm(rows, scroll, pitch, cx, index);
       this.point(rows[index], cx, index);
     };
     const viewport = div().flex_1().min_h(0).relative()
+      .on_size_change((_size, cx) => this.warm(rows, scroll, step(), cx))
       .on_mouse_move((e, cx) => move(e.local_position.y, cx))
-      .on_hover((over, cx) => { if (!over) this.leave("list", cx); })
+      .on_hover((over, cx) => over ? this.warm(rows, scroll, step(), cx) : this.leave("list", cx))
       .on_scroll_wheel((e, cx) => {
         nearEnd(cx);
         if (!e.local_position) return this.leave("list", cx);

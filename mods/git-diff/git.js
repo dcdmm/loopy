@@ -68,14 +68,46 @@ export function parseLog(text) {
   return out;
 }
 
-// Diff statistics are much more expensive than messages. Only ask for them
-// for a hovered commit whose first-parent file list isn't already available.
+const SHOW = ["show", "--no-color", "--no-notes", "--no-show-signature", "-z"];
+const STATS = ["--numstat", "--root", "--diff-merges=first-parent", "--no-ext-diff", "--no-textconv", "--no-renames"];
+export const STATS_BATCH = 24;
+
+export function commitTotals(files) {
+  return { files: files.length, add: files.reduce((n, f) => n + (f.add || 0), 0),
+    del: files.reduce((n, f) => n + (f.del || 0), 0) };
+}
+
+// Keep diffs out of the history walk. One NUL-delimited read covers nearby
+// cards, including empty commits. --no-renames keeps every path in its own
+// numstat record, even when it contains tabs or newlines.
+export async function commitStats(read, shas) {
+  if (!shas.length || shas.length > STATS_BATCH || !shas.every(oid)) throw new Error("Invalid commit IDs.");
+  const { code, stdout } = await read([...SHOW, "--format=%H", "--no-walk=unsorted", ...STATS, ...shas, "--"]);
+  const result = new Map();
+  let current;
+  if (code || !stdout.endsWith(RECORD)) throw new Error("Could not read commit statistics.");
+  for (const record of stdout.slice(0, -1).split(RECORD)) {
+    if (record === shas[result.size]) {
+      current = { files: 0, add: 0, del: 0 };
+      result.set(record, current);
+      continue;
+    }
+    const stat = /^(?:\r?\n)?(\d+|-)\t(\d+|-)\t/.exec(record);
+    if (!current || !stat) throw new Error("Unexpected commit statistics.");
+    current.files++;
+    current.add += Number(stat[1]) || 0;
+    current.del += Number(stat[2]) || 0;
+  }
+  if (result.size !== shas.length) throw new Error("Incomplete commit statistics.");
+  return result;
+}
+
+// Single-card fallback for missing messages and uncached statistics.
 export async function commitInfo(read, sha, files, info) {
   if (!oid(sha)) throw new Error("Invalid commit ID.");
   if (!info || !files) {
-    const stats = files ? ["--no-patch"] : ["--numstat", "--root", "--diff-merges=first-parent",
-      "--no-ext-diff", "--no-textconv", "--no-renames"];
-    const result = await read(["show", "--no-color", "--no-notes", "--no-show-signature", "-z",
+    const stats = files ? ["--no-patch"] : STATS;
+    const result = await read([...SHOW,
       info ? "--format=" : "--format=%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%B", ...stats, sha, "--"]);
     if (result.code) throw new Error("Could not read this commit.");
     let raw = result.stdout;
@@ -87,8 +119,7 @@ export async function commitInfo(read, sha, files, info) {
     }
     files ??= Object.values(parseNumstat(raw));
   }
-  return { ...info, files: files.length, add: files.reduce((n, f) => n + (f.add || 0), 0),
-    del: files.reduce((n, f) => n + (f.del || 0), 0) };
+  return { ...info, ...commitTotals(files) };
 }
 
 export const refArgs = ["for-each-ref", "--format=%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream:short)%1f%(upstream:track)%1f%(creatordate:unix)%1f%(upstream:remotename)%1f%(upstream:remoteref)%1f%(if)%(worktreepath)%(then)Y%(end)%1f%(subject)%00",

@@ -332,24 +332,107 @@ test("Graph shows the log message before stats arrive and skips Git entirely for
   assert.equal(cards.cache.get(first).add, 3);
   panel.details.set(last, { files: [{ path: "app.js", add: 4, del: 3 }] });
   cards.point({ ...row, sha: last }, cx);
+  assert.equal(cards.cache.get(last).add, 4, "known counts are ready in the same frame");
   tick(80);
   await settle();
   assert.equal(reads.length, 1);
   assert.equal(cards.cache.get(last).add, 4);
 });
 
-test("a continuous Graph sweep switches one popup immediately and only reads stats where the pointer rests", async () => {
+function historyRows(count) {
+  return Array.from({ length: count }, (_, i) => ({
+    sha: String(i).padStart(40, "0"), subject: "Commit " + i, parents: [],
+    info: { author: "Alex", email: "", committer: "Alex", address: "", date: "", committed: "",
+      message: "Commit " + i + "\n\nBody " + i },
+  }));
+}
+
+const statsOutput = ids => ids.map(id => id + "\0\n" + (Number(id) + 1) + "\t2\tfile\0").join("");
+
+test("Graph prepares the visible cards in one read and switches their counts in the same frame", async () => {
+  const reads = [];
+  const { panel, cx, settle, nodes, labels } = fixture({ exec: async (_, args) => {
+    reads.push(args);
+    return { code: 0, stdout: statsOutput(args.filter(git.oid)) };
+  } });
+  const rows = historyRows(100), tick = hoverClock(cx);
+  rows[0] = { sha: "WORK", parents: [rows[1].sha] };
+  panel.details.set(rows[2].sha, { files: [{ add: 6 }, { del: 5 }] });
+  panel.commits = rows;
+  panel.rows = rows.map(() => ({ lane: 0, color: 1, lines: [] }));
+  panel.scroll = graphScroll(260, 2600);
+  const render = () => {
+    labels.length = 0;
+    panel.graph({});
+    return nodes.get("git-graph-viewport");
+  };
+  const viewport = render();
+  assert.equal(reads.length, 0);
+  viewport.on_size_change({}, cx);
+  viewport.on_hover(true, cx);
+  await settle();
+  assert.equal(reads.length, 1);
+  assert.ok(reads[0].includes("--no-walk=unsorted"));
+  assert.deepEqual(Array.from(reads[0].filter(git.oid)), rows.slice(1, 12).filter(row => row !== rows[2]).map(row => row.sha));
+  for (let i = 1; i < 10; i++) {
+    viewport.on_mouse_move({ local_position: { y: 26 * i + 5 } }, cx);
+    if (i === 1) tick(75);
+    render();
+    assert.ok(labels.includes("Body " + i));
+    assert.ok(labels.includes(i === 2 ? "2 files changed" : "1 file changed"));
+    assert.ok(labels.includes("+" + (i === 2 ? 6 : i + 1)));
+    assert.ok(labels.includes(i === 2 ? "−5" : "−2"));
+  }
+  tick(200);
+  assert.equal(reads.length, 1);
+});
+
+test("Graph coalesces scrolling while reading counts and falls back on a truncated batch", async () => {
+  const jobs = [];
+  const { panel, cx, labels, nodes } = fixture({ exec: (_, args) => new Promise(done => jobs.push({ args, done })) });
+  const tick = hoverClock(cx), cards = panel.commitCards(), scroll = graphScroll(260, 2600), rows = historyRows(100);
+  const draw = () => {
+    labels.length = 0;
+    cards.viewport({}, rows, scroll, 26, () => {}).id("viewport");
+    return nodes.get("viewport");
+  };
+  const event = { local_position: { y: 8 } };
+  draw().on_size_change({}, cx);
+  cards.point(rows[0], cx);
+  tick(75);
+  assert.equal(jobs.length, 1, "the hovered row is already in flight");
+  for (const first of [20, 40, 80]) {
+    scroll.y = 26 * first;
+    draw().on_scroll_wheel(event, cx);
+    tick(16);
+  }
+  const finish = async (i, stdout) => {
+    jobs[i].done({ code: 0, stdout });
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  await finish(0, statsOutput(jobs[0].args.filter(git.oid)));
+  assert.equal(jobs.length, 2);
+  assert.ok(jobs[1].args.includes(rows[80].sha) && !jobs[1].args.includes(rows[40].sha));
+  tick(80);
+  draw();
+  assert.ok(labels.includes("Body 80") && !labels.includes("+1"));
+  await finish(1, "truncated");
+  assert.equal(jobs.length, 3);
+  assert.equal(jobs[2].args.at(-2), rows[80].sha);
+  await finish(2, "81\t2\tfile\0");
+  draw();
+  assert.ok(labels.includes("+81") && labels.includes("1 file changed"));
+});
+
+test("a remote Graph sweep switches one popup immediately and only reads stats where the pointer rests", async () => {
   const reads = [];
   const { panel, cx, settle, nodes, labels, popups } = fixture({ exec: async (_, args) => {
     reads.push(args.at(-2));
     return { code: 0, stdout: "4\t2\tfile.js\0" };
   } });
+  panel.on = "remote";
   const tick = hoverClock(cx), cards = panel.commitCards(), scroll = graphScroll(260, 520);
-  const rows = Array.from({ length: 20 }, (_, i) => ({
-    sha: String(i).padStart(40, "0"), subject: "Commit " + i, parents: [],
-    info: { author: "Alex", email: "", committer: "Alex", address: "", date: "", committed: "",
-      message: "Commit " + i + "\n\nBody " + i },
-  }));
+  const rows = historyRows(20);
   const draw = expected => {
     nodes.clear();
     labels.length = popups.length = 0;

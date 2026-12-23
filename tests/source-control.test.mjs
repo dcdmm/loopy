@@ -139,6 +139,30 @@ test("commit hover reads the full message and first-parent counts, reusing selec
   const merge = await git.commitInfo(read, cmd("rev-parse", "HEAD").trim());
   assert.deepEqual([merge.files, merge.add, merge.del], [1, 2, 1]);
   assert.equal(calls.length, 5);
+  const mergeId = cmd("rev-parse", "HEAD").trim();
+  cmd("commit", "-q", "--allow-empty", "-m", "empty");
+  const empty = cmd("rev-parse", "HEAD").trim();
+  put("binary", "\0\x01\x02");
+  put(process.platform === "win32" ? "tab" : "tab\tand\nnewline", "one\ntwo\n");
+  cmd("add", ".");
+  cmd("commit", "-qm", "files");
+  const head = cmd("rev-parse", "HEAD").trim();
+  const stats = await git.commitStats(read, [root, mergeId, empty, head]);
+  assert.equal(calls.length, 6);
+  assert.deepEqual(stats.get(root), { files: 1, add: 1, del: 0 });
+  assert.deepEqual(stats.get(mergeId), { files: 1, add: 2, del: 1 });
+  assert.deepEqual(stats.get(empty), { files: 0, add: 0, del: 0 });
+  assert.deepEqual(stats.get(head), { files: 2, add: 2, del: 0 });
+});
+
+test("batched commit statistics reject unsafe arguments and incomplete or reordered results", async () => {
+  const a = "a".repeat(64), b = "b".repeat(64);
+  let calls = 0;
+  for (const ids of [[], [a, "--output=bad"], Array(25).fill(b)])
+    await assert.rejects(git.commitStats(() => { calls++; }, ids), /Invalid commit/);
+  assert.equal(calls, 0);
+  for (const stdout of [a + "\0", b + "\0" + a + "\0", a + "\0" + b + "\0\n3\t2\tpartial", a + "\0broken\0" + b + "\0"])
+    await assert.rejects(git.commitStats(async () => ({ code: 0, stdout }), [a, b]), /statistics/);
 });
 
 test("an oversized page falls back to the same history walk without bodies", async () => {

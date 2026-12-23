@@ -200,7 +200,7 @@ export default class GraphView {
     if (this.error || !rows.length) return graph.child(div().p(16).text_color(this.error ? t.ansi1 : t.muted)
       .child(this.error || (this.loading ? "Reading history…" : "No commits in this repository yet.")));
     const cards = this.cards ??= new CommitCards(this.git,
-      sha => !this.base && !this.parent && this.selected?.sha === sha ? this.files : null, "top_center");
+      sha => !this.base && !this.parent && this.selected?.sha === sha ? this.files : null, "top_center", !this.repo.on);
     const summary = h_flex().h(27).flex_none().pl(12).pr(12).gap(8).items_center().bg(t.chrome)
       .border_b(1).border_color(t.border).text_size(11.5).text_color(t.muted)
       .child(div().font_semibold().text_size(12).child("Commits"))

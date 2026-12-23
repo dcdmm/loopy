@@ -1570,7 +1570,7 @@ export default class GitPanel {
   commitCards() {
     const { root, on } = this;
     return this.cards ??= new CommitCards(args => exec("git", [...git.READ, ...args], { cwd: root, on }),
-      sha => this.details.get(sha)?.files, "left_center");
+      sha => this.details.get(sha)?.files, "left_center", !on);
   }
 
   // `end`: "from" or "to" on the two rows of a comparison.
