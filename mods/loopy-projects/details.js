@@ -1,10 +1,10 @@
 import { appHome, checking, exec, readTextFile, settings, window } from "herdr";
 import { walk } from "./tree.js";
 
-// NUL framing preserves whitespace, quotes and newlines in filenames. A
-// rename has a second pathname, but is only one file in both Git formats.
-export function parseStatus(output) {
-  const fields = output.split("\0");
+// Git quotes embedded newlines in line mode. With -z a rename instead
+// carries a second NUL-separated pathname. Count the file only once.
+export function parseStatus(output, nul = true) {
+  const fields = output.split(nul ? "\0" : "\n");
   const info = { files: 0 };
   for (let i = 0; i < fields.length; ++i) {
     const field = fields[i];
@@ -15,7 +15,7 @@ export function parseStatus(output) {
       if (match) [info.ahead, info.behind] = [+match[1], +match[2]];
     } else if (/^[12u?] /.test(field)) {
       info.files++;
-      if (field.startsWith("2 ")) ++i;
+      if (nul && field.startsWith("2 ")) ++i;
     }
   }
   return info;
@@ -34,18 +34,45 @@ export function parseNumstat(output) {
   return { added, removed };
 }
 
+const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never"];
+const STATUS = ["status", "--porcelain=v2", "--branch", "--untracked-files=all", "--ignore-submodules=dirty"];
+const DIFF = ["diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z"];
+
+// Only fixed options enter this script. Keep clean checkouts to a single
+// Git command and cross WSL just once even when the card needs line counts.
+const gitRead = "git " + READ.join(" ");
+const SNAPSHOT = `status=$(${gitRead} ${STATUS.join(" ")}) || exit 1
+printf '%s\\000' "$status"
+case "$status" in
+  *'\n'[12u?]' '*)
+    case "$status" in '# branch.oid (initial)'*) base=--cached ;; *) base=HEAD ;; esac
+    ${gitRead} ${DIFF.join(" ")} "$base" -- || exit 2 ;;
+esac
+printf '\\000'`;
+
 async function changes(cwd) {
   if (!cwd) return null;
-  const git = args => exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false",
-    "-c", "protocol.allow=never", ...args], { on: null, cwd, timeout: 4500 });
-  const status = await git(["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignore-submodules=dirty"]);
+  const options = { on: null, cwd, timeout: 4500 };
+  if (settings()?.wsl) {
+    const batch = await exec("/bin/sh", ["-c", SNAPSHOT], { ...options, timeout: 9000 }).catch(() => null);
+    if (batch?.code === 1 && /not a git repository/i.test(batch.stderr)) return { plain: true };
+    const end = batch?.stdout?.indexOf("\0") ?? -1;
+    if (end >= 0) {
+      const info = parseStatus(batch.stdout.slice(0, end), false);
+      if (batch.code === 2) return info;
+      if (!batch.code && batch.stdout.endsWith("\0\0"))
+        return { ...info, ...parseNumstat(batch.stdout.slice(end + 1)) };
+    }
+    // The bridge may have truncated the combined response.
+  }
+  const git = args => exec("git", [...READ, ...args], options);
+  const status = await git([...STATUS, "-z"]);
   if (status.code) return /not a git repository/i.test(status.stderr) ? { plain: true } : null;
   const info = parseStatus(status.stdout);
   if (!info.files) return { ...info, added: 0, removed: 0 };
   // Net tracked changes (index + working tree). Untracked files count as files
   // only. No reading file bodies in the mod and no fetching an upstream.
-  const diff = await git(["diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z",
-    info.initial ? "--cached" : "HEAD", "--"]).catch(() => null);
+  const diff = await git([...DIFF, info.initial ? "--cached" : "HEAD", "--"]).catch(() => null);
   return diff?.code === 0 ? { ...info, ...parseNumstat(diff.stdout) } : info;
 }
 

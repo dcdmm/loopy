@@ -122,6 +122,7 @@ test("real Git snapshot covers the initial index and combined tracked edits with
   const cwd = mkdtempSync(join(tmpdir(), "loopy projects-"));
   const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   const { changes } = functionsFrom(src("details"), {
+    settings: () => ({}),
     exec: async (cmd, args, opts) => {
       assert.equal(cmd, "git");
       assert.equal(opts.on, null);
@@ -149,6 +150,67 @@ test("real Git snapshot covers the initial index and combined tracked edits with
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
 
+test("WSL project cards match native Git in one call for clean, initial and renamed files", {
+  skip: process.platform !== "linux",
+}, async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "loopy cards-"));
+  const run = (command, args) => execFileSync(command, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const git = (...args) => run("git", args);
+  const calls = [];
+  let wsl;
+  const { changes } = functionsFrom(src("details"), {
+    settings: () => ({ wsl }),
+    exec: async (cmd, args, options) => {
+      assert.equal(options.on, null);
+      assert.equal(options.cwd, cwd);
+      calls.push(cmd);
+      return { code: 0, stdout: run(cmd, args) };
+    },
+  }, ["changes"]);
+  async function compare() {
+    wsl = null;
+    const expected = await changes(cwd);
+    calls.length = 0;
+    wsl = "Ubuntu";
+    assert.deepEqual(plain(await changes(cwd)), plain(expected));
+    assert.deepEqual(calls, ["/bin/sh"]);
+    return expected;
+  }
+  try {
+    git("init", "-q", "-b", "main");
+    writeFileSync(join(cwd, "before\n? old"), "one\ntwo\n");
+    git("add", "-A");
+    assert.equal((await compare()).added, 2);
+    git("-c", "user.name=Test", "-c", "user.email=test@example.org", "-c", "commit.gpgsign=false", "commit", "-qm", "init");
+    assert.equal((await compare()).files, 0);
+    writeFileSync(join(cwd, "? only\n2 more"), "ignored line count\n");
+    assert.equal((await compare()).files, 1);
+    renameSync(join(cwd, "before\n? old"), join(cwd, "new 名字"));
+    git("add", "-u");
+    git("add", "new 名字");
+    writeFileSync(join(cwd, "new 名字"), "one\ntwo\nthree\n");
+    assert.equal((await compare()).files, 2);
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+
+test("an incomplete project card falls back and a failed diff retains branch information", async () => {
+  let calls = 0;
+  const { changes } = functionsFrom(src("details"), {
+    settings: () => ({ wsl: "Ubuntu" }),
+    exec: async () => [
+      { code: 0, stdout: "# branch.head main\n? a\0partial" },
+      { code: 0, stdout: "# branch.head main\0? a\0" },
+      { code: 0, stdout: "" },
+      { code: 2, stdout: "# branch.head main\n? a\0" },
+      { code: 1, stderr: "fatal: not a git repository" },
+    ][calls++],
+  }, ["changes"]);
+  assert.deepEqual(plain(await changes("/repo")), { branch: "main", files: 1, added: 0, removed: 0 });
+  assert.deepEqual(plain(await changes("/repo")), { branch: "main", files: 1 });
+  assert.deepEqual(plain(await changes("/plain")), { plain: true });
+  assert.equal(calls, 5);
+});
+
 test("hover details are local, deduplicated, expire, and never mix two checkouts", async () => {
   const { cx, settle } = events(), calls = [];
   let now = 1;
@@ -157,7 +219,7 @@ test("hover details are local, deduplicated, expire, and never mix two checkouts
     window: () => ({ platform: "windows" }), appHome: () => "C:/Herdr", readTextFile: async () => "sample",
     exec: async (cmd, args, options) => {
       calls.push({ cmd, args, options });
-      if (cmd === "git") return { code: 0, stdout: "# branch.head main\0" };
+      if (cmd === "/bin/sh") return { code: 0, stdout: "# branch.head main\0\0" };
       return { code: 0, stdout: '{"cpu":2,"ports":[8080],"memory":32768}' };
     },
   }, ["Details"]);
