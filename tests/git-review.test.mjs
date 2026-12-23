@@ -151,6 +151,54 @@ function commitPane(wsl, gitOf, sh) {
   return Object.assign(p, { pending: {}, viewed: {}, scroll: handles.new(), splitScroll: handles.new(), watch() {}, gitOf });
 }
 
+test("diff redraws reuse the current file order and keep viewed marks separate across sides and refreshes", () => {
+  const p = commitPane(), path = "same.ts", files = [{ path, mark: "M", add: 2 }];
+  p.req = { root: "/repo", source: { kind: "work" } };
+  p.groups = [{ id: "staged", files }, { id: "unstaged", files }];
+  p.cur = { group: "unstaged", path };
+  p.doc = { sum: "one" };
+  p.select = f => { p.cur = { group: f.group, path: f.path }; };
+  const list = p.all();
+  assert.equal(p.position(), 1);
+  assert.equal(p.file(), list[1]);
+  assert.equal(p.viewedCount(), 0);
+  p.mark();
+  assert.equal(p.viewedCount(), 1);
+  assert.equal(p.file(), list[0]);
+  assert.equal(p.position(), 0);
+  p.mark();
+  assert.equal(p.viewedCount(), 2);
+  p.mark();
+  assert.equal(p.viewedCount(), 1);
+  assert.equal(p.all(), list);
+  p.groups = [{ id: "unstaged", files: [{ path, mark: "M", add: 3 }] }];
+  p.prune();
+  assert.equal(p.file(), null);
+  assert.notEqual(p.all(), list);
+  assert.equal(p.viewedCount(), 0);
+  assert.deepEqual(p.viewed, {});
+});
+
+test("history counts and shared branch review marks stay live when a file remains selected", async () => {
+  const p = commitPane(null, async () => ({ code: 0, stdout: patch }));
+  const path = "one.ts";
+  p.req = { root: "/repo", source: { kind: "history", path } };
+  p.groups = [{ id: "files", files: [{ path, mark: "M" }] }];
+  p.cur = { group: "files", path };
+  p.step = () => null;
+  assert.equal(p.file().add, undefined);
+  await p.open(events().cx, true);
+  assert.equal(p.file().add, 3);
+  p.req = { root: "/repo", source: { kind: "branch" } };
+  p.groups = [{ id: "files", files: [{ path, signature: "rev1" }] }];
+  p.range = { incremental: false };
+  assert.equal(p.viewedCount(), 0);
+  p.reviewState = { viewed: { [p.reviewFileKey(p.file())]: "rev1" } };
+  assert.equal(p.viewedCount(), 1);
+  p.reviewState = {};
+  assert.equal(p.viewedCount(), 0);
+});
+
 test("a WSL click consumes just its own worktree patch and refresh never reuses it", async () => {
   const { cx, settle } = events(), calls = [], batches = [];
   const p = commitPane("Ubuntu", async (_, args) => {

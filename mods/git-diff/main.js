@@ -604,13 +604,29 @@ export default class GitDiff extends View {
     return { root: r.root, on: r.on, source: { kind: "history", path: f.path, ...(at ? { at } : {}) } };
   }
 
-  // Every file, in the order drawn, each with its group.
+  // A new read replaces the groups. Reuse their order across the header,
+  // file bar and diff rows instead of copying every file for each lookup.
   all() {
-    return this.groups.flatMap((g) => g.files.map((f) => ({ ...f, group: g.id })));
+    if (this.flat?.groups !== this.groups) {
+      const files = this.groups.flatMap(g => g.files.map(f => ({ ...f, group: g.id })));
+      this.flat = { groups: this.groups, files };
+    }
+    return this.flat.files;
+  }
+
+  position() {
+    if (!this.cur) return -1;
+    const files = this.all();
+    if (this.flat.cur !== this.cur) {
+      this.flat.at = files.findIndex(f => f.path === this.cur.path && f.group === this.cur.group);
+      this.flat.cur = this.cur;
+    }
+    return this.flat.at;
   }
 
   file() {
-    return this.cur ? this.all().find((f) => f.path === this.cur.path && f.group === this.cur.group) ?? null : null;
+    const at = this.position();
+    return at < 0 ? null : this.flat.files[at];
   }
 
   // Reads the diff of the file shown. `fresh`: another file than before, so from its top.
@@ -675,7 +691,10 @@ export default class GitDiff extends View {
     // tick is kept with it. `raw` is of everything read: the rows are made again when it moves.
     const text = diff.hash(raw ?? ""), sum = pictures ? text : diff.changes(parsed);
     // A row of a history has no list to say how much it changed: the diff says.
-    if (s.kind === "history" && this.groups[0]?.files[0]) Object.assign(this.groups[0].files[0], diff.counts(parsed));
+    if (s.kind === "history" && this.groups[0]?.files[0]) {
+      Object.assign(this.groups[0].files[0], diff.counts(parsed));
+      this.flat = null; // The only in-place change to a file list.
+    }
     // A file marked as viewed that changed since is to be looked at again.
     const key = this.key(f), seen = this.viewed[key];
     if (seen && s.kind === "work" && seen.h !== sum) { delete this.viewed[key]; this.keep(); }
@@ -832,7 +851,7 @@ export default class GitDiff extends View {
   }
 
   stepFile(by, cx) {
-    const all = this.all(), at = all.findIndex((f) => f.path === this.cur?.path && f.group === this.cur?.group);
+    const all = this.all(), at = this.position();
     if (all.length) this.select(all[(Math.max(0, at) + by + all.length) % all.length], cx);
   }
 
@@ -852,7 +871,19 @@ export default class GitDiff extends View {
     return this.req.source.kind !== "work" || (v.a === (f.add ?? 0) && v.d === (f.del ?? 0));
   }
 
+  viewedCount() {
+    const files = this.all();
+    // Branch marks are shared with other views and can change outside keep().
+    if (this.range || this.flat.viewed == null) {
+      const count = files.reduce((n, file) => n + (this.isViewed(file) ? 1 : 0), 0);
+      if (!this.range) this.flat.viewed = count;
+      return count;
+    }
+    return this.flat.viewed;
+  }
+
   keep() {
+    if (this.flat) this.flat.viewed = null;
     const keys = Object.keys(this.viewed);
     for (const k of keys.slice(0, Math.max(0, keys.length - VIEWED_MOST))) delete this.viewed[k];
     this.remember("viewed", JSON.stringify(this.viewed));
@@ -882,21 +913,23 @@ export default class GitDiff extends View {
         else if (viewed[fullKey] === f.full?.signature) delete viewed[fullKey];
       }
       this.updateReview({ ...state, viewed });
-      if (!had) this.nextUnread(f, cx);
+      if (!had) this.nextUnread(cx);
       return;
     }
     const k = this.key(f);
     if (this.isViewed(f)) { delete this.viewed[k]; this.keep(); return; }
     this.viewed[k] = this.req.source.kind === "work" ? { a: f.add ?? 0, d: f.del ?? 0, h: this.doc.sum } : 1;
     this.keep();
-    this.nextUnread(f, cx);
+    this.nextUnread(cx);
   }
 
-  nextUnread(f, cx) {
+  nextUnread(cx) {
     // On to the next file not viewed yet, when there is one.
-    const all = this.all(), at = all.findIndex((x) => x.path === f.path && x.group === f.group);
-    const next = [...all.slice(at + 1), ...all.slice(0, at)].find((x) => !this.isViewed(x));
-    if (next) this.select(next, cx);
+    const all = this.all(), at = this.position();
+    for (let i = 1; i < all.length; i++) {
+      const next = all[(at + i) % all.length];
+      if (!this.isViewed(next)) return this.select(next, cx);
+    }
   }
 
   reviewFileKey(f) {
@@ -1181,7 +1214,7 @@ export default class GitDiff extends View {
   }
 
   head(t) {
-    const s = this.req?.source, all = this.all(), seen = all.filter((f) => this.isViewed(f)).length;
+    const s = this.req?.source, all = this.all(), seen = this.viewedCount();
     const past = s?.kind === "history", h = past ? this.hist : null, dir = past ? parent(String(s.path)) : "";
     const title = !s ? "Diff" : past ? base(String(s.path)) : s.kind === "work" ? "Uncommitted changes" : s.kind === "branch" ? review.branchName(s.branch) : s.title || (s.kind === "compare" ? `${String(s.from).slice(0, 7)} → ${String(s.to).slice(0, 7)}` : s.sha.slice(0, 7));
     const sub = !s ? "" : past ? `History${dir ? ` · ${dir}` : ""}` : s.kind === "work" ? base(this.req.root) : s.kind === "branch" ? "against " + review.branchName(s.base) : s.sub ?? "";
@@ -1318,7 +1351,7 @@ export default class GitDiff extends View {
   bar(t) {
     const f = this.file(), all = this.all();
     if (!f) return div();
-    const at = all.findIndex((x) => x.path === f.path && x.group === f.group), viewed = this.isViewed(f), dir = parent(f.path);
+    const at = this.position(), viewed = this.isViewed(f), dir = parent(f.path);
     const narrow = this.narrow(), pick = !this.listShown(), compact = this.width() < 490;
     return h_flex().flex_none().h(34).px(10).gap(7).items_center().border_b(1).border_color(t.border).bg(t.surface)
       .child(div().flex_none().text_size(11).text_color(markColor(t, f.mark)).child(f.mark))
