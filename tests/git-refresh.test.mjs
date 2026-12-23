@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import * as review from "../mods/git-diff/review.js";
 import { events, functionsFrom, view } from "./mod-view.mjs";
 
 const src = name => new URL("../mods/" + name + ".js", import.meta.url);
@@ -8,7 +9,7 @@ function workspace(root = "/repo", on = null, wsl = "Ubuntu") {
   const { cx, settle } = events(), timers = new Set(), reads = [], signals = [];
   const win = { active: true, visible: true, platform: "windows" };
   const ops = {}, host = {
-    globalThis: {}, app: () => win, settings: () => ({ wsl }), ops, review: {},
+    globalThis: {}, app: () => win, settings: () => ({ wsl }), ops, review,
     setShared: (name, update) => signals.push([name, update]),
     guard: async () => null, sh: async () => ({ code: 0 }), needsGit: () => false,
     writeTextFile: async () => {}, remote: { write: async () => {} },

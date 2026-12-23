@@ -20,6 +20,7 @@ import { div, svg, image, PathBuilder } from "gpui-kit";
 import { fileIcon, followFileIcons, isLight } from "./file-icons.js";
 import { fileLabel, lineCounts } from "./file-row.js";
 import { CommitCards } from "./commit-card.js";
+import * as commitDiff from "./commit-diff.js";
 import { groups, progress, worktrees, selectFiles, byFolder } from "./workflow.js";
 import { confirm, promptFor } from "./git-dialog.js";
 import { NAV, SIDEBAR_LIST, navigate } from "./navigation.js";
@@ -382,7 +383,7 @@ export default class GitPanel {
     this.page = null; this.more = false; this.stamp = null; this.graphError = null;
     this.graphRequest = null; this.mergeRequest = null; this.statsRequest = null;
     this.mergedStamp = null; this.statsReady = false; this.target = null;
-    this.sel = null; this.details = new Map(); this.empty = null; this.offer = null; this.wanted = null;
+    this.sel = null; this.details = new Map(); this.offer = null; this.wanted = null;
     this.job = null;
     this.noRepository = false; this.error = null; this.note = null; this.busy = null; this.stale = true; this.last = 0;
     this.turn = (this.turn ?? 0) + 1;
@@ -848,19 +849,28 @@ export default class GitPanel {
   load(sha, stash, base) {
     const key = base ? `${base}..${sha}` : sha;
     if (this.details.has(key)) return;
-    const root = this.root, on = this.on, entry = { loading: true };
+    const root = this.root, on = this.on, wsl = this.wsl, entry = { loading: true };
     this.details.set(key, entry);
     if (this.details.size > 60) this.details.delete(this.details.keys().next().value);
     const ask = (args) => exec("git", [...git.READ, ...args], { cwd: root, on });
+    if (!stash && !base) {
+      const parent = this.commits[this.index.get(sha)]?.parents[0] ?? null;
+      const req = { root, on, source: { kind: "commit", sha, parent } };
+      this.spawn(async cx => {
+        try {
+          const saved = commitDiff.lookup(req, wsl);
+          entry.files = saved?.files ?? await commitDiff.readFiles(ask, req.source);
+          if (!saved && this.details.get(sha) === entry && this.view === "graph" && this.sel?.sha === sha && !this.sel.other)
+            commitDiff.remember(req, wsl, entry.files, ask, cx);
+        } catch (e) { entry.error = String(e?.message ?? e); }
+        entry.loading = false;
+        cx.notify();
+      });
+      return;
+    }
     this.spawn(async (cx) => {
       try {
-        const parents = base ? [base] : stash ? [`${sha}^1`] : this.commits[this.index.get(sha)]?.parents ?? [];
-        let from = parents[0];
-        if (!from) {
-          // A first commit is compared with nothing: git's empty tree.
-          this.empty ??= (await ask(["hash-object", "-t", "tree", "/dev/null"])).stdout.trim();
-          from = this.empty;
-        }
+        const from = base || `${sha}^1`;
         const [names, stats, line] = await Promise.all([
           ask(["diff", "--name-status", "-z", "--no-renames", from, sha]),
           ask(["diff", "--numstat", "-z", "--no-renames", from, sha]),
@@ -1474,6 +1484,8 @@ export default class GitPanel {
       const c = this.commits[this.index.get(s.sha)];
       if (!c) return;
       source = { kind: "commit", sha: c.sha, parent: c.parents[0] ?? null, title: c.subject, sub: `${short(c.sha)} · ${c.author} · ${git.when(c.time)}` };
+      // The panel keeps more lists than the shared patch cache.
+      commitDiff.remember({ root: this.root, on: this.on, source }, this.wsl, this.details.get(s.sha)?.files);
     }
     this.pane(DIFF, { root: this.root, source, path, group: group ?? null }, tab);
   }

@@ -3,6 +3,9 @@
 export const branchName = (ref) => ref.replace(/^refs\/(heads|remotes)\//, "");
 export const storeKey = (req) => "git-diff.review." + JSON.stringify([req.on ?? null, req.root, req.source.branch, req.source.base]);
 export const oid = (s) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(s || "");
+export const DIFF = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames"];
+export const PATCH = [...DIFF, "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "--line-prefix=", "--submodule=short"];
+export const CONTEXT = 3;
 // What tells one source from another: in a viewed mark, and when a request for what is shown
 // comes again. A comparison of two commits is named by both: by the newer one alone it would
 // share the marks of that commit against its parent. A file's history is named by the file,

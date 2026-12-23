@@ -9,6 +9,8 @@ import { layout as lanes } from "../mods/git-diff/lanes.js";
 import * as git from "../mods/git-diff/git.js";
 import * as graph from "../mods/git-diff/graph.js";
 import * as diff from "../mods/git-diff/diff.js";
+import * as commitDiff from "../mods/git-diff/commit-diff.js";
+import * as review from "../mods/git-diff/review.js";
 import * as workflow from "../mods/git-diff/workflow.js";
 import { conflicts, resolveBlock, markers } from "../mods/git-diff/conflicts.js";
 
@@ -107,6 +109,50 @@ test("an oversized page falls back to the same history walk without bodies", asy
   assert.equal(git.parseLog(result.stdout)[0].subject, "1");
   assert.equal(calls.length, 2);
   assert.ok(calls[1].includes("--skip=100") && !calls[1].some(s => s.includes("%B")));
+});
+
+test("the sidebar reads statuses and counts together and prepares the same patches as individual clicks", async t => {
+  const { root, cmd, init, put, status, ok } = fixture(t);
+  const parent = await init(), calls = [], { cx, settle } = events();
+  const read = async args => {
+    calls.push(args);
+    return { code: 0, stdout: cmd(...git.READ, ...args) };
+  };
+  const first = await commitDiff.readFiles(read, { kind: "commit", sha: parent });
+  assert.deepEqual(first, [{ mark: "A", path: "file.txt", add: 1, del: 0, binary: false }]);
+  put("file.txt", "new\r\nlines\r\n");
+  put("new file.ts", "const value = 1;\n");
+  put("中文.md", "diff --git a/file.txt b/file.txt\n");
+  await ok("commit", { message: "Another", all: true });
+  const sha = status().oid, wsl = "Ubuntu", source = { kind: "commit", sha, parent };
+  const panel = panelHost({}, (_, args) => read(args.slice(git.READ.length)));
+  Object.assign(panel, { root, wsl, view: "graph", commits: [{ sha, parents: [parent] }], index: new Map([[sha, 0]]) });
+  calls.length = 0;
+  panel.pick({ kind: "commit", sha });
+  for (const task of panel.tasks.splice(0)) cx.spawn(task);
+  await settle();
+  assert.equal(calls.length, 2);
+  assert.ok(calls[0].includes("--raw") && calls[0].includes("--numstat"));
+  const req = { root, source }, entry = commitDiff.lookup(req, wsl);
+  assert.equal(panel.details.get(sha).files, entry.files);
+  assert.deepEqual(entry.files.map(f => [f.mark, f.add, f.del]), [["M", 2, 1], ["A", 1, 0], ["A", 1, 0]]);
+  for (const { path } of entry.files) {
+    assert.equal(entry.patches.get(path), cmd(...git.READ, "--literal-pathspecs", "-c", "core.quotePath=false",
+      ...review.PATCH, "-U3", parent, sha, "--", path));
+  }
+  assert.equal(commitDiff.lookup(req, "another distro"), undefined);
+  for (const change of [{ root: "/other" }, { on: "remote" }, { source: { ...source, parent: null } }, { source: { kind: "work" } }])
+    assert.equal(commitDiff.lookup({ ...req, ...change }, wsl), undefined);
+  put("binary", "hello\0world");
+  cmd("rm", "-q", "file.txt");
+  await ok("commit", { message: "Binary and deletion", all: true });
+  const next = { kind: "commit", parent: sha, sha: status().oid };
+  const files = await commitDiff.readFiles(read, next);
+  assert.deepEqual(files.map(f => [f.mark, f.binary]), [["A", true], ["D", false]]);
+  commitDiff.remember({ root, source: next }, wsl, files, read, cx);
+  commitDiff.remember(req, "another distro", [{ add: 1001, del: 0 }], read, cx);
+  await settle();
+  assert.equal(calls.length, 3, "no background patch for large or binary commits");
 });
 
 test("WSL startup messages don't hide an ordinary folder or a real Git error", async t => {
@@ -302,7 +348,7 @@ const snapshot = (root, branch = "main") => ({
   refs: "", stashes: "", remotes: "", trees: "",
 });
 function panelHost(ops, exec) {
-  const panel = view(src("source-control"), { ...workflow, git, ops, lanes, exec });
+  const panel = view(src("source-control"), { ...workflow, git, commitDiff, ops, lanes, exec });
   Object.assign(panel, { pin: { cwd: "/work", on: null }, choice: {}, pending: {}, surveys: new Map(),
     tasks: [], bad: new Set(), view: "work", watch() {}, showDraft() {}, find: { value: () => "" } });
   panel.reset();

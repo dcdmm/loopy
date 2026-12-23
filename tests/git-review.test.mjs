@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as graph from "../mods/git-diff/graph.js";
 import * as diff from "../mods/git-diff/diff.js";
+import * as commitDiff from "../mods/git-diff/commit-diff.js";
 import * as wrap from "../mods/git-diff/wrap.js";
 import * as review from "../mods/git-diff/review.js";
 import * as syntax from "../mods/git-diff/syntax.js";
@@ -54,18 +55,19 @@ test("opening a merge against another parent and comparing arbitrary commits kee
 });
 
 const handles = { new: () => ({ scroll_to_item() {} }) };
-const graphView = git => {
+const fileRecord = (path, add, del) => `:100644 100644 abcdef0 1234567 M\0${path}\0${add}\t${del}\t${path}\0`;
+const graphView = (git, root = "C:/test path") => {
   const Graph = functionsFrom(src("git-diff/graph-view"), {
-    ...graph, parseNumstat: diff.parseNumstat, VirtualListScrollHandle: handles,
+    ...graph, commitDiff, settings: () => ({}), VirtualListScrollHandle: handles,
   }, ["GraphView"]).GraphView;
-  return new Graph({ root: "C:/test path", on: null }, git);
+  return new Graph({ root, on: null }, git);
 };
 
 test("graph selection, base, comparison and merge parent drive read-only Git commands", async () => {
   const calls = [], ask = [], { cx, settle } = events();
   const graph = graphView(async args => {
     calls.push(args);
-    return { code: 0, stdout: args[0] === "log" ? history : "3\t1\t目录/file.ts\0" };
+    return { code: 0, stdout: args[0] === "log" ? history : fileRecord("目录/file.ts", 3, 1) };
   });
   const cmd = name => graph.command(name, cx, { take: r => ask.push(r) });
   graph.refresh(cx);
@@ -87,11 +89,11 @@ test("graph selection, base, comparison and merge parent drive read-only Git com
 
 test("out-of-order reads cannot display the previous commit's file list", async () => {
   const jobs = [], { cx, settle } = events();
-  const g = graphView(() => new Promise(resolve => jobs.push(resolve)));
+  const g = graphView(() => new Promise(resolve => jobs.push(resolve)), "/out-of-order");
   g.select(commits[0], cx);
   g.select(commits[1], cx);
-  jobs[1]({ code: 0, stdout: "2\t0\tnew.js\0" });
-  jobs[0]({ code: 0, stdout: "1\t0\told.js\0" });
+  jobs[1]({ code: 0, stdout: fileRecord("new.js", 2, 0) });
+  jobs[0]({ code: 0, stdout: fileRecord("old.js", 1, 0) });
   await settle();
   assert.equal(g.files[0].path, "new.js");
 });
@@ -142,6 +144,66 @@ const patch = [
   "+return newValue;",
   " end",
 ].join("\n");
+
+function commitPane(wsl, gitOf) {
+  const p = view(src("git-diff/main"), { commitDiff, diff, wrap, review, syntax, settings: () => ({ wsl }) });
+  return Object.assign(p, { pending: {}, viewed: {}, scroll: handles.new(), splitScroll: handles.new(), watch() {}, gitOf });
+}
+
+test("a warmed commit opens before the previous request finishes and whole-file mode still reads Git", async () => {
+  const { cx, settle } = events(), wsl = "Ubuntu", calls = [], path = "new.js";
+  const req = { root: "/fast", source: graph.source(commits[0]), path };
+  const stdout = `diff --git a/${path} b/${path}\n${patch}\n`;
+  const files = [{ path, mark: "M", add: 3, del: 2 }];
+  commitDiff.remember(req, wsl, files, async () => ({ code: 0, stdout }), cx);
+  await settle();
+  let finish;
+  const p = commitPane(wsl, async (_, args) => {
+    calls.push(args);
+    if (calls.length === 1) return new Promise(resolve => { finish = resolve; });
+    return { code: 0, stdout };
+  });
+  p.take({ ...req, path: "old.js", source: graph.source(commits[1]) }, cx);
+  p.take(req, cx);
+  assert.equal(p.cur.path, path);
+  assert.equal(p.doc.hunks.length, 1);
+  assert.equal(calls.length, 1, "clicking the prepared file makes no Git calls");
+  finish({ code: 0, stdout: fileRecord("old.js", 1, 0) });
+  await settle();
+  assert.equal(p.cur.path, path);
+  assert.equal(p.listing, false);
+  assert.equal(p.error, null);
+  p.whole = true;
+  await p.open(cx, false);
+  assert.equal(calls.length, 2);
+  assert.ok(calls[1].includes("-U100000"));
+  assert.equal(calls[1].at(-1), path);
+  assert.equal(p.doc.note, null);
+});
+
+test("a missing background diff needs just one file read and incomplete lists are never reused", async () => {
+  const { cx, settle } = events(), wsl = "Ubuntu", calls = [], path = "file.txt";
+  const req = { root: "/fallback", source: graph.source(commits[0]), path };
+  await assert.rejects(commitDiff.readFiles(async () => ({ code: 0, stdout: fileRecord(path, 1, 1).split("\t")[0] }), req.source));
+  await assert.rejects(commitDiff.readFiles(async () => ({ code: 0, stdout: ":100644 100644 a b M\0file.txt\0" }), req.source));
+  const files = [path, "next.txt"].map(path => ({ path, mark: "M", add: 1, del: 1 }));
+  commitDiff.remember(req, wsl, files, async () => ({ code: 1 }), cx);
+  await settle();
+  const p = commitPane(wsl, async (_, args) => {
+    calls.push(args);
+    return { code: 0, stdout: patch.replace("demo", args.at(-1)) };
+  });
+  p.take(req, cx);
+  await settle();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].at(-1), path);
+  assert.equal(p.doc.hunks.length, 1);
+  p.take({ ...req, path: "next.txt" }, cx);
+  assert.equal(p.doc, null, "never show the previous patch under the new filename");
+  p.take({ ...req, path: "next.txt" }, cx);
+  await settle();
+  assert.equal(p.doc.hunks[0].note, "next.txt");
+});
 
 test("paired rows align past new lines, preserve inline order and find each edit inside a single hunk", () => {
   const doc = diff.parse(patch), left = diff.split(doc), inline = diff.unified(doc);

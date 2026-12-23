@@ -35,6 +35,7 @@ import { v_flex, h_flex, Scrollbar, ScrollHandle, v_virtual_list, VirtualListScr
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, props, openOverlay, run, layout, shared, setShared, nextCommand, checking, appHome, window as app } from "herdr";
 import { mkdir, unlink, writeFile } from "fs/promises";
 import * as diff from "./diff.js";
+import * as commitDiff from "./commit-diff.js";
 import * as images from "./images.js";
 import * as history from "./history.js";
 import * as review from "./review.js";
@@ -65,8 +66,7 @@ const CHROME = (name) => `mods/workspace-chrome/${name}.svg`;
 // A read writes nothing under .git: the pane watches that folder. And a path is that file and
 // no other: without `--literal-pathspecs` git reads `*`, `[` and a first `:` as a pattern.
 const READ = ["--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
-const DIFF = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames"];
-const PATCH = [...DIFF, "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "--line-prefix=", "--submodule=short"];
+const { DIFF, PATCH, CONTEXT } = review;
 const patchArgs = (range, context, path) => [...PATCH, `-U${context}`, ...range, "--", path];
 // The commit that renamed a file, read with both of its names: one diff, of what changed in it.
 const renamedArgs = (range, context, from, path) => [...PATCH.filter((a) => a !== "--no-renames"), "-M", `-U${context}`, ...range, "--", from, path];
@@ -102,7 +102,7 @@ const STEP = 42;
 // Leave enough columns to read short statements on both sides at the configured font size.
 const WIDE = 540, MIN_COLUMNS = 32, RULER = 10, DIVIDER = 3;
 // Lines around a change, and "all of them" for the whole file.
-const CONTEXT = 3, WHOLE = 100000;
+const WHOLE = 100000;
 const GAP_LINES = 80, EXPANDED_LINES = 640;
 // How much comparing of words one file gets (the lengths of two lines, multiplied, summed).
 const WORDS = 6000000;
@@ -340,15 +340,17 @@ export default class GitDiff extends View {
 
   // The files of what is shown, in one list or two.
   lists(cx) {
-    // One at a time: asked again meanwhile, it starts over when this one ends.
-    if (this.listing) { this.relist = true; return; }
     const req = this.req, s = req.source;
+    // Coalesce refreshes, but never queue a new commit click behind an
+    // obsolete read. Both read() and open() check the request before publishing.
+    if (this.listing && (this.listing === req || s.kind !== "commit")) { this.relist = true; return; }
     this.workChanges?.begin();
     this.stale = false; this.away = false;
-    this.listing = true; this.listedAt = Date.now();
+    this.listing = req; this.relist = false; this.listedAt = Date.now();
     cx.spawn(async (cx) => {
       try { await this.read(cx, req, s); }
       catch (e) { if (this.req === req) this.error = String(e?.message ?? e); }
+      if (this.listing !== req) return;
       this.cost = Date.now() - this.listedAt;
       // Whatever happened above, the next one can start: a request for another commit ends
       // this one early, and must not leave the pane waiting for ever.
@@ -368,8 +370,17 @@ export default class GitDiff extends View {
       // do), `--name-status` also names files that were only touched.
       return { id, label, files: diff.parseNameStatus(names.stdout).filter((f) => counts[f.path] || f.mark === "U").map((f) => ({ ...f, mark: f.mark === "U" ? "!" : f.mark, ...(counts[f.path] ?? {}) })) };
     };
-    let groups, from = null, range = null, head = null;
-    if (s.kind === "work") {
+    let groups, from = null, range = null, head = null, snapshot = null;
+    if (s.kind === "commit") {
+      [from] = review.sourceEnds(s);
+      const wsl = settings()?.wsl;
+      snapshot = commitDiff.lookup(req, wsl);
+      const list = snapshot?.files ?? await commitDiff.readFiles(args => this.gitOf(req, args), s);
+      if (this.req !== req) return;
+      if (!snapshot) commitDiff.remember(req, wsl, list);
+      if (!from) from = await this.emptyTree(req);
+      groups = [{ id: "files", label: "Files", files: list }];
+    } else if (s.kind === "work") {
       const [staged, unstaged, fresh, branch, tip] = await Promise.all([
         files("Staged", "staged", ["--cached"]), files("Unstaged", "unstaged", []),
         this.gitOf(req, ["ls-files", "--others", "--exclude-standard", "-z"]),
@@ -410,7 +421,7 @@ export default class GitDiff extends View {
       }
     }
     if (this.req !== req) return;
-    this.from = from; this.range = range; this.workHead = head;
+    this.from = from; this.range = range; this.workHead = head; this.snapshot = snapshot;
     groups = groups.filter((g) => g.files.length);
     this.groups = groups; this.error = null; this.loaded = true;
     this.prune();
@@ -421,7 +432,11 @@ export default class GitDiff extends View {
     const next = found(want) ?? found(this.cur) ?? all[0] ?? null;
     if (!next) { this.cur = null; this.doc = null; return; }
     const other = !this.cur || next.path !== this.cur.path || next.group !== this.cur.group;
-    if (other) { this.whole = false; this.cur = { group: next.group, path: next.path }; }
+    if (other) {
+      this.whole = false;
+      this.cur = { group: next.group, path: next.path };
+      if (s.kind === "commit") this.doc = null;
+    }
     // A commit's file never changes; an uncommitted one is read again every time, since the
     // same line can be edited twice and the list would look the same.
     if (other || !this.doc || s.kind === "work") await this.open(cx, other);
@@ -621,6 +636,9 @@ export default class GitDiff extends View {
         const r = await this.gitOf(req, ["show", `${s.sha}^3:${f.path}`]);
         raw = r.stdout;
         parsed = r.code !== 0 ? { note: "This file can't be read" } : raw.includes("\0") ? { binary: true, hunks: [] } : diff.added(raw);
+      } else if (s.kind === "commit" && !whole && this.snapshot?.patches.has(f.path)) {
+        raw = this.snapshot.patches.get(f.path);
+        parsed = diff.parse(raw);
       } else {
         const step = s.kind === "history" ? this.step() : null, context = whole ? WHOLE : CONTEXT;
         // A row's IDs become arguments of git: commit IDs and nothing else (history.js checks too).

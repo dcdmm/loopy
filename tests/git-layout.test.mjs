@@ -3,6 +3,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { events, functionsFrom, view } from "./mod-view.mjs";
 import * as git from "../mods/git-diff/git.js";
+import * as commitDiff from "../mods/git-diff/commit-diff.js";
 import * as review from "../mods/git-diff/review.js";
 import * as workflow from "../mods/git-diff/workflow.js";
 
@@ -52,7 +53,7 @@ function fixture({ zoom = 1, exec } = {}) {
   } };
   const fileRows = functionsFrom(src("file-row"), elements, ["fileLabel", "lineCounts"]);
   const panel = view(src("source-control"), {
-    ...elements, ...workflow, ...fileRows, ...graphHost, git, SIDEBAR_LIST, checking: () => false, settings, exec,
+    ...elements, ...workflow, ...fileRows, ...graphHost, git, commitDiff, SIDEBAR_LIST, checking: () => false, settings, exec,
     shared: key => data.get(key), setShared: (key, value) => data.set(key, value),
     fileIcon: () => null, isLight: () => false,
     Textarea: { new: element }, Input: { new: element },
@@ -383,6 +384,7 @@ test("opening a Graph file reuses the visible list for that commit and parent on
   panel.detail({});
   nodes.get("git-c-0").on_click({}, cx);
   assert.equal(viewer.want.path, files[0].path);
+  assert.equal(commitDiff.lookup(viewer.req, panel.wsl).files, files);
   assert.equal(await width(), 1100);
   nodes.get("gd-toggle-list").on_click({}, cx);
   assert.equal(await width(), 850);

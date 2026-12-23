@@ -1,10 +1,11 @@
 // Loopy's repository graph lives in the diff pane. Commit inspection only reads
 // Git objects. Opening a comparison hands immutable endpoints to the diff viewer.
 import { div, svg, PathBuilder } from "gpui-kit";
+import { settings } from "herdr";
 import { h_flex, v_flex, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { fileLabel } from "./file-row.js";
 import { CommitCards } from "./commit-card.js";
-import { parseNumstat } from "./diff.js";
+import * as commitDiff from "./commit-diff.js";
 import { navigate } from "./navigation.js";
 import { tracks, source, parseLog, logArgs, readLog, historyPage, PAGE, LIMIT, DISPLAY_LANES } from "./graph.js";
 
@@ -126,17 +127,14 @@ export default class GraphView {
     this.problem = null;
     this.filesScroll.scroll_to_item(0);
     if (!this.selected || this.base === this.selected.sha) return;
-    const s = this.source();
-    const args = ["--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z"];
-    const revisions = s.kind === "compare" ? [s.from, s.to] : [s.parent, s.sha];
+    const s = this.source(), req = { ...this.repo, source: s }, wsl = settings()?.wsl;
     cx.spawn(async cx => {
       try {
-        const result = await this.git(revisions[0]
-          ? ["diff", ...args, ...revisions, "--"]
-          : ["diff-tree", "--root", "-r", "--no-commit-id", ...args, s.sha, "--"]);
+        const saved = commitDiff.lookup(req, wsl);
+        const files = saved?.files ?? await commitDiff.readFiles(this.git, s);
         if (read !== this.read) return;
-        if (result.code) throw new Error(result.stderr.trim() || "Could not read changed files.");
-        this.files = Object.entries(parseNumstat(result.stdout)).map(([path, counts]) => ({ path, ...counts }));
+        this.files = files;
+        if (!saved) commitDiff.remember(req, wsl, files, this.git, cx);
       } catch (e) {
         if (read === this.read) this.problem = e.message ?? String(e);
       } finally { cx.notify(); }
