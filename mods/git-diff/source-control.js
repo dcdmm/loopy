@@ -1439,6 +1439,11 @@ export default class GitPanel {
 
   menu(m) {
     const all = { ...this.about(), tab: focused()?.tab, ...m };
+    if (m.kind === "commit" && !all.on) {
+      const commit = this.commits[this.index.get(m.sha)];
+      const info = commit?.info;
+      if (info) all.info = { author: info.author, date: info.date, message: info.message };
+    }
     if (m.kind === "worktrees") all.trees = this.worktrees;
     if (m.kind === "repo" || m.kind === "work") {
       all.staged = this.status.staged.length;

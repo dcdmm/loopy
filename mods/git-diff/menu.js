@@ -24,7 +24,8 @@
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { props, closeOverlay, openOverlay, theme } from "herdr";
+import { props, closeOverlay, openOverlay, theme, checking, exec, focused, notify, settings } from "herdr";
+import { agentAttachment } from "./agent-context.js";
 import { promptFor } from "./git-dialog.js";
 import * as ops from "./ops.js";
 
@@ -38,6 +39,28 @@ const ICON = {
 };
 const short = (sha) => sha.slice(0, 7);
 
+// A one-shot task outlives this popup. No patch or commit message is written
+// to the panel's persisted request channel.
+function addToAgent(menu, cx) {
+  if (checking() || menu.on) return;
+  const wsl = settings().wsl;
+  const current = () => settings().wsl === wsl && (!menu.tab || focused()?.tab === menu.tab);
+  if (!current()) return;
+  cx.spawn(async () => {
+    let item;
+    try {
+      item = await agentAttachment(menu, args => {
+        if (!current()) throw Error();
+        return exec("git", args, { cwd: menu.root, on: null });
+      });
+    } catch { item = { error: "Could not read the Git selection." }; }
+    if (!current()) return;
+    if (item.error) return notify({ title: item.error, level: "warning" });
+    openOverlay({ mod: "loopy-sessions", kind: "dialog", modal: true, width: 520,
+      props: { agentMessage: { attachments: [item] } } });
+  }, { owner: null });
+}
+
 // How a repository of the "repos" list stands: its branch, a dot and the number of files
 // changed, and how far it is ahead of its upstream and behind it.
 const stands = (t, s) => h_flex().flex_none().gap(5).items_center().text_size(11).text_color(t.dim)
@@ -49,6 +72,7 @@ const stands = (t, s) => h_flex().flex_none().gap(5).items_center().text_size(11
 // Rows: { label, icon, act, state?, rule? (a line above) } and { section, rule? } (a heading, not a choice).
 function rows(m) {
   const out = [];
+  const agent = { label: "Add to Agent…", icon: "plus", act: cx => addToAgent(m, cx) };
   const at = { root: m.root, on: m.on };
   const ask = (r) => () => ops.request({ ...at, ...r });
   const copy = (label, text, rule) => ({ label, icon: "copy", rule, act: ask({ op: "copy", text }) });
@@ -80,6 +104,7 @@ function rows(m) {
   if (m.kind === "commit") {
     out.push({ section: `${short(m.sha)}  ${m.subject ?? ""}` });
     out.push(copy("Copy Commit ID", m.sha), copy("Copy Subject", m.subject ?? ""));
+    if (!m.on) out.push(agent);
     const branches = [...new Set(m.branches)];
     if (branches.length === 1) out.push(copy("Copy Branch Name", branches[0]));
     else for (const name of branches) out.push({ ...copy(`Copy ${name}`, name), tip: name });
@@ -184,6 +209,7 @@ function rows(m) {
         : { label: "Stage", icon: "plus", act: ask({ op: "stage", paths: [m.path], expect: here }) });
     }
     if (m.mark !== "D") out.push({ label: "Open in Editor", icon: "edit", act: ask({ op: "edit", path: m.path }) });
+    if (m.work && !m.on) out.push(agent);
     if (m.work && m.mark === "U" && m.path !== ".gitignore")
       out.push(question("Add to .gitignore", "plus", `Ignore only “${m.path}” in this repository. The file stays on disk.`, { op: "ignore", path: m.path }));
     // The commits that changed the file. One git doesn't have yet has none.
@@ -288,9 +314,9 @@ export default class Menu {
     const p = props() ?? {};
     const list = rows(p.menu ?? {});
     const choices = list.filter((r) => r.act);
-    const choose = (r) => {
+    const choose = (r, cx) => {
       closeOverlay(p.overlay);
-      r.act();
+      r.act(cx);
     };
     // The popup is as tall as its rows, so nothing here may scroll by itself: a list too long
     // for it is given the height it may have, and scrolls in that.
@@ -307,7 +333,7 @@ export default class Menu {
       .on_key_down((e, cx) => {
         if (e.key === "down") this.at = (this.at + 1) % choices.length;
         else if (e.key === "up") this.at = (this.at + choices.length - 1) % choices.length;
-        else if (e.key === "enter") { if (choices[this.at]) choose(choices[this.at]); }
+        else if (e.key === "enter") { if (choices[this.at]) choose(choices[this.at], cx); }
         else if (e.key === "escape") closeOverlay(p.overlay);
         else return;
         cx.notify();
@@ -328,7 +354,7 @@ export default class Menu {
               .text_color(t.foreground)
               .when(choices[this.at] === r, (el) => el.bg(t.selected))
               .hover((s) => s.bg(t.hover))
-              .on_click(() => choose(r))
+              .on_click((_e, cx) => choose(r, cx))
               .child(ICON[r.icon] ? svg(ICON[r.icon]).size(14).flex_none().text_color(t.muted) : div().w(14).flex_none())
               .child(div().flex_1().min_w(0).truncate().when(Boolean(r.tip), (el) => el.tooltip(r.tip)).child(r.label))
               .when(Boolean(r.state), (el) => el.child(stands(t, r.state))))));

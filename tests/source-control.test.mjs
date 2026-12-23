@@ -1046,3 +1046,77 @@ test("dialog requests keep their Git revision, and commit-all requires a user ch
   for (const url of ["--help", "ext::anything", "https://user:pass@example.org"]) assert.ok(workflow.formError({ op: "clone", url, folder: "example" }));
   assert.ok(workflow.formError({ op: "clone", url: "https://example.org/x.git", folder: "../x" }));
 });
+
+test("Git attachments quote one literal path and the exact staged, unstaged or untracked version", async t => {
+  const { agentAttachment } = await import("../mods/git-diff/agent-context.js");
+  const { root, init, cmd, put } = fixture(t);
+  await init();
+  const read = args => exec("git", args, { cwd: root });
+  const path = "file.txt";
+  put(path, "staged text\n");
+  cmd("add", "--", path);
+  put(path, "working text\n");
+  put("other", "private unrelated file\n");
+  const fresh = process.platform === "win32" ? "--output=surprise" : "--output=surprise * [x] 中";
+  put(fresh, "new file");
+  const before = readFileSync(join(root, ".git/index"));
+  const file = { root, work: true, kind: "file", path, mark: "M" };
+  const staged = await agentAttachment({ ...file, staged: true }, read);
+  assert.match(staged.source, /Staged changes/);
+  assert.match(staged.text, /-original\n\+staged text/);
+  assert.doesNotMatch(staged.text, /working text/);
+  const unstaged = await agentAttachment(file, read);
+  assert.match(unstaged.text, /-staged text\n\+working text/);
+  assert.doesNotMatch(unstaged.text, /original/);
+  const untracked = await agentAttachment({ ...file, path: fresh, mark: "U" }, read);
+  assert.match(untracked.text, /\+new file/);
+  assert.doesNotMatch(untracked.text, /private unrelated/);
+  assert.equal(existsSync(join(root, "surprise")), false);
+  assert.ok((await agentAttachment({ ...file, mark: "U" }, read)).error);
+  put(path, "a".repeat(12001));
+  assert.match((await agentAttachment(file, read)).error, /12,000/);
+  assert.deepEqual(readFileSync(join(root, ".git/index")), before);
+  for (const changes of [{ path: "../away" }, { on: "remote" }, { work: false }, { path: "/outside" }])
+    assert.ok((await agentAttachment({ ...file, ...changes }, assert.fail)).error);
+});
+
+test("Graph quotes a full commit ID and the whole message, with and without the log cache", async t => {
+  const { agentAttachment } = await import("../mods/git-diff/agent-context.js");
+  const { root, init, cmd } = fixture(t);
+  await init();
+  cmd("commit", "--allow-empty", "-qm", "subject", "-m", "one\ntwo");
+  const [row] = git.parseLog(cmd(...git.logArgs(1)));
+  const menu = { kind: "commit", root, sha: row.sha };
+  const cached = await agentAttachment({ ...menu, info: row.info }, assert.fail);
+  assert.ok(cached.source.includes(root) && cached.source.includes(row.sha));
+  assert.equal(cached.text, "subject\n\none\ntwo");
+  const direct = await agentAttachment(menu, args => exec("git", args, { cwd: root }));
+  assert.deepEqual(direct, cached);
+  assert.ok((await agentAttachment({ ...menu, sha: "--output=oops" }, assert.fail)).error);
+});
+
+test("the local SCM actions open a draft only after a stable read and do not persist content", async () => {
+  const { agentAttachment } = await import("../mods/git-diff/agent-context.js");
+  const { cx, settle } = events();
+  const dialogs = [], reads = [], notices = [];
+  const host = { wsl: "Ubuntu" };
+  const { rows } = functionsFrom(src("menu"), {
+    agentAttachment, settings: () => host, focused: () => ({ tab: "current" }), checking: () => false,
+    exec: async (...args) => { reads.push(args); return { code: 0, stdout: "diff --git a/x b/x\n" }; },
+    openOverlay: spec => dialogs.push(spec), notify: info => notices.push(info), ops: { request: assert.fail },
+  }, ["rows"]);
+  const attach = m => rows(m).find(r => r.label === "Add to Agent…");
+  const file = { kind: "file", work: true, root: "/project", path: "x", tab: "current" };
+  const commit = { kind: "commit", root: "/project", sha: "a".repeat(40), branches: [], info: { message: "message" } };
+  assert.ok(!attach({ ...file, work: false }));
+  for (const m of [commit, file]) assert.ok(!attach({ ...m, on: "remote" }));
+  assert.equal(reads.length, 0);
+  attach(commit).act(cx); await settle();
+  assert.equal(dialogs[0].props.agentMessage.attachments[0].text, "message");
+  attach(file).act(cx); await settle();
+  assert.equal(dialogs[1].mod, "loopy-sessions");
+  assert.match(dialogs[1].props.agentMessage.attachments[0].text, /diff --git/);
+  attach(file).act(cx); host.wsl = "Other"; await settle();
+  assert.equal(dialogs.length, 2);
+  assert.equal(notices.length, 0);
+});
