@@ -645,7 +645,7 @@ export default class GitPanel {
     cx.spawn(async cx => {
       try {
         const args = git.logArgs(git.PAGE + 1, Boolean(this.status.oid), previous?.items.length);
-        const result = await this.readGit(args);
+        const result = await git.readLog(args => this.readGit(args), args);
         if (this.graphRequest !== request) return;
         if (result.code) throw new Error(result.stderr.trim() || "Could not read history");
         const page = git.historyPage(previous, git.parseLog(result.stdout));

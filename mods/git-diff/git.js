@@ -24,11 +24,36 @@ export function historyPage(previous, records) {
   return { items: [...(previous?.items ?? []), ...records.slice(0, PAGE)], next: records[PAGE]?.sha ?? null };
 }
 
+// Keep the card in the final text field of both log formats. Git prints the
+// subject and identity fields on single lines. Only the last field can span lines.
+export const CARD_FIELDS = "%s%n%ae%n%aI%n%cn%n%ce%n%cI%n%B";
+export function logMessage(author, text) {
+  const end = text.indexOf("\n");
+  if (end < 0) return { subject: text };
+  const subject = text.slice(0, end);
+  // Avoid retaining unusually large messages across thousands of graph rows.
+  if (text.length > 12 * 1024) return { subject };
+  const [, email, date, committer, address, committed, ...body] = text.split("\n");
+  return { subject, info: { author, email, date, committer, address, committed, message: body.join("\n").trimEnd() } };
+}
+
+// Herdr caps process output. Retry a page of very large messages with only
+// subjects, so each full message can still be read individually on hover.
+export async function readLog(read, args) {
+  try {
+    const result = await read(args);
+    if (!result.stdout || result.stdout.endsWith(RECORD) || result.code) return result;
+  } catch (error) {
+    if (!/output|limit|too (?:big|large)|truncat/i.test(String(error))) throw error;
+  }
+  return read(args.map(arg => arg.replace(CARD_FIELDS, "%s")));
+}
+
 // The history of every branch, tag and remote branch, and of HEAD. Not `--all`: other tools
 // keep refs of their own (refs/stash, a review tool's), and their commits would show as tips
 // that belong to nothing. Before the first commit there is no HEAD to name.
 export const logArgs = (limit, head = true, skip = 0) => ["log", "--branches", "--tags", "--remotes", ...(head ? ["HEAD"] : []), "--date-order", `-n${limit}`, ...(skip ? [`--skip=${skip}`] : []),
-  "-z", "--format=%H%x1f%P%x1f%at%x1f%an%x1f%s"];
+  "--no-color", "--no-notes", "--no-show-signature", "-z", "--format=%H%x1f%P%x1f%at%x1f%an%x1f" + CARD_FIELDS];
 
 // [{ sha, parents, author, time (seconds), subject }], newest first.
 export function parseLog(text) {
@@ -38,25 +63,32 @@ export function parseLog(text) {
     if (f.length < 5) continue;
     const parents = f[1] ? f[1].split(" ") : [];
     if (!oid(f[0]) || !parents.every(oid)) continue;
-    out.push({ sha: f[0], parents, author: f[3], time: Number(f[2]) || 0, subject: f.slice(4).join(FIELD) });
+    out.push({ sha: f[0], parents, author: f[3], time: Number(f[2]) || 0, ...logMessage(f[3], f.slice(4).join(FIELD)) });
   }
   return out;
 }
 
-// Leave full messages out of the paged log. The graph already has the first
-// parent's file counts for a selected commit, so it can skip the diff here.
-export async function commitInfo(read, sha, files) {
+// Diff statistics are much more expensive than messages. Only ask for them
+// for a hovered commit whose first-parent file list isn't already available.
+export async function commitInfo(read, sha, files, info) {
   if (!oid(sha)) throw new Error("Invalid commit ID.");
-  const stats = files ? ["--no-patch"] : ["--numstat", "--root", "--diff-merges=first-parent",
-    "--no-ext-diff", "--no-textconv", "--no-renames"];
-  const result = await read(["show", "--no-color", "--no-notes", "--no-show-signature", "-z",
-    "--format=%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%B", ...stats, sha, "--"]);
-  const [author, email, date, committer, address, committed, message, ...changes] = result.stdout.split(RECORD);
-  if (result.code || message == null) throw new Error("Could not read this commit.");
-  const counts = files ?? Object.values(parseNumstat(changes.join(RECORD)));
-  return { author, email, date, committer, address, committed, message: message.trimEnd(),
-    files: counts.length, add: counts.reduce((n, f) => n + (f.add || 0), 0),
-    del: counts.reduce((n, f) => n + (f.del || 0), 0) };
+  if (!info || !files) {
+    const stats = files ? ["--no-patch"] : ["--numstat", "--root", "--diff-merges=first-parent",
+      "--no-ext-diff", "--no-textconv", "--no-renames"];
+    const result = await read(["show", "--no-color", "--no-notes", "--no-show-signature", "-z",
+      info ? "--format=" : "--format=%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%B", ...stats, sha, "--"]);
+    if (result.code) throw new Error("Could not read this commit.");
+    let raw = result.stdout;
+    if (!info) {
+      const [author, email, date, committer, address, committed, message, ...changes] = raw.split(RECORD);
+      if (message == null) throw new Error("Could not read this commit.");
+      info = { author, email, date, committer, address, committed, message: message.trimEnd() };
+      raw = changes.join(RECORD);
+    }
+    files ??= Object.values(parseNumstat(raw));
+  }
+  return { ...info, files: files.length, add: files.reduce((n, f) => n + (f.add || 0), 0),
+    del: files.reduce((n, f) => n + (f.del || 0), 0) };
 }
 
 export const refArgs = ["for-each-ref", "--format=%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream:short)%1f%(upstream:track)%1f%(creatordate:unix)%1f%(upstream:remotename)%1f%(upstream:remoteref)%1f%(if)%(worktreepath)%(then)Y%(end)%1f%(subject)%00",

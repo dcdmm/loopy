@@ -6,7 +6,7 @@ import { fileLabel } from "./file-row.js";
 import { CommitCards } from "./commit-card.js";
 import { parseNumstat } from "./diff.js";
 import { navigate } from "./navigation.js";
-import { tracks, source, parseLog, logArgs, historyPage, PAGE, LIMIT, DISPLAY_LANES } from "./graph.js";
+import { tracks, source, parseLog, logArgs, readLog, historyPage, PAGE, LIMIT, DISPLAY_LANES } from "./graph.js";
 
 const ROW = 27, STEP = 14, FILE_ROW = 25;
 const icon = name => "mods/git-diff/" + name + ".svg";
@@ -80,7 +80,7 @@ export default class GraphView {
     const previous = more ? this.page : null;
     cx.spawn(async cx => {
       try {
-        const log = await this.git(logArgs(this.all, PAGE, previous?.items.length));
+        const log = await readLog(this.git, logArgs(this.all, PAGE, previous?.items.length));
         if (request !== this.request) return;
         if (log.code) throw new Error(log.stderr.trim() || "Could not load Git history.");
         const page = historyPage(previous, parseLog(log.stdout));

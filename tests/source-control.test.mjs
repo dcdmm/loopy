@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { events, functionsFrom, view } from "./mod-view.mjs";
 import { layout as lanes } from "../mods/git-diff/lanes.js";
 import * as git from "../mods/git-diff/git.js";
+import * as graph from "../mods/git-diff/graph.js";
 import * as diff from "../mods/git-diff/diff.js";
 import * as workflow from "../mods/git-diff/workflow.js";
 import { conflicts, resolveBlock, markers } from "../mods/git-diff/conflicts.js";
@@ -79,11 +80,33 @@ test("commit hover reads the full message and first-parent counts, reusing selec
   assert.match(info.date, /^\d{4}-\d\d-\d\dT/);
   assert.deepEqual([info.files, info.add, info.del], [1, 2, 1]);
   assert.ok(calls.at(-1).includes("--no-patch"));
+  for (const [source, args] of [[git, git.logArgs(100)], [graph, graph.logArgs(true, 100)]]) {
+    assert.ok(!args.includes("--numstat") && !args.includes("--shortstat"));
+    const [row] = source.parseLog(cmd(...args));
+    assert.equal(row.subject, "多行说明");
+    assert.equal(row.info.message, info.message);
+    assert.equal(row.info.email, info.email);
+    assert.equal(row.info.date, info.date);
+    assert.equal(row.info.committer, info.committer);
+    const summary = await git.commitInfo(read, row.sha, null, row.info);
+    assert.deepEqual(summary, info);
+  }
   cmd("checkout", "-q", "main");
   cmd("merge", "--no-ff", "-qm", "Merge topic", "topic");
   const merge = await git.commitInfo(read, cmd("rev-parse", "HEAD").trim());
   assert.deepEqual([merge.files, merge.add, merge.del], [1, 2, 1]);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 5);
+});
+
+test("an oversized page falls back to the same history walk without bodies", async () => {
+  const args = git.logArgs(101, true, 100), calls = [];
+  const result = await git.readLog(async input => {
+    calls.push(input);
+    return { code: 0, stdout: calls.length === 1 ? "truncated" : record(1) };
+  }, args);
+  assert.equal(git.parseLog(result.stdout)[0].subject, "1");
+  assert.equal(calls.length, 2);
+  assert.ok(calls[1].includes("--skip=100") && !calls[1].some(s => s.includes("%B")));
 });
 
 test("WSL startup messages don't hide an ordinary folder or a real Git error", async t => {

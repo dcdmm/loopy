@@ -28,7 +28,7 @@ function fixture({ zoom = 1, exec } = {}) {
       }
       if (method === "text_size") node.fontSize = value;
       if (method === "truncate") node.truncated = true;
-      if (["h", "w", "left", "max_w", "tooltip", "text_ellipsis_middle", "text_ellipsis_start"].includes(method))
+      if (["h", "w", "left", "max_w", "open_delay", "tooltip", "text_ellipsis_middle", "text_ellipsis_start"].includes(method))
         node[method] = value ?? true;
       if (method === "overflow_y_scrollbar") node.scrollable = true;
       if (method.startsWith("on_")) {
@@ -275,15 +275,42 @@ test("Graph keeps a single summary line and reads only the hovered commit, even 
   assert.deepEqual(reads, [parent, sha]);
 });
 
+test("Graph shows the log message before stats arrive and skips Git entirely for known files", async () => {
+  const reads = [];
+  let resolve;
+  const { panel, cx, elements, nodes, labels, settle } = fixture({ exec: (_, args) => {
+    reads.push(args);
+    return new Promise(done => { resolve = done; });
+  } });
+  const cards = panel.commitCards(), first = "a".repeat(40), last = "b".repeat(40);
+  const info = { author: "Alice", email: "a@test", date: "2026-12-23T12:01:00+08:00", message: "Title\n\nBody from history" };
+  const row = { sha: first, subject: "Title", parents: [last], info: { ...info, committer: "Alice", address: info.email, committed: info.date } };
+  cx.timer.after = (delay, fn) => { assert.ok(delay < 100); fn(cx); };
+  cards.point(row, cx);
+  cards.wrap({}, elements.div(), row, []);
+  assert.ok(nodes.get("commit-row-" + first).open_delay < 100);
+  assert.ok(labels.includes("Body from history"));
+  assert.ok(!labels.some(l => l.includes("undefined")));
+  assert.ok(reads[0].includes("--format="));
+  resolve({ code: 0, stdout: "3\t1\tfile.js\0" });
+  await settle();
+  assert.equal(cards.cache.get(first).add, 3);
+  panel.details.set(last, { files: [{ path: "app.js", add: 4, del: 3 }] });
+  cards.point({ ...row, sha: last }, cx);
+  await settle();
+  assert.equal(reads.length, 1);
+  assert.equal(cards.cache.get(last).add, 4);
+});
+
 test("late responses leave the last hover readable when the pointer moves onto the card", async () => {
   const jobs = [];
   const { panel, cx, settle, nodes, elements } = fixture({ exec: () => new Promise(resolve => jobs.push(resolve)) });
   const cards = panel.commitCards(), first = "a".repeat(40), last = "b".repeat(40);
   let open;
   cx.timer.after = (_, fn) => { open = () => fn(cx); return { cancel() {} }; };
-  cards.point(first, cx);
+  cards.point({ sha: first }, cx);
   open();
-  cards.point(last, cx);
+  cards.point({ sha: last }, cx);
   open();
   cards.cancel();
   const result = { code: 0, stdout: ["A", "", "", "A", "", "", "Subject", ""].join("\0") };

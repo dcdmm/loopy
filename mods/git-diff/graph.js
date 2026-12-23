@@ -1,14 +1,14 @@
 // Repository history for Loopy. Only object IDs from Git may become revision arguments.
 import { oid } from "./review.js";
-import { PAGE, historyPage } from "./git.js";
+import { CARD_FIELDS, PAGE, historyPage, logMessage, readLog } from "./git.js";
 
-export { PAGE, historyPage };
+export { PAGE, historyPage, readLog };
 export const LIMIT = 2400, DISPLAY_LANES = 48;
 export function logArgs(all, limit, skip = 0) {
   // A topological walk visits every child before any of its parents. Names and
   // subjects may contain punctuation, so all six fields have NUL boundaries.
   return ["log", "--topo-order", "--no-color", "--no-notes", "--no-show-signature",
-    "--decorate=full", "-z", "--format=%H%x00%P%x00%an%x00%as%x00%D%x00%s",
+    "--decorate=full", "-z", "--format=%H%x00%P%x00%an%x00%as%x00%D%x00" + CARD_FIELDS,
     "--max-count=" + (limit + 1), ...(skip ? ["--skip=" + skip] : []), all ? "--all" : "HEAD", "--"];
 }
 
@@ -29,7 +29,8 @@ export function parseLog(text) {
     const parents = ids ? ids.split(" ") : [];
     if (!oid(sha) || !parents.every(oid)) throw new Error("Invalid Git history record.");
     const refs = labels(names);
-    commits.push({ sha, parents, author, day, refs, subject: subject || "(no subject)" });
+    const message = logMessage(author, subject);
+    commits.push({ sha, parents, author, day, refs, ...message, subject: message.subject || "(no subject)" });
   }
   return commits;
 }
