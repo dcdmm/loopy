@@ -7,10 +7,12 @@ import { AgentMessage, eligible } from "./message.js";
 import { ListReader } from "./list-reader.js";
 import { Delegations } from "./delegations.js";
 import { NameObserver, savedNames } from "./names.js";
+import { actOnReport, inboxRows, listenInbox, nextHint, nextPending, snapshot } from "./inbox.js";
 import { agents, identities, launch, liveRows, localTerminals, location, prepareJump, read, reference, searchSignal } from "./reader.js";
 
 const icon = (name, size = 14) => svg("mods/workspace-chrome/" + name + ".svg").size(size).flex_none();
 const logo = (agent, t) => {
+  if (!agents[agent]) return svg("icons/agent.svg").size(15).text_color(t.muted).flex_none();
   const path = "icons/" + agents[agent].icon + ".svg";
   // Codex includes a white background. Tinting the whole SVG hides its logo.
   return (agent === "pi" ? svg(path).text_color(t.foreground) : image(path)).size(agent === "pi" ? 19 : 15).flex_none();
@@ -107,6 +109,7 @@ export default class Sessions extends View {
     }
     if (dialog?.observeNames) {
       this.names = new NameObserver();
+      if (!checking()) listenInbox(cx);
       return;
     }
     this.delegations = new Delegations();
@@ -172,6 +175,7 @@ export default class Sessions extends View {
     this.preview = this.click = this.more = this.error = this.menu = null;
     this.doneOpen = false;
     this.folded.clear();
+    if (this.mode === "inbox") this.folded.add("inbox-handled");
     this.expanded = this.picker = this.loading = false;
   }
 
@@ -189,6 +193,12 @@ export default class Sessions extends View {
   sync(cx) {
     const where = checking() ? null : location();
     if (where?.key === this.where?.key) return;
+    // Focusing an agent in another project keeps the same cross-project inbox.
+    if (this.mode === "inbox" && where && this.where && !where.remote && !this.where.remote &&
+        this.where.wsl === where.wsl && this.where.windows === where.windows) {
+      this.where = where;
+      return;
+    }
     this.where = where;
     this.watch = null;
     this.live.clear();
@@ -288,6 +298,14 @@ export default class Sessions extends View {
   }
 
   rebuild() {
+    if (this.mode === "inbox") {
+      const groups = snapshot(this.query, this.agent);
+      this.pendingCount = groups.blocked.length + groups.done.length;
+      this.rows = inboxRows(groups, this.folded);
+      this.heights = this.rows.map(r => r.group ? GROUP_HEIGHT : ROW_HEIGHT);
+      if (this.menu && !this.rows.some(row => row.key === this.menu.row.key)) this.menu = null;
+      return;
+    }
     this.needRecent = false;
     const watch = this.watch;
     this.live = liveRows(this.items, watch?.terminals || [], watch?.running || {}, this.where.windows);
@@ -394,6 +412,10 @@ export default class Sessions extends View {
     this.scroll.scroll_to_item(0);
     this.query = this.input.value().trim();
     this.root = null;
+    if (this.mode === "inbox") {
+      this.watch = null;
+      return;
+    }
     if (this.mode === "history" && !this.query) {
       const key = this.historyKey();
       const page = this.historyPages.get(key);
@@ -693,7 +715,7 @@ export default class Sessions extends View {
   }
 
   queueMessages(cx, delay = 15) {
-    if (this.closed || this.reading || this.expanded || !this.rows.length) return;
+    if (this.mode === "inbox" || this.closed || this.reading || this.expanded || !this.rows.length) return;
     if (this.mode === "recent" && (!this.hoverKey || this.snippetTimer)) return;
     this.snippetTimer?.cancel();
     const ticket = this.generation;
@@ -876,6 +898,11 @@ export default class Sessions extends View {
       cx.notify();
       return;
     }
+    if (this.mode === "inbox") {
+      if (this.current(this.generation)) actOnReport(key, "focus");
+      cx.notify();
+      return;
+    }
     if (row.terminal) {
       if (!this.current(this.generation)) return;
       this.preview = this.click = this.error = null;
@@ -960,6 +987,12 @@ export default class Sessions extends View {
   }
 
   header(t) {
+    if (this.mode === "inbox") return h_flex().pl(12).pr(6).h(32).flex_none().items_center().gap(6)
+      .child(div().font_semibold().text_size(13).child("Sessions"))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.muted).text_size(12).child("All projects"))
+      .when(this.pendingCount > 0, el => el.child(button(t, "sessions-next", "Next", () => nextPending(this.query, this.agent))
+        .child(icon("chevron-right", 12)).tooltip(this.query || this.agent ? "Next matching pending agent" : nextHint())
+        .accessibility_label("Next pending agent")));
     const project = this.listScope() === "project", next = project ? "all" : "project";
     const path = this.root || this.where.cwd || "";
     const label = project ? path.split(/[\\/]/).filter(Boolean).pop() || path : "All projects";
@@ -1009,10 +1042,12 @@ export default class Sessions extends View {
           if (this.query) this.search(cx); // set_value may already have fired change
           cx.notify();
         }))))
-      .child(h_flex().items_center().gap(7).border_b(1).border_color(t.border)
-        .child(tab("recent", "Recent")).child(tab("history", "History")).child(div().flex_1())
-        .child(button(t, "sessions-filter", this.agent ? agents[this.agent].label : "All agents",
-          cx => { this.picker = !this.picker; cx.notify(); }, this.picker).child(icon("chevron-down", 11))))
+      .child(h_flex().items_center().gap(6).border_b(1).border_color(t.border)
+        .child(tab("recent", "Recent")).child(tab("history", "History")).child(tab("inbox", "Inbox")).child(div().flex_1())
+        .child(button(t, "sessions-filter", this.agent ? logo(this.agent, t) : svg("mods/file-explorer/filter.svg").size(14),
+          cx => { this.picker = !this.picker; cx.notify(); }, this.picker || !!this.agent)
+          .tooltip("Filter by agent · " + (agents[this.agent]?.label || "All agents")).accessibility_label("Filter by agent")
+          .child(icon("chevron-down", 11))))
       .when(this.picker, el => el.child(v_flex().gap(1).bg(t.popover).p(4).rounded(6)
         .children([null, ...Object.keys(agents)].map(id =>
           button(t, "filter-" + id, id ? agents[id].label : "All agents", cx => {
@@ -1033,15 +1068,17 @@ export default class Sessions extends View {
         .child(div().font_semibold().child(row.group))
         .when(row.count != null, el => el.child(div().text_size(12).child(String(row.count))));
     }
-    const active = (this.menu?.row.key || this.starting || this.preview?.row.key) === row.key;
+    const inbox = this.mode === "inbox";
+    const active = (this.menu?.row.key || this.starting || this.preview?.row.key) === row.key || (inbox && row.terminal.focused);
     const live = row.terminal || this.live.get(row.key);
-    const folder = row.cwd.split(/[\\/]/).filter(Boolean).pop() || row.cwd;
+    const folder = inbox ? row.project : row.cwd.split(/[\\/]/).filter(Boolean).pop() || row.cwd;
     const history = this.mode === "history";
     const running = !!live && !history && !this.query;
     const flags = !row.terminal && (history || !!this.query || running);
     const last = this.snippets.get(row.key);
     const summary = row.match || (last ? (last.role === "user" ? "You · " : "") + last.text : "");
-    const subtitle = history ? agents[row.agent].label + " · " + folder :
+    const subtitle = inbox ? [folder, row.label, live.address].filter(Boolean).join(" · ") :
+      history ? agents[row.agent].label + " · " + folder :
       row.match || (summary && this.listScope() === "all" ? folder + " · " + summary : summary || folder);
     return h_flex().h(history ? HISTORY_HEIGHT : ROW_HEIGHT).w_full().items_center().px(8).gap(6).rounded(5).cursor_pointer()
       .when(active, el => el.relative().bg(t.list_selection ?? t.selected)
@@ -1057,7 +1094,8 @@ export default class Sessions extends View {
             el => el.child(icon("check", 12).text_color(t.dim)))
           .when(flags && this.pinned.has(sessionId(row)),
             el => el.child(icon("pin", 12).text_color(t.muted)))
-          .child(div().flex_none().text_size(12).text_color(t.muted).child(running ? live.address : row.when || elapsed(row.updated)))
+          .child(div().flex_none().text_size(12).text_color(t.muted).child(inbox ? (row.updated ? elapsed(row.updated) : "")
+            : running ? live.address : row.when || elapsed(row.updated)))
           .when(!!live, el => el.child(indicator(t, live.status))))
         .when(history, el => el.child(div().h(18).truncate().text_size(13).line_height("18px").text_color(t.muted).child(summary)))
         .child(div().truncate().text_size(12).line_height("16px").text_color(history ? t.dim : t.muted).child(subtitle)));
@@ -1068,6 +1106,14 @@ export default class Sessions extends View {
     const entry = (id, glyph, label, action) => h_flex().id(id).h(26).px(7).gap(8).items_center()
       .rounded(4).cursor_pointer().hover(s => s.bg(t.hover)).child(icon(glyph, 14)).child(label)
       .on_click((_e, cx) => { cx.stop_propagation(); this.menu = this.click = null; action(cx); });
+    const menu = v_flex().id("session-menu").absolute().top(top).right(10).w(168).bg(t.popover)
+      .border_1().border_color(t.border).rounded(6).shadow_md().p(4).text_size(13)
+      .on_mouse_down_out((_e, cx) => { this.menu = null; cx.notify(); });
+    if (this.mode === "inbox") return menu.child(entry("inbox-toggle", row.acknowledged ? "clock" : "check",
+      row.acknowledged ? "Return to Inbox" : "Mark as Handled", cx => {
+        if (this.current(this.generation)) actOnReport(row.key, row.acknowledged ? "restore" : "acknowledge");
+        cx.notify();
+      }));
     const done = this.done.has(sessionId(row));
     const pinned = this.pinned.has(sessionId(row));
     const delegate = cx => {
@@ -1083,9 +1129,7 @@ export default class Sessions extends View {
       openOverlay({ mod: "loopy-sessions", kind: "dialog", modal: true, width: 520, props: { agentMessage } });
       cx.notify();
     };
-    return v_flex().id("session-menu").absolute().top(top).right(10).w(168).bg(t.popover)
-      .border_1().border_color(t.border).rounded(6).shadow_md().p(4).text_size(13)
-      .on_mouse_down_out((_e, cx) => { this.menu = null; cx.notify(); })
+    return menu
       .when(!row.terminal, el => el.child(entry("session-preview", "file-text", "Preview", cx => this.show(row, cx))))
       .when(!!live, el => el.child(entry("session-delegate", "branch", "Delegate…", delegate)))
       .when(!row.terminal, el => el
@@ -1100,7 +1144,8 @@ export default class Sessions extends View {
   glance(t, row, docked) {
     const last = this.snippets.get(row.key);
     const name = this.rowName(row, this.live.get(row.key));
-    const text = row.match || (last && last.text !== name ? (last.role === "user" ? "You · " : "") + last.text : "");
+    const text = this.mode === "inbox" ? (row.acknowledged ? "Right-click to return to Inbox" : "Right-click to mark as handled")
+      : row.match || (last && last.text !== name ? (last.role === "user" ? "You · " : "") + last.text : "");
     return v_flex().id("session-glance").gap(6).p(12).border_color(t.border)
       .when(docked, el => el.flex_1().min_h(0).border_t(1).overflow_hidden())
       .when(!docked, el => el.w(316).rounded(8).border_1().bg(t.popover).shadow_md())
@@ -1109,13 +1154,13 @@ export default class Sessions extends View {
         .child(div().min_w(0).flex_1().truncate().text_color(t.foreground).font_semibold().text_size(14).child(name)))
       .when(!!text, el => el.child(div().max_h(docked ? 180 : 72).overflow_hidden()
         .whitespace_normal().text_size(13).line_height("18px").text_color(t.muted).child(text)))
-      .child(div().truncate().text_size(12).text_color(t.dim).child(row.cwd || row.terminal?.address || ""));
+      .child(div().truncate().text_size(12).text_color(t.dim).child(row.project || row.cwd || row.terminal?.address || ""));
   }
 
   list(t, glance) {
     const rows = this.rows;
     const empty = this.loading ? (this.query ? "Searching…" : "Loading…")
-      : this.error ? "" : this.query ? "No matching sessions" : "No sessions";
+      : this.error ? "" : this.query || this.agent ? "No matching sessions" : this.mode === "inbox" ? "Inbox is empty" : "No sessions";
     return v_flex().flex_1().min_h(0).px(5)
       .child(div().id("sessions-viewport").relative().flex_1().min_h(0)
         .on_size_change((_size, cx) => this.queueMessages(cx))
@@ -1215,8 +1260,11 @@ export default class Sessions extends View {
     const t = theme();
     if (!this.where) return div();
     if (this.where.remote) return div().p(14).text_size(13).text_color(t.muted).child("Select a local project to browse sessions.");
-    this.observe(cx);
-    this.scheduleRefresh(cx);
+    if (this.mode === "inbox") this.rebuild();
+    else {
+      this.observe(cx);
+      this.scheduleRefresh(cx);
+    }
     if (this.hoverKey && messaging()) this.cancelHover();
     const card = !this.expanded && this.mode === "recent" && !this.query &&
       this.delegations.card(t, cx, this.where, this.watch?.terminals || []);

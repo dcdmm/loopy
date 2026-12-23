@@ -57,7 +57,10 @@ function fixture(read, storage = new Map(), prepareJump) {
   const readerHost = { appHome: () => "test", randomUUID: () => "test-marker",
     fs: { async mkdir(path) { signals.push(["create", path]); }, async rmdir(path) { signals.push(["remove", path]); } },
     panes: () => host.panes || [], run: (action, args) => jumps.push([action, { ...args }]) };
-  const helpers = functionsFrom(reader, readerHost, ["agents", "reference", "liveRows", "identities", "launch", "searchSignal"]);
+  const helpers = functionsFrom(reader, readerHost, ["agents", "agentKey", "reference", "liveRows", "identities", "launch", "searchSignal"]);
+  const inbox = functionsFrom(new URL("./inbox.js", main), {
+    ...helpers, reports: () => host.agents || [], run: readerHost.run, settings: () => where,
+  }, ["actOnReport", "inboxRows", "nextHint", "nextPending", "snapshot"]);
   // Exercise the actual terminal focus guard with the same simulated snapshots as the UI.
   Object.assign(readerHost, state);
   const mod = view(main, {
@@ -67,7 +70,7 @@ function fixture(read, storage = new Map(), prepareJump) {
     ...functionsFrom(new URL("./list-reader.js", main), {}, ["ListReader"]),
     ...functionsFrom(new URL("./delegations.js", main), {}, ["Delegations"]),
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
-    ...helpers, ...state, ...functionsFrom(message, { agents: helpers.agents }, ["eligible"]), checking: () => false,
+    ...helpers, ...inbox, ...state, ...functionsFrom(message, { agents: helpers.agents }, ["eligible"]), checking: () => false,
     launch: (where, item, result, before) => item.terminal ? helpers.launch(where, item, result, before)
       : result.address ? jumps.push(result.address) : launches.push(item.key),
     read: (_, req) => { requests.push(req); return read?.(req) ?? (req.op === "list" ? result : req.op === "resume" ?
@@ -106,6 +109,142 @@ function fixture(read, storage = new Map(), prepareJump) {
     pressDetails(count) { down.get("session-details")({ click_count: count }, cx); },
     scrollTo(y) { scroll.offset = () => ({ y }); wheel({}, cx); } };
 }
+
+const report = (address, status, app = "codex-cli", space = "app") => ({
+  address, status, app, space, space_name: space, title: "Task " + address, seq: 4, since: Date.now() - 125000,
+});
+
+test("Inbox groups live local agents across projects without loading history, snippets or process identities", async () => {
+  const f = fixture();
+  f.host.agents = [
+    report("t3", "working", "pi-coding-agent"), report("t1", "blocked", "claude-code", "server"),
+    report("t4", "idle"), report("elsewhere/t5", "done"), report("t2", "done"),
+    { ...report("t6", "error", "custom"), pane_name: "Inspect failure" },
+  ];
+  f.paint(); await f.settle(); f.paint();
+  f.click("sessions-scope"); await f.settle(); f.paint();
+  f.requests.length = 0;
+  f.click("sessions-inbox");
+  const keys = () => Array.from(f.mod.rows, r => r.group || r.terminal.address);
+  assert.deepEqual(keys(), ["Needs Attention", "t1", "t6", "New Results", "t2", "Working", "t3"]);
+  assert.ok(f.labels.includes("Inspect failure") && f.labels.includes("server · Claude Code · t1"));
+  assert.equal(f.mod.rows[0].count, 2);
+  assert.equal(f.mod.pendingCount, 3);
+  const key = f.mod.rows[1].key;
+  f.hover(40); f.expire(); f.paint(); f.press(40); f.pick(key); f.leave();
+  assert.deepEqual(f.jumps, [["agent.focus", { terminal: "t1" }]]);
+  f.pick("inbox-blocked"); f.paint();
+  assert.deepEqual(keys(), ["Needs Attention", "New Results", "t2", "Working", "t3"]);
+  f.click("sessions-filter"); f.click("filter-pi");
+  assert.deepEqual(keys(), ["Working", "t3"]);
+  assert.ok(!f.nodes.has("sessions-next"));
+  f.click("sessions-filter"); f.click("filter-null");
+  for (const query of ["SERVER", "claude", "Task t1", "t1"]) {
+    f.input.set_value(query); f.paint();
+    assert.deepEqual(keys(), ["Needs Attention", "t1"]);
+  }
+  f.input.set_value("Inspect failure"); f.paint(); f.click("sessions-next");
+  assert.deepEqual(f.jumps.at(-1), ["agent.focus", { terminal: "t6" }]);
+  f.input.set_value(""); f.paint();
+  f.scrollTo(0); f.expire(); await f.settle(); f.paint();
+  assert.deepEqual(f.requests, []);
+  assert.equal(f.refresh.size, 0);
+  f.click("sessions-recent"); await f.settle(); f.paint();
+  assert.equal(f.mod.recentScope, "project");
+  assert.ok(f.nodes.has("sessions-scope"));
+  f.mod.close();
+});
+
+test("Inbox acknowledges one report only, restores it, and returns new activity without affecting Done or Pin", async () => {
+  const storage = new Map(), f = fixture(undefined, storage);
+  const waiting = report("t1", "waiting");
+  f.host.agents = [waiting];
+  f.paint(); await f.settle(); f.click("sessions-inbox");
+  const key = f.mod.rows[1].key;
+  f.right(key);
+  assert.ok(!f.nodes.has("session-toggle") && !f.nodes.has("session-delegate"));
+  f.click("inbox-toggle");
+  assert.deepEqual(Array.from(f.mod.rows, r => r.group), ["Handled"]);
+  assert.ok(!f.nodes.has("sessions-next"));
+  f.pick("inbox-handled"); f.paint(); f.right(key);
+  assert.ok(f.labels.includes("Return to Inbox"));
+  f.click("inbox-toggle");
+  assert.equal(f.mod.rows[0].group, "Needs Attention");
+  f.right(key); f.click("inbox-toggle");
+  f.move({ key: "new", wsl: "Ubuntu", cwd: "/other" }); f.paint();
+  assert.equal(f.mod.rows[0].group, "Handled");
+  waiting.seq++;
+  f.paint();
+  assert.equal(f.mod.rows[0].group, "Needs Attention");
+  const fresh = f.mod.rows[1].key;
+  f.right(fresh);
+  waiting.status = "done";
+  f.click("inbox-toggle"); f.pick(fresh);
+  assert.equal(f.mod.rows[0].group, "New Results", "a late click cannot dismiss a newer result");
+  const result = f.mod.rows[1].key;
+  f.right(result); f.click("inbox-toggle");
+  waiting.since++;
+  f.paint();
+  assert.equal(f.mod.rows[0].group, "New Results");
+  f.right(f.mod.rows[1].key);
+  f.host.agents = []; f.paint();
+  assert.ok(!f.nodes.has("inbox-toggle") && f.labels.includes("Inbox is empty"));
+  assert.deepEqual(f.jumps, []);
+  assert.equal(storage.size, 0);
+  assert.equal(f.mod.done.size + f.mod.pinned.size, 0);
+  f.mod.close();
+});
+
+test("Inbox cycles from blocked agents to results, skipping handled reports and ignoring a late history read", async () => {
+  const page = pending(), f = fixture(() => page.promise);
+  const a = report("t1", "working"), b = report("t2", "done"), c = report("t3", "blocked"), d = report("t4", "blocked");
+  f.host.agents = [a, b, c, d];
+  f.paint(); f.click("sessions-inbox");
+  page.resolve(result); await f.settle(); f.paint();
+  assert.equal(f.mod.rows[0].group, "Needs Attention");
+  f.click("sessions-next");
+  c.focused = true;
+  f.click("sessions-next");
+  f.right(f.mod.rows[2].key); f.click("inbox-toggle"); f.click("sessions-next");
+  b.focused = true; c.focused = false;
+  f.click("sessions-next");
+  assert.deepEqual(f.jumps.map(([, args]) => args.terminal), ["t3", "t4", "t2", "t3"]);
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.refresh.size, 0);
+  f.mod.close();
+});
+
+test("Inbox shortcut works without the sidebar and respects existing shortcuts and chord prefixes", async () => {
+  const command = "loopy-sessions.next-attention";
+  const helpers = functionsFrom(reader, {}, ["agents", "agentKey"]);
+  for (const binding of [null, { keys: "alt-f8", action: "custom" }, { keys: "Alt-F8 a", action: "custom" },
+    { keys: "ctrl-shift-i", action: command }]) {
+    const installed = [], jumps = [], notices = [], commands = ["focus", "next-attention"];
+    let next;
+    const reports = [report("t1", "waiting"), report("t2", "done")];
+    const host = { ...helpers, globalThis: {}, keys: () => binding ? [binding] : [], settings: () => ({}),
+      reports: () => reports,
+      run: (_, args) => jumps.push(args.terminal), notify: n => notices.push(n.title),
+      nextCommand: () => commands.shift() ?? new Promise(resolve => { next = resolve; }) };
+    const inbox = new URL("./inbox.js", main);
+    const keys = functionsFrom(inbox, host, ["listenInbox", "nextHint"]);
+    const panel = functionsFrom(inbox, { ...host }, ["snapshot", "actOnReport"]);
+    panel.actOnReport(panel.snapshot().blocked[0].key, "acknowledge");
+    keys.listenInbox({ bind_keys: list => installed.push(...list), spawn: task => task() });
+    await new Promise(setImmediate);
+    assert.deepEqual(jumps, ["t2"]);
+    assert.equal(installed.length, binding ? 0 : 1);
+    if (!binding) {
+      assert.deepEqual({ ...installed[0] }, { keystroke: "alt-f8", context: "layout == loopy", action: command });
+      assert.match(keys.nextHint(), /Alt\+F8/);
+    } else assert.doesNotMatch(keys.nextHint(), /Alt\+F8/);
+    panel.actOnReport(panel.snapshot().done[0].key, "acknowledge");
+    next("next-attention");
+    await new Promise(setImmediate);
+    assert.deepEqual(jumps, ["t2"]);
+    assert.deepEqual(notices, ["No agents need attention"]);
+  }
+});
 
 test("History only fetches nearby snippets and keeps search hits and row positions", async () => {
   const rows = Array.from({ length: 100 }, (_, i) => ({ ...first, key: String(i), id: String(i),

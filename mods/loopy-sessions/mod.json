@@ -1,5 +1,8 @@
 {
   "place": "none",
   "title": "Sessions",
-  "focusable": true
+  "focusable": true,
+  "palette": [
+    { "title": "Sessions: Next Pending Agent", "command": "loopy-sessions.next-attention", "words": "inbox attention waiting results" }
+  ]
 }

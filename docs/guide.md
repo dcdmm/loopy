@@ -76,6 +76,9 @@ WSL 下，Loopy 顶部 **+** 和右键菜单支持加速启动 Bash 和常用 Ag
 
 ## 会话历史
 
+- **Sessions → Inbox** 跨项目列出等待处理（Needs Attention）、有新回复（New Results）和运行中（Working）的本机 Agent。点击会话可定位，支持按项目名、标题、终端编号或 Agent 筛选。
+- 右键 **Mark as Handled** 暂时收进 **Handled**，新动态会让会话自动返回，也可右键 **Return to Inbox** 手动恢复。标记只在本次运行中保留，不影响 **Done** 归档。
+- 点 **Next** 在筛选结果中跳转。侧栏收起时也能按 `Alt+F8` 跨项目跳转，先看等待处理的 Agent，再看新回复。快捷键已被占用时，可从命令面板运行 **Sessions: Next Pending Agent**。
 - 左侧时钟 **Sessions** 支持 Codex、Claude Code、Antigravity（agy）和 Pi。**Recent** 跨项目显示最近 12 条对话，沿用手动设置的终端名。右键 **Pin** 置顶或 **Unpin** 取消置顶，置顶不占 12 条名额。**Move to Done** 取消置顶并收纳，展开 **Done** 可恢复，不会结束终端或删除记录。
 - 单击运行中的会话可定位，单击其他会话可预览，双击或点 **Resume** 续聊。**History** 按日期分组，显示最近一条消息。点分组标题可折叠。
 - **Recent** 默认显示所有项目，**History** 默认显示当前项目。点右上角的项目名或 **All projects** 切换范围，两个标签独立筛选。都支持按 Agent 筛选和搜索标题、正文。

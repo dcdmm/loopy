@@ -108,6 +108,12 @@ function resumeArgs(argv) {
     ? [name, flag, value] : [];
 }
 
+export function agentKey(...names) {
+  return names.map(s => String(s || "").replace(/\.exe$/i, "").toLowerCase().replace(/^claude[ -]code$/, "claude")
+    .replace(/^antigravity(?:-cli)?$/, "agy").replace(/^pi-coding-agent$/, "pi").replace(/^codex-cli$/, "codex"))
+    .find(key => Object.hasOwn(agents, key));
+}
+
 // Keep arbitrary argv (which may contain prompts) and remote terminals out
 // of the request. The reader confirms identities, never just the folder.
 export function localTerminals() {
@@ -119,10 +125,7 @@ export function localTerminals() {
   for (const pane of visible.values()) counts.set(pane.tab, (counts.get(pane.tab) || 0) + 1);
   return terminals().filter(t => t.state === "live" && /^t[0-9a-z]+$/i.test(t.address)).map(t => {
     const pane = visible.get(t.address), fg = t.foreground ?? {}, report = reports.get(t.address);
-    const agent = [report?.app, pane?.app, t.report?.app, t.program?.key, fg.name, pane?.program?.key]
-      .map(s => String(s || "").replace(/\.exe$/i, "").toLowerCase().replace(/^claude[ -]code$/, "claude")
-        .replace(/^antigravity(?:-cli)?$/, "agy").replace(/^pi-coding-agent$/, "pi").replace(/^codex-cli$/, "codex"))
-      .find(key => Object.hasOwn(agents, key));
+    const agent = agentKey(report?.app, pane?.app, t.report?.app, t.program?.key, fg.name, pane?.program?.key);
     const title = agent === "codex" ? (pane?.title || report?.title || t.title || "").trim()
       .replace(/^(?:\p{S}\ufe0f?|\[ [!.] \])\s+/u, "").replace(/ \| [^|]+$/, "").slice(0, 240) : undefined;
     const state = report?.status ?? pane?.status ?? t.status;
