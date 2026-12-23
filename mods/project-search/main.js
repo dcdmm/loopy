@@ -44,11 +44,34 @@ const TOGGLE_ASK = "project-search.toggle-ask";
 const FRESH = 10000;
 // How long after the last key the search runs, and the fields are put in localStorage.
 const TYPE_AFTER = 150, STASH_AFTER = 800;
-// How many rows are drawn at first, and with each "Show more" (or scroll to the end).
-// Each row is built by the script engine in every draw (every key, every row the pointer
-// crosses), and a draw is stopped at 50 ms. Under `herdr-app check`, which runs scripts slower
-// than the app, 300 rows took 20 to 25 ms and 100 took 8.
-const PAGE = 100;
+// Keep paging independent of how many rows are actually on screen.
+const PAGE = 100, BUFFER = 8, LIST_PAD = 5;
+const rowHeight = (bare, match) => bare ? 26 : match ? 24 : 28;
+
+// Native virtual rows cannot handle drag, hover or context menus. Use
+// ordinary rows with spacers, including the mixed heights in a popup.
+function resultWindow(rows, count, scroll, reveal = -1) {
+  if (!count || !scroll) return { start: 0, end: count };
+  const height = scroll.viewport_size().height || 900;
+  const total = rows[count - 1].bottom;
+  if (total <= height) return { start: 0, end: count };
+  let top = Math.max(0, Math.min(total - height, scroll.offset().y - LIST_PAD));
+  if (reveal >= 0 && reveal < count) {
+    const before = rows[reveal - 1]?.bottom ?? 0;
+    top = Math.max(rows[reveal].bottom - height, Math.min(before, top));
+  }
+  function at(y) {
+    let low = 0, high = count;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (rows[mid].bottom <= y) low = mid + 1; else high = mid;
+    }
+    return low;
+  }
+  const start = Math.max(0, Math.floor(at(top) / BUFFER) * BUFFER - BUFFER);
+  const end = Math.min(count, Math.ceil((at(top + height) + 1) / BUFFER) * BUFFER + BUFFER);
+  return { start, end };
+}
 const STORE = "state";
 const HISTORY = 30;
 // The most text a replace keeps to be taken back, before and after together.
@@ -450,6 +473,7 @@ export default class ProjectSearch extends View {
   }
 
   take(found, of) {
+    this.reveal = null;
     if (found.error) {
       this.result = null;
       this.error = { text: found.error, pattern: Boolean(found.pattern) };
@@ -488,11 +512,21 @@ export default class ProjectSearch extends View {
 
   // Every row there is to draw: a file ({ key, f, m: null }), then its matches unless folded.
   rows() {
+    const index = this.rowIndex;
+    if (index && index.result === this.result && index.revision === this.result?.revision &&
+        index.folded === this.folded && index.bare === this.bare) return index.rows;
     const out = [];
+    let bottom = 0, gutter = 32;
+    const add = (key, f, m) => {
+      bottom += rowHeight(this.bare, m);
+      if (m) gutter = Math.max(gutter, String(m.line).length * 8);
+      out.push({ key, f, m, bottom, gutter });
+    };
     for (const f of this.result?.files ?? []) {
-      out.push({ key: fileKey(f.path), f, m: null });
-      if (!this.folded.has(f.path)) for (const m of f.matches) out.push({ key: m.id, f, m });
+      add(fileKey(f.path), f, null);
+      if (!this.folded.has(f.path)) for (const m of f.matches) add(m.id, f, m);
     }
+    this.rowIndex = { result: this.result, revision: this.result?.revision, folded: this.folded, bare: this.bare, rows: out };
     return out;
   }
 
@@ -502,10 +536,12 @@ export default class ProjectSearch extends View {
     const at = this.rows().findIndex((r) => r.key === key);
     if (at < 0) return;
     if (at >= this.limit) this.limit = (Math.floor(at / PAGE) + 1) * PAGE;
-    this.scroll.scroll_to_item(at);
+    this.reveal = key; // The next draw knows the child index after the leading spacer.
   }
 
   fold(f, folded) {
+    if (this.folded.has(f.path) === folded) return;
+    this.rowIndex = null;
     if (folded) this.folded.add(f.path); else this.folded.delete(f.path);
   }
 
@@ -874,7 +910,7 @@ export default class ProjectSearch extends View {
       const folded = this.folded.has(f.path), dir = ops.parent(f.path);
       const can = s.replace && f.matches.some(o => o.start >= 0 && typeof o.to === "string");
       const number = num(f.matches.length);
-      return base(h_flex().id(`ps-f-${f.path}`).h(this.bare ? 26 : 28).pl(6).pr(5).gap(6).rounded(5))
+      return base(h_flex().id(`ps-f-${f.path}`).h(rowHeight(this.bare, m)).pl(6).pr(5).gap(6).rounded(5))
         .tooltip(f.path)
         .on_click((_e, cx) => { this.fold(f, !folded); this.cursor = key; cx.notify(); })
         .child(svg(folded ? ICON.right : ICON.down).size(12).flex_none().text_color(t.dim))
@@ -887,7 +923,7 @@ export default class ProjectSearch extends View {
     const becomes = s.replace && m.start >= 0 && typeof m.to === "string", p = search.pieces(m);
     // Leave room for the hit, keeping the context closest to it visible.
     const before = div().flex_none().child(p.before);
-    return base(h_flex().id(`ps-m-${m.id}`).h(this.bare ? 26 : 24).pl(5).pr(5).gap(6).rounded(5))
+    return base(h_flex().id(`ps-m-${m.id}`).h(rowHeight(this.bare, m)).pl(5).pr(5).gap(6).rounded(5))
       .on_click((_e, cx) => { this.open(f, m); cx.notify(); })
       .child(div().w(s.gutter).flex_none().text_right().text_size(12).text_color(t.muted).child(String(m.line)))
       .child(h_flex().flex_1().min_w(0).overflow_hidden().whitespace_nowrap().font_family(s.mono).text_size(this.bare ? 14 : 12).text_color(t.muted)
@@ -912,17 +948,40 @@ export default class ProjectSearch extends View {
     cx.notify();
   }
 
+  scrolled(cx) {
+    if (!this.visible || this.framePending) return;
+    // This event still sees the previous layout. Coalesce wheel and drag
+    // events until the handle reports its new offset, without idle polling.
+    this.framePending = true;
+    cx.timer.after(12, cx => {
+      this.framePending = false;
+      if (!this.visible) return;
+      const rows = this.rows();
+      const next = resultWindow(rows, Math.min(rows.length, this.limit), this.scroll);
+      if (next.start !== this.visible.start || next.end !== this.visible.end) cx.notify();
+    });
+  }
+
   list(t) {
     const r = this.result, rows = this.rows();
-    const visible = rows.slice(0, this.limit);
-    const gutter = visible.reduce((w, row) => row.m ? Math.max(w, String(row.m.line).length * 8) : w, 32);
+    const count = Math.min(rows.length, this.limit), last = rows[count - 1];
+    const target = this.reveal == null ? -1 : rows.findIndex(row => row.key === this.reveal);
+    const { start, end } = resultWindow(rows, count, this.scroll, target);
+    this.visible = start || end < count ? { start, end } : null;
+    if (target >= 0 && target < count) this.scroll.scroll_to_item(target - start + Number(start > 0));
+    this.reveal = null;
+    const gutter = last?.gutter ?? 32;
     const s = { root: r?.root, on: r?.on ?? null, replace: this.canReplace(), mono: settings().font_family, light: isLight(t.background), gutter };
     const say = (text) => div().p(10).text_size(this.bare ? 13 : 12).text_color(t.dim).child(text);
-    return v_flex().id("ps-list").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).p(5)
+    return v_flex().id("ps-list").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).p(LIST_PAD)
       // The wheel, and the release of the scrollbar dragged, near the end: more rows.
-      .on_scroll_wheel((_e, cx) => this.reach(cx))
-      .on_mouse_up("left", (_e, cx) => this.reach(cx))
-      .children(visible.map(row => this.row(t, row, s)))
+      .on_scroll_wheel((_e, cx) => { this.scrolled(cx); this.reach(cx); })
+      .on_mouse_up("left", (_e, cx) => { this.scrolled(cx); this.reach(cx); })
+      .on_mouse_move((e, cx) => { if (e.pressed_button === "left") this.scrolled(cx); })
+      .on_size_change((_size, cx) => this.scrolled(cx))
+      .when(start > 0, el => el.child(div().h(rows[start - 1].bottom).flex_none()))
+      .children(rows.slice(start, end).map(row => this.row(t, row, s)))
+      .when(end < count, el => el.child(div().h(last.bottom - rows[end - 1].bottom).flex_none()))
       .when(rows.length > this.limit, (el) => el.child(h_flex().id("ps-more").h(28).flex_none().px(10).items_center().rounded(7).cursor_pointer().text_size(this.bare ? 13 : 12).text_color(t.accent)
         .hover((st) => st.bg(t.hover))
         // A page, not two: the list's own release (reach()) is not to add one as well.
