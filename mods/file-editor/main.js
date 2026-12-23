@@ -709,14 +709,14 @@ export default class FileEditor extends View {
         // Local images and PDFs can check their version while rendering.
         // Polls still use the cheap version check and reuse an unchanged asset.
         if ((kind === "image" || kind === "pdf") && !on && (force || (!old && !d.previewFailed)) && app()?.platform === "windows") {
-          result = await previews.readMedia(path, on, kind, undefined, null, d.page, force);
+          result = await previews.readMedia(path, on, kind, undefined, null, d.page, force, cx);
         } else if (binary) {
           const info = await previews.stamp(path, on);
           if (!current()) return;
           d.info = info;
           job.key = info?.key ?? null;
           if (!force && d.previewFailed?.path === path && d.previewFailed.key === job.key) return;
-          result = await previews.readMedia(path, on, kind, info, force ? null : old, d.page, force);
+          result = await previews.readMedia(path, on, kind, info, force ? null : old, d.page, force, cx);
         } else {
           if (d.readonly) throw new Error(d.readonly);
           result = await previews.readTextPreview(kind, path, on, text);
@@ -2303,7 +2303,7 @@ export default class FileEditor extends View {
           }
           const key = m.wanted.find(k => !m.cache.has(k));
           if (!key) break;
-          try { await previews.pageImage(m, Math.abs(key), key < 0); }
+          try { await previews.pageImage(m, Math.abs(key), key < 0, cx); }
           catch { m.cache.set(key, { failed: true }); }
           // A jump starts a new queue but keeps the revision's in-flight tiles.
           // Wake its view too, without running the old queue's eviction policy.

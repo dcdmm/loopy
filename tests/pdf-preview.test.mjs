@@ -5,6 +5,7 @@ import { hostPath } from "../mods/file-editor/windows-image.js";
 import { ImageCache } from "../mods/file-editor/image-cache.js";
 
 const documents = new URL("../mods/file-editor/documents.js", import.meta.url);
+const worker = new URL("../mods/file-editor/pdf-worker.js", import.meta.url);
 const previews = new URL("../mods/file-editor/preview.js", import.meta.url);
 const home = "C:/Users/Loopy's 资料/.config/herdr-app";
 const exe = "loopy/pdf/loopy-pdf.exe", guest = "/mnt/c/Users/Loopy's 资料/.config/herdr-app";
@@ -15,7 +16,15 @@ const first = page => "10 " + Math.min(10, page) + " 1273 1800\r\n";
 
 function fixture({ wsl = null, platform = "windows", override = () => {} } = {}) {
   const calls = [], removed = [], files = new Set();
+  const requests = [], messages = new Map(), running = new Map();
   const tool = wsl ? guest + "/" + exe : hostPath(home + "/" + exe);
+  function render(args) {
+    if (args[0] === "--snapshot") return ok("123 345");
+    if (args[0] === "--open") return ok((args.length === 5 ? "123 345\r\n" : "") + first(args[2]));
+    if (args[0] === "--thumbs") return ok("113 160\r\n".repeat((args.length - 2) / 2));
+    if (args.length === 4) return ok(args[2] === "160" ? "113 160" : "1273 1800");
+    return fail(2);
+  }
   const host = {
     appHome: () => home, app: () => ({ platform }), settings: () => ({ wsl }), hostPath, ImageCache,
     readFile: async path => {
@@ -28,26 +37,48 @@ function fixture({ wsl = null, platform = "windows", override = () => {} } = {})
       calls.push({ cmd, args, opts });
       const reply = override(cmd, args, tool);
       if (reply) return reply;
+      if (opts.timeout === 600000) {
+        const dir = args.at(-1).replaceAll("\\", "/");
+        return new Promise(exit => running.set(dir, { exit, combined: cmd === "sh" }));
+      }
       if (cmd === "wslpath") return ok(args[1].replaceAll("\\", "/").replace(home, guest) + "\n");
       if (cmd === "sh" && args[2] === "preview-stat") return ok("123 345");
       if (cmd === "sh" && args[2] === "loopy-pdf-copy") return ok("123 345\n" + (args[7] ? first(args[10]) : ""));
       if (cmd === "sh" && args[2] === "loopy-pdf-check") return ok(tool);
       if (cmd === "certutil.exe") return ok("SHA256 哈希\r\n" + digest.toUpperCase() + "\r\n完成\r\n");
       if (cmd === "powershell.exe" && args.at(-1).includes("Get-FileHash")) return ok(digest.toUpperCase() + "\r\n");
-      if (cmd === tool) {
-        if (args[0] === "--snapshot") return ok("123 345");
-        if (args[0] === "--open") return ok((args.length === 5 ? "123 345\r\n" : "") + first(args[2]));
-        if (args[0] === "--thumbs") return ok("113 160\r\n".repeat((args.length - 2) / 2));
-        if (args.length === 4) return ok(args[2] === "160" ? "113 160" : "1273 1800");
-      }
+      if (cmd === tool) return render(args);
       return fail(127);
     },
   };
-  const docs = functionsFrom(documents, host,
+  const client = functionsFrom(worker, {
+    ...host, readdir: async () => [],
+    writeFile: async (name, data) => {
+      if (name.endsWith("/stop")) return running.get(name.slice(0, -5))?.exit(ok());
+      assert.ok(data.endsWith("\n"));
+      const args = JSON.parse(data);
+      messages.set(name.replace(/\.req$/, ".json"), args);
+      requests.push(args);
+    },
+    exists: async name => messages.has(name) && running.has(name.slice(0, name.lastIndexOf("/"))),
+    readFile: async name => {
+      const reply = render(messages.get(name));
+      if (name.endsWith("/1.json") && running.get(name.slice(0, -7)).combined) {
+        reply.tool = tool;
+        reply.stdout = "123 345\n" + reply.stdout;
+      }
+      return JSON.stringify(reply);
+    },
+    unlink: async name => messages.delete(name),
+    rmdir: async dir => running.delete(dir),
+  }, ["withPdfWorker", "stopPdfWorker"]);
+  // Leave the server's lifetime out of events().settle(), just like a live editor.
+  const withPdfWorker = (cx, fn) => client.withPdfWorker({ ...cx, spawn: fn => fn() }, fn);
+  const docs = functionsFrom(documents, { ...host, ...client, withPdfWorker },
     ["documentPreview", "nativePdfSnapshot", "openLocalPdf", "renderThumbnails", "renderPage", "forgetTools"]);
   const preview = functionsFrom(previews, { ...host, ...docs },
     ["stamp", "readMedia", "pageImage", "discard", "binary", "releaseMedia", "removePage"]);
-  return { ...preview, ...docs, tool, calls, removed, files };
+  return { ...preview, ...docs, tool, calls, removed, files, requests, running };
 }
 
 for (const wsl of [null, "Ubuntu-22.04"]) {
@@ -173,12 +204,57 @@ test("the editor opens without a separate stat and batches visible thumbnails af
   await settle();
   assert.equal(d.page, 10);
   assert.equal(d.info.key, "123 345");
-  assert.deepEqual(p.calls.map(c => c.args[2]), ["loopy-pdf-check", "loopy-pdf-copy"]);
+  assert.deepEqual(p.calls.map(c => c.args[2]), ["loopy-pdf-copy"]);
+  const args = p.calls[0].args;
+  assert.equal(args[7], hostPath(home + "/" + exe));
+  assert.equal(args[8], digest);
+  assert.match(args[1], /sha256sum/);
+  assert.match(args[1], /--serve/);
   editor.requestPages(d, [10, 9, -3, -4, -5, -6, -7, -8, -9, -10], cx);
   await settle();
-  assert.deepEqual(p.calls.slice(2).map(c => c.args[0]), [hostPath(d.media.source), "--thumbs", "--thumbs"]);
-  assert.deepEqual(p.calls.slice(3).map(c => c.args.length), [14, 6]);
+  assert.equal(p.calls.length, 1);
+  assert.deepEqual(p.requests.map(a => a[0]), ["--open", hostPath(d.media.source), "--thumbs", "--thumbs"]);
+  assert.deepEqual(p.requests.slice(2).map(a => a.length), [14, 6]);
   for (let n = 3; n <= 10; n++) assert.equal(d.media.cache.get(-n).height, 160);
+  p.forgetTools();
+});
+
+for (const wsl of [null, "Ubuntu-22.04"]) {
+  test((wsl || "Windows") + " serializes simultaneous opens, reuses one renderer and restarts after idle exit", async () => {
+    const p = fixture({ wsl });
+    const { cx } = events();
+    const open = path => p.readMedia((wsl ? "/work/" : "C:/") + path, null, "pdf", undefined, null, 1, false, cx);
+    assert.equal(p.running.size, 0);
+    const [a, b] = await Promise.all([open("a.pdf"), open("b.pdf")]);
+    assert.notEqual(a.dir, b.dir);
+    assert.equal(p.running.size, 1);
+    assert.equal(p.calls.filter(c => c.opts.timeout === 600000).length, 1);
+    assert.deepEqual(p.requests.map(a => a[1]), [hostPath(a.source), hostPath(b.source)]);
+    p.running.values().next().value.exit(ok());
+    await cx.sleep(0);
+    assert.equal(p.running.size, 0);
+    const page = await p.pageImage(b, 4, false, cx);
+    assert.equal(page.height, 1800);
+    assert.equal(p.running.size, 1);
+    assert.equal(p.calls.at(-1).args[0], "--serve");
+    p.forgetTools();
+    await cx.sleep(0);
+    assert.equal(p.running.size, 0);
+  });
+}
+
+test("failed WSL staging and verification cannot run an untrusted renderer", async () => {
+  const { cx } = events();
+  for (const code of [17, 19, 21]) {
+    const p = fixture({ wsl: "Ubuntu", override(cmd, args) {
+      if (args[2] === "loopy-pdf-copy") return { ...fail(code), stdout: code === 21 ? "123 345\n" : "" };
+    } });
+    await assert.rejects(p.readMedia("/work/test.pdf", null, "pdf", undefined, null, 1, false, cx),
+      code === 17 ? /changed/ : code === 19 ? /50 MiB/ : /Cannot preview/);
+    assert.equal(p.running.size, 0);
+    assert.ok(!p.calls.some(c => c.cmd === p.tool));
+    assert.equal(p.calls.some(c => c.cmd === "pdfinfo"), code === 21);
+  }
 });
 
 test("thumbnail jobs share their slots and isolate a broken page", async () => {

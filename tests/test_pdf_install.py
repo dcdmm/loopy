@@ -5,6 +5,7 @@ import os
 import stat
 import struct
 import subprocess
+import time
 import unittest
 from unittest.mock import patch
 
@@ -119,6 +120,53 @@ class PdfInstallTests(HerdrProfile):
         image.unlink()
         self.assertEqual(invoke("--open", host(source), "1", host(image)), "1 1 1800 900")
         self.assertEqual(image.read_bytes(), native_page)
+
+        # The editor can't stream stdin. Exercise the real request channel,
+        # including recovery from a rejected request and closing all handles.
+        cache = self.app / "data/file-editor-preview"
+        channel = cache / "worker.1798018528731-abc"
+        channel.mkdir(parents=True)
+        staged = cache / "preview.1798018528731-test" / "file.pdf"
+        staged.parent.mkdir()
+        with subprocess.Popen([self.exe, "--serve", host(channel)]) as worker:
+            def request(n, *args):
+                path = channel / f"{n}.req"
+                payload = json.dumps(args)
+                if n == 1:
+                    path.write_text(payload)
+                    time.sleep(0.1)
+                    self.assertFalse((channel / "1.json").exists())
+                path.write_text(payload + "\n")
+                response = channel / f"{n}.json"
+                deadline = time.monotonic() + 8
+                while not response.exists():
+                    self.assertIsNone(worker.poll())
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.01)
+                return json.loads(response.read_bytes())
+
+            try:
+                result = request(1, "--open", host(staged), "1", host(staged) + ".png", host(original))
+                self.assertEqual(result["code"], 0)
+                self.assertEqual(result["stdout"].splitlines(), [before, "1 1 1800 900"])
+                self.assertEqual(staged.with_suffix(".pdf.png").read_bytes(), native_page)
+                outside = cache / "page-1-1.png"
+                self.assertEqual(request(2, host(staged), "1", "1800", host(outside))["code"], 2)
+                self.assertFalse(outside.exists())
+                self.assertEqual(request(3, "--open", host(original), "1", host(original) + ".png")["code"], 2)
+                tile = staged.parent / "page--1-2.png"
+                result = request(4, "--thumbs", host(staged), "1", host(tile))
+                self.assertEqual(result, {"code": 0, "stdout": "160 80\n"})
+                self.assertTrue(tile.is_file())
+                staged.unlink()
+                self.assertIsNone(worker.poll())
+            finally:
+                (channel / "stop").touch()
+                try:
+                    self.assertEqual(worker.wait(timeout=5), 0)
+                except subprocess.TimeoutExpired:
+                    worker.kill()
+                    raise
 
         # A failed slot in a batch must not overwrite an existing file or
         # prevent the next thumbnail from being produced.

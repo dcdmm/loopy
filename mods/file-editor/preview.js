@@ -178,7 +178,7 @@ let pruned = false;
 async function pruneWindows() {
   const root = cacheRoot(), cutoff = Date.now() - 2 * 86400000;
   for (const entry of await readdir(root, { withFileTypes: true })) {
-    const match = /^preview\.(\d{13})-[a-z0-9]+$/.exec(entry.name);
+    const match = /^(?:preview|worker)\.(\d{13})-[a-z0-9]+$/.exec(entry.name);
     if (match && Number(match[1]) < cutoff && entry.isDirectory()) await discard(root + "/" + entry.name);
   }
 }
@@ -225,7 +225,11 @@ export async function releaseMedia(media) {
   // Keep only finished PNGs, never the PDF itself or a running renderer.
   // Charge every page and thumbnail to the existing shared image budget.
   const tiles = [...media.cache.values()];
-  if (!media.cache.get(1)?.asset || tiles.some(tile => !tile.asset)) return discard(media.dir);
+  if (!media.cache.get(1)?.asset || tiles.some(tile => !tile.asset)) {
+    // A renderer may still have the staged copy open on Windows.
+    await Promise.all(tiles.filter(tile => tile?.then).map(job => job.catch(() => {})));
+    return discard(media.dir);
+  }
   try { await unlink(media.source); }
   catch { return discard(media.dir); }
   const bytes = tiles.reduce((sum, tile) => sum + tile.width * tile.height * 4, 0);
@@ -236,7 +240,7 @@ function sameVersion(media, info) {
   return info && media.key === info.key && (!media.info?.identity || media.info.identity === info.identity);
 }
 
-export async function readMedia(path, on, kind, info, previous, page, force = false) {
+export async function readMedia(path, on, kind, info, previous, page, force = false, cx) {
   const localImage = kind === "image" && !on && windows();
   const localPdf = kind === "pdf" && !on && windows();
   const cacheKey = (localImage || localPdf) && JSON.stringify([settings()?.wsl || "", path]);
@@ -251,8 +255,8 @@ export async function readMedia(path, on, kind, info, previous, page, force = fa
         } else if (info === undefined || sameVersion(cached, info)) {
           const files = new Set(await readdir(cached.dir).catch(() => []));
           if ([...cached.cache.values()].every(tile => files.has(tile.file.slice(cached.dir.length + 1)))) {
-            const copy = await openLocalPdf(path, cached.source, info, null, FILE_STAMP, MAX_BYTES);
-            if (copy?.tool === cached.tool && sameVersion(cached, copy.info)) return await pdfPage(cached, page);
+            const copy = await openLocalPdf(path, cached.source, info, null, FILE_STAMP, MAX_BYTES, cx);
+            if (copy?.tool === cached.tool && sameVersion(cached, copy.info)) return await pdfPage(cached, page, cx);
             info = copy?.info ?? info;
           }
         }
@@ -269,7 +273,7 @@ export async function readMedia(path, on, kind, info, previous, page, force = fa
   if (format(path) !== kind) throw new Error("The file type changed. Close and reopen it.");
   if (!force && previous && sameVersion(previous, info) && previous.kind === kind && previous.path === path &&
       (!localImage || (previous.cacheKey === cacheKey && await exists(previous.file)))) {
-    if (previous.pages && previous.page !== page) return pdfPage(previous, page);
+    if (previous.pages && previous.page !== page) return pdfPage(previous, page, cx);
     return previous;
   }
   if (info?.size > MAX_BYTES) throw new Error("This file exceeds the 50 MiB preview limit");
@@ -301,7 +305,7 @@ export async function readMedia(path, on, kind, info, previous, page, force = fa
     }
     const extension = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
     const source = `${dir}/file.${extension}`;
-    const opened = localPdf ? await openLocalPdf(path, source, info, page, FILE_STAMP, MAX_BYTES) : null;
+    const opened = localPdf ? await openLocalPdf(path, source, info, page, FILE_STAMP, MAX_BYTES, cx) : null;
     if (opened) info = opened.info;
     else {
       info ??= await stamp(path, on);
@@ -313,7 +317,7 @@ export async function readMedia(path, on, kind, info, previous, page, force = fa
       const result = await documentPreview(kind, dir, source, ({ first, ...pdf }) => {
         const cache = new Map();
         if (first) cache.set(first.page, { ...first, asset: asset(first.file) });
-        return pdfPage({ ...base, ...pdf, cache, cacheKey: localPdf && pdf.renderer === "pdfium" && cacheKey }, page);
+        return pdfPage({ ...base, ...pdf, cache, cacheKey: localPdf && pdf.renderer === "pdfium" && cacheKey }, page, cx);
       }, stamp, page, opened);
       return { ...base, ...result };
     }
@@ -367,18 +371,18 @@ fi`;
 
 export function retryTools() { forgetTools(); }
 
-async function pdfPage(media, requested = 1) {
+async function pdfPage(media, requested = 1, cx) {
   const page = Math.max(1, Math.min(media.pages, requested));
   if (media.cache.get(page)?.failed) media.cache.delete(page);
-  const rendered = await pageImage(media, page);
+  const rendered = await pageImage(media, page, false, cx);
   return { ...media, ...rendered, page, loading: false, wanted: [] };
 }
 
 // A revision owns one cache. The scrolling frame and page buttons share renders.
 let serial = 0;
-function thumbnailBatch(media, keys) {
+function thumbnailBatch(media, keys, cx) {
   const items = keys.map(key => ({ page: -key, file: media.dir + "/page-" + key + "-" + (++serial) + ".png" }));
-  const job = renderThumbnails(media, items).catch(() => []);
+  const job = renderThumbnails(media, items, cx).catch(() => []);
   // Reserve every slot synchronously. A jump may start another queue on
   // this revision while the renderer is still filling the current strip.
   items.forEach(({ file }, i) => {
@@ -393,19 +397,19 @@ function thumbnailBatch(media, keys) {
   return media.cache.get(keys[0]);
 }
 
-export async function pageImage(media, page, thumb = false) {
+export async function pageImage(media, page, thumb = false, cx) {
   const key = thumb ? -page : page;
   const cache = media.cache;
   if (cache.has(key)) return cache.get(key);
   if (thumb && media.renderer === "pdfium") {
     const more = media.wanted.filter(k => k < 0 && k !== key && !cache.has(k)).slice(0, 5);
-    if (more.length) return thumbnailBatch(media, [key, ...more]);
+    if (more.length) return thumbnailBatch(media, [key, ...more], cx);
   }
   const prefix = media.dir + "/page-" + key + "-" + (++serial);
   const file = prefix + ".png";
   const job = (async () => {
     try {
-      const dimensions = await renderPage(media, page, prefix, thumb ? 160 : 1800);
+      const dimensions = await renderPage(media, page, prefix, thumb ? 160 : 1800, cx);
       const result = { file, asset: asset(file), ...(dimensions ?? await pngSize(file)) };
       cache.set(key, result);
       return result;

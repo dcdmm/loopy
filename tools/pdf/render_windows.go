@@ -1,5 +1,4 @@
-// Loopy's short-lived Windows PDF renderer. Use a separate process for each
-// operation so closing a document never leaves a PDFium instance running.
+// Loopy's Windows PDF renderer. Only the verified library is shared across requests.
 package main
 
 import (
@@ -24,7 +23,7 @@ const maxThumbs = 6
 
 // Native Windows only. Check a version or make a bounded, exclusive copy.
 // Use the same UTC ticks as the editor's PowerShell file check.
-func snapshot(args []string) int {
+func snapshot(args []string, metadata io.Writer) int {
 	f, err := os.Open(args[0])
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -58,7 +57,7 @@ func snapshot(args []string) int {
 		}
 	}
 	t := info.ModTime()
-	fmt.Println(info.Size(), t.Unix()*10000000+int64(t.Nanosecond()/100)+621355968000000000)
+	fmt.Fprintln(metadata, info.Size(), t.Unix()*10000000+int64(t.Nanosecond()/100)+621355968000000000)
 	return 0
 }
 
@@ -81,7 +80,7 @@ func loadLibrary() (*syscall.DLL, error) {
 	return syscall.LoadDLL(path)
 }
 
-func render(dll *syscall.DLL, doc, index uintptr, edge int, output string) error {
+func render(dll *syscall.DLL, doc, index uintptr, edge int, output string, out io.Writer) error {
 	var size struct{ width, height float32 } // FS_SIZEF in fpdfview.h
 	ok, _, _ := dll.MustFindProc("FPDF_GetPageSizeByIndexF").Call(doc, index, uintptr(unsafe.Pointer(&size)))
 	w, h := float64(size.width), float64(size.height)
@@ -129,7 +128,7 @@ func render(dll *syscall.DLL, doc, index uintptr, edge int, output string) error
 		os.Remove(output)
 		return err
 	}
-	fmt.Println(width, height)
+	fmt.Fprintln(out, width, height)
 	return nil
 }
 
@@ -137,14 +136,16 @@ func validOutput(source, output string) bool {
 	return filepath.Dir(source) == filepath.Dir(output) && filepath.Ext(output) == ".png"
 }
 
+type engine struct{ dll *syscall.DLL }
+
 // loopy-pdf.exe --snapshot input.pdf [file.pdf]
 // loopy-pdf.exe --open file.pdf requested-page output.png [input.pdf]
 // loopy-pdf.exe --thumbs file.pdf page output.png [page output.png ...]
 // loopy-pdf.exe staged.pdf [one-based-page long-edge output.png]
 // Stdout carries only metadata, never image bytes.
-func run(args []string) int {
+func (e *engine) run(args []string, out io.Writer) int {
 	if (len(args) == 2 || len(args) == 3) && args[0] == "--snapshot" {
-		return snapshot(args[1:])
+		return snapshot(args[1:], out)
 	}
 	if len(args) == 0 {
 		return 2
@@ -163,7 +164,7 @@ func run(args []string) int {
 		}
 		if len(args) == 5 {
 			// Only native Windows supplies the original. WSL has already staged it.
-			if code := snapshot([]string{args[4], args[1]}); code != 0 {
+			if code := snapshot([]string{args[4], args[1]}, out); code != 0 {
 				return code
 			}
 		}
@@ -182,13 +183,14 @@ func run(args []string) int {
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxBytes {
 		return 10
 	}
-	dll, err := loadLibrary()
-	if err != nil {
-		return 11
+	if e.dll == nil {
+		e.dll, err = loadLibrary()
+		if err != nil {
+			return 11
+		}
+		e.dll.MustFindProc("FPDF_InitLibrary").Call()
 	}
-	defer dll.Release()
-	dll.MustFindProc("FPDF_InitLibrary").Call()
-	defer dll.MustFindProc("FPDF_DestroyLibrary").Call()
+	dll := e.dll
 	path, err := syscall.BytePtrFromString(args[0])
 	if err != nil {
 		return 10
@@ -207,7 +209,7 @@ func run(args []string) int {
 		return 13
 	}
 	if len(args) == 1 {
-		fmt.Println(count)
+		fmt.Fprintln(out, count)
 		return 0
 	}
 	if mode == "--thumbs" {
@@ -221,8 +223,8 @@ func run(args []string) int {
 		}
 		for i, page := range pages {
 			// Keep each result in its slot, even if an individual page is damaged.
-			if err := render(dll, doc, uintptr(page-1), 160, args[2*i+2]); err != nil {
-				fmt.Println(0, 0)
+			if err := render(dll, doc, uintptr(page-1), 160, args[2*i+2], out); err != nil {
+				fmt.Fprintln(out, 0, 0)
 			}
 		}
 		return 0
@@ -230,7 +232,7 @@ func run(args []string) int {
 	edge, output := 1800, args[2]
 	if mode == "--open" {
 		page = min(page, int(count))
-		fmt.Print(count, " ", page, " ")
+		fmt.Fprint(out, count, " ", page, " ")
 	} else {
 		page, err = strconv.Atoi(args[1])
 		if err != nil || page < 1 || page > int(count) {
@@ -242,7 +244,7 @@ func run(args []string) int {
 			return 2
 		}
 	}
-	if err := render(dll, doc, uintptr(page-1), edge, output); err != nil {
+	if err := render(dll, doc, uintptr(page-1), edge, output, out); err != nil {
 		return 14
 	}
 	return 0
@@ -250,5 +252,17 @@ func run(args []string) int {
 
 func main() {
 	runtime.LockOSThread() // All calls into PDFium run on the same OS thread.
-	os.Exit(run(os.Args[1:]))
+	var e engine
+	args := os.Args[1:]
+	var code int
+	if len(args) > 0 && args[0] == "--serve" {
+		code = e.serve(args[1:])
+	} else {
+		code = e.run(args, os.Stdout)
+	}
+	if e.dll != nil {
+		e.dll.MustFindProc("FPDF_DestroyLibrary").Call()
+		e.dll.Release()
+	}
+	os.Exit(code)
 }

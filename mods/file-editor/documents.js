@@ -3,6 +3,7 @@
 import { appHome, exec, settings, window as app } from "herdr";
 import { mkdir, writeFile, readdir, readFile } from "fs/promises";
 import { hostPath } from "./windows-image.js";
+import { withPdfWorker, stopPdfWorker } from "./pdf-worker.js";
 
 const found = new Map();
 async function find(name, candidates, args) {
@@ -20,7 +21,7 @@ async function find(name, candidates, args) {
   return null;
 }
 
-export function forgetTools() { found.clear(); }
+export function forgetTools() { found.clear(); stopPdfWorker(); }
 
 async function run(command, args, timeout = 15000) {
   const r = await exec(command, args, { timeout });
@@ -35,15 +36,23 @@ async function guestPath(path) {
   return guest;
 }
 
-// Herdr's home and staged assets are on Windows even when exec runs in WSL.
-// Resolve the executable for the active host, but give it Windows arguments.
-async function pdfiumTool() {
-  const name = "loopy/pdf/loopy-pdf.exe", key = "pdfium:" + (wsl() || "windows");
-  if (found.has(key)) return found.get(key);
+const pdfKey = () => "pdfium:" + (wsl() || "windows");
+async function pdfPin() {
+  const name = "loopy/pdf/loopy-pdf.exe";
   const { files } = JSON.parse(await readFile(appHome() + "/.loopy-files.json", "utf8"));
   const expected = files?.[name];
   if (!/^[a-f0-9]{64}$/.test(expected)) return null;
-  const path = hostPath(appHome() + "/" + name);
+  return { path: hostPath(appHome() + "/" + name), expected };
+}
+
+// Herdr's home and staged assets are on Windows even when exec runs in WSL.
+// Resolve the executable for the active host, but give it Windows arguments.
+async function pdfiumTool() {
+  const key = pdfKey();
+  if (found.has(key)) return found.get(key);
+  const pin = await pdfPin();
+  if (!pin) return null;
+  const { path, expected } = pin;
   // Hash outside the UI runtime. The helper verifies its adjacent DLL before loading.
   let tool = path;
   if (wsl()) {
@@ -84,7 +93,7 @@ const openArgs = (source, page) => ["--open", hostPath(source), String(Math.max(
 
 // The original WSL filename stays in Linux. The stamp on the first line
 // confirms the copy completed even if the renderer then rejects the PDF.
-const WSL_PDF = `
+const WSL_COPY = `
 set -eC
 [ -f "$1" ] || exit 20
 key=$(file_stamp "$1")
@@ -94,27 +103,61 @@ size=\${key%% *}
 dest=$(wslpath -u "$2")
 head -c "$((size + 1))" -- "$1" > "$dest"
 [ "$(stat -c %s -- "$dest")" = "$size" ] && [ "$(file_stamp "$1")" = "$key" ] || exit 17
-printf '%s\\n' "$key"
+printf '%s\\n' "$key"`;
+const WSL_PDF = WSL_COPY + `
 if [ -n "$5" ]; then
   shift 4
   exec "$@"
 fi`;
 
-// Combine the initial version check, bounded copy, page count and first
-// render in a single Core request after verifying the tool. A null page
-// only restores the private copy when reopening a cached preview.
-export async function openLocalPdf(path, source, info, page = 1, fileStamp, limit) {
-  const tool = await pdfiumTool().catch(() => null);
-  const render = tool && page !== null;
+// A cold WSL open crosses into Linux once. The initial stamp is returned
+// with the first worker reply, or on stdout if the checks reject the tool.
+const WSL_START = WSL_COPY + `
+tool=$(wslpath -u "$5") || exit 21
+hash=$(sha256sum < "$tool") || exit 21
+[ "\${hash%% *}" = "$6" ] || exit 21
+exec "$tool" --serve "$7" "$key" "$tool"`;
+
+async function wslWorkerOpen(cx, stamp, copy, args) {
+  return withPdfWorker(cx, async (tool, send) => {
+    if (!tool) {
+      const pin = await pdfPin().catch(() => null);
+      if (!pin) return exec("sh", ["-c", stamp + WSL_COPY, ...copy], { timeout: 10000 });
+      const key = pdfKey();
+      const reply = await send(args, null, dir =>
+        exec("sh", ["-c", stamp + WSL_START, ...copy, pin.path, pin.expected, dir], { timeout: 600000 }));
+      if (reply.tool) found.set(key, reply.tool);
+      return reply;
+    }
+    const staged = await exec("sh", ["-c", stamp + WSL_COPY, ...copy], { timeout: 10000 });
+    if (staged.code !== 0) return staged;
+    const reply = await send(args, tool);
+    return { code: reply.code, tool, stdout: staged.stdout.trim() + "\n" + reply.stdout };
+  });
+}
+
+function pdfExec(cx, tool, args) {
+  return cx ? withPdfWorker(cx, (_, send) => send(args, tool)) : exec(tool, args, { timeout: 25000 });
+}
+
+// A null page only restores the private copy when reopening a cached preview.
+export async function openLocalPdf(path, source, info, page = 1, fileStamp, limit, cx) {
+  const guest = path.startsWith("/");
+  const start = cx && guest && wsl() && page !== null;
+  const copy = ["loopy-pdf-copy", path, hostPath(source), info?.key ?? "", String(limit)];
+  let tool = start ? null : await pdfiumTool().catch(() => null);
   let r;
-  if (path.startsWith("/")) {
+  if (start) {
+    r = await wslWorkerOpen(cx, fileStamp, copy, openArgs(source, page));
+    tool = r.tool;
+  } else if (guest) {
+    const render = tool && page !== null;
     const command = render ? [tool, ...openArgs(source, page)] : [""];
-    r = await exec("sh", ["-c", fileStamp + WSL_PDF, "loopy-pdf-copy", path, hostPath(source),
-      info?.key ?? "", String(limit), ...command], { timeout: 25000 });
+    r = await exec("sh", ["-c", fileStamp + WSL_PDF, ...copy, ...command], { timeout: 25000 });
   } else {
     if (!tool) return null;
-    const args = render ? [...openArgs(source, page), hostPath(path)] : ["--snapshot", hostPath(path), hostPath(source)];
-    r = await exec(tool, args, { timeout: 25000 });
+    const args = page !== null ? [...openArgs(source, page), hostPath(path)] : ["--snapshot", hostPath(path), hostPath(source)];
+    r = await pdfExec(cx, tool, args);
   }
   if (r.code === 20) throw new Error("This file is no longer there");
   if (r.code === 17) throw new Error("The file changed while copying. Try again.");
@@ -122,7 +165,7 @@ export async function openLocalPdf(path, source, info, page = 1, fileStamp, limi
   const [key, ...output] = r.stdout.trim().split(/\r?\n/);
   const size = Number(key.split(" ")[0]);
   // Never replay a rejected bounded copy as an unbounded Copy-Item.
-  if (!/^\d+ .+/.test(key) || !Number.isSafeInteger(size) || size > limit || (!render && r.code !== 0))
+  if (!/^\d+ .+/.test(key) || !Number.isSafeInteger(size) || size > limit || (page === null && r.code !== 0))
     throw new Error("Could not read the PDF or create its preview copy");
   if (info && info.key !== key) throw new Error("The file changed while copying. Try again.");
   return { info: { key, size }, tool, code: r.code, stdout: output.join("\n") };
@@ -135,10 +178,16 @@ function dimensions(output, edge) {
   return { width, height };
 }
 
-export async function renderPage(media, page, prefix, edge) {
+async function renderPdf(media, args, cx) {
+  const r = await pdfExec(media.cacheKey && cx, media.tool, args);
+  if (r.code !== 0) throw new Error("Could not render PDF page");
+  return r.stdout;
+}
+
+export async function renderPage(media, page, prefix, edge, cx) {
   const n = String(page), size = String(edge);
   if (media.renderer === "pdfium") {
-    const result = await run(media.tool, [hostPath(media.source), n, size, hostPath(prefix + ".png")]);
+    const result = await renderPdf(media, [hostPath(media.source), n, size, hostPath(prefix + ".png")], cx);
     return dimensions(result, edge);
   }
   if (media.guestDir) prefix = media.guestDir + prefix.slice(media.dir.length);
@@ -149,9 +198,9 @@ export async function renderPage(media, page, prefix, edge) {
   }
 }
 
-export async function renderThumbnails(media, items) {
+export async function renderThumbnails(media, items, cx) {
   const args = items.flatMap(({ page, file }) => [String(page), hostPath(file)]);
-  const output = await run(media.tool, ["--thumbs", hostPath(media.source), ...args]);
+  const output = await renderPdf(media, ["--thumbs", hostPath(media.source), ...args], cx);
   const lines = output.trim().split(/\r?\n/);
   if (lines.length !== items.length) throw new Error("Incomplete thumbnail batch");
   return lines.map(line => line === "0 0" ? null : dimensions(line, 160));

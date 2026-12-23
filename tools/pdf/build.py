@@ -30,7 +30,7 @@ def build(source):
     with tempfile.TemporaryDirectory(dir=HERE) as tmp:
         exe = Path(tmp) / "loopy-pdf.exe"
         subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=",
-                        "-o", exe, "render_windows.go"], cwd=HERE, check=True,
+                        "-o", exe, "render_windows.go", "worker_windows.go"], cwd=HERE, check=True,
                        env=dict(os.environ, GOOS="windows", GOARCH="amd64", CGO_ENABLED="0"))
         files[exe.name] = exe.read_bytes()
     target = HERE / "windows-x64.zip"
