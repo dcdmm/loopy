@@ -1,5 +1,6 @@
 // A view owns one temporary WSL reader. The first response travels via exec,
 // so a slow or disabled localhost forward cannot hold up the first paint.
+// Herdr imports are mod-local. Keep git-diff and loopy-timeline in sync.
 import { connect } from "net";
 import { appHome, exec } from "herdr";
 
@@ -27,7 +28,7 @@ async function deadline(cx, ms, fn) {
 }
 
 export class ReadChannel {
-  constructor() { this.retryAt = 0; }
+  constructor(timeout = 30000) { this.retryAt = 0; this.timeout = timeout; }
 
   close() {
     const state = this.state;
@@ -77,7 +78,7 @@ export class ReadChannel {
         state = this.state = { scope, last: Date.now() };
         const file = (appHome() + "/mods/loopy-sessions/read_worker.py").replace(/^\\\\\?\\(?=[a-z]:)/i, "");
         const r = await exec("/bin/sh", ["-c", BOOT, "loopy-reader", file, ...launch, data],
-          { cwd, on: null, timeout: 30000 });
+          { cwd, on: null, timeout: this.timeout });
         if (r.code || !r.stdout) throw Error("Reader unavailable");
         const [endpoint, result] = JSON.parse(r.stdout);
         state.last = Date.now();
@@ -85,7 +86,7 @@ export class ReadChannel {
         return result;
       }
       state.busy = true;
-      const reply = await deadline(cx, 30000, async () => {
+      const reply = await deadline(cx, this.timeout, async () => {
         await state.socket.write(data + "\n");
         return receive(state.socket, LIMIT);
       });

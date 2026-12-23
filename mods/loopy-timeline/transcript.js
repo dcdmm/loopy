@@ -2,6 +2,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { settings } from "herdr";
 import { codexRange, codexWork } from "./codex.js";
+import { ReadChannel } from "./read-channel.js";
 import { BACK_TO_BOTTOM, promptAt, samePrompt, transcriptColumns, transcriptLines, transcriptMetrics, visibleTranscript, workLines } from "./turns.js";
 
 const linkColor = t => t.light ? "#175eaa" : "#68abf8";
@@ -108,6 +109,8 @@ export class Transcript {
   }
 
   close() {
+    this.workReader?.close();
+    this.workReader = null;
     this.wheelPending = false;
     this.pageCenter = null;
     this.page = this.resume = this.center = null;
@@ -375,7 +378,9 @@ export class Transcript {
       fold.loading = true;
       fold.failed = false;
       cx.spawn(async cx => {
-        const result = await codexWork(session.thread, session.cwd, ordinal, detail).catch(() => null);
+        if (this.session !== session || this.folds.get(key) !== fold) return;
+        if (settings()?.wsl) this.workReader ??= new ReadChannel(4000);
+        const result = await codexWork(session.thread, session.cwd, ordinal, detail, this.workReader, cx).catch(() => null);
         if (this.session !== session || this.folds.get(key) !== fold) return;
         fold.loading = false;
         if (detail == null ? Array.isArray(result) && result.length : typeof result === "string" && result) {

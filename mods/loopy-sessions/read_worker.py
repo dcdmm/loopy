@@ -54,6 +54,30 @@ def worktree(script, timeout=25):
     return read
 
 
+def timeline(thread, cwd):
+    # Load only the installed sibling reader. Every query opens its existing
+    # read-only databases and checks the thread, project and turn again.
+    import importlib.util
+    from pathlib import Path
+    import sqlite3
+
+    path = Path(__file__).resolve().parents[1] / "loopy-timeline" / "codex.py"
+    spec = importlib.util.spec_from_file_location("loopy_codex", path)
+    codex = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(codex)
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+    def read(ids):
+        if not isinstance(ids, list) or len(ids) not in (1, 2) or not all(isinstance(i, str) for i in ids):
+            raise ValueError
+        try:
+            return codex.request(home, thread, cwd, "work-page" if len(ids) == 1 else "work", *ids)
+        except (sqlite3.Error, KeyError, OverflowError, AttributeError):
+            return None
+
+    return read
+
+
 def serve(listener, address, read, idle=IDLE):
     listener.settimeout(5)
     client, _ = listener.accept()
@@ -76,9 +100,12 @@ def serve(listener, address, read, idle=IDLE):
 
 
 def main(mode, *args):
-    if mode != "work" or len(args) != 2:
+    if mode == "work" and len(args) == 2:
+        read = worktree(args[0])
+    elif mode == "timeline" and len(args) == 3:
+        read = timeline(*args[:2])
+    else:
         return
-    read = worktree(args[0])
     result = read(json.loads(args[-1]))
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind(("127.0.0.1", 0))

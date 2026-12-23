@@ -1,9 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { events, functionsFrom } from "./mod-view.mjs";
 
 const source = new URL("../mods/git-diff/read-channel.js", import.meta.url);
 const endpoint = { port: 52000, hello: "a".repeat(64), key: "b".repeat(64) };
+
+test("the mod-local Timeline and Git transports stay identical", () => {
+  assert.equal(readFileSync(source, "utf8"), readFileSync(new URL("../loopy-timeline/read-channel.js", source), "utf8"));
+});
 
 function fixture({ refuse = 0, greeting = endpoint.hello, failure } = {}) {
   const { cx, settle } = events();

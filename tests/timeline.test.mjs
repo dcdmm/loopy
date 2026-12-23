@@ -1739,7 +1739,7 @@ test("the measured Windows row height keeps long jumps aligned in both direction
   }
 });
 
-async function foldedReader(load) {
+async function foldedReader(load, host = {}) {
   const { cx, settle } = events(), timers = new Set(), moves = [];
   let click, rowKey, offset = 0, reads = 0;
   const el = new Proxy({}, { get: (_, name) => arg => {
@@ -1752,7 +1752,8 @@ async function foldedReader(load) {
     scroll_to_bottom: () => moves.push("bottom"),
   };
   const { Transcript } = functionsFrom(new URL("../mods/loopy-timeline/transcript.js", import.meta.url), {
-    ...turns, codexWork: load, VirtualListScrollHandle: { new: () => handle }, Scrollbar: { vertical: () => el },
+    ...turns, codexWork: load, settings: () => ({}), ...host,
+    VirtualListScrollHandle: { new: () => handle }, Scrollbar: { vertical: () => el },
     div: () => el, h_flex: () => el, svg: () => el, v_virtual_list(id, count, height, key, render) {
       rowKey = key;
       render({ start: 0, end: count });
@@ -1802,11 +1803,49 @@ test("a small edit in a WSL work page opens without another process and stays fo
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [["work-page", "6"]]);
 });
 
+test("WSL activity opens one reader on demand, falls back per click and closes with its view", async () => {
+  const calls = [], fallback = [];
+  const settings = () => ({ wsl: "Ubuntu" });
+  const { codexWork } = functionsFrom(new URL("../mods/loopy-timeline/codex.js", import.meta.url), {
+    appHome: () => "/app", settings, readTextFile: async () => "reader",
+    exec: async (_, args) => {
+      fallback.push(Array.from(args.slice(-3)));
+      return { code: 0, stdout: JSON.stringify("result") };
+    },
+  }, ["codexWork"]);
+  let active = 0;
+  class ReadChannel {
+    constructor(timeout) { assert.equal(timeout, 4000); active++; }
+    close() { active--; }
+    async read(cx, scope, cwd, startup, ids) {
+      calls.push([JSON.parse(scope), cwd, Array.from(startup), Array.from(ids)]);
+      if (ids.length === 1) return [{ text: "Ran echo", tool: true, detail: 8 }];
+      return undefined;
+    }
+  }
+  const { reader, click, flush, text } = await foldedReader(codexWork, { settings, ReadChannel });
+  assert.equal(active, 0);
+  click(reader.plan.slots[1]);
+  await flush();
+  assert.equal(active, 1);
+  assert.match(text(), /Ran echo/);
+  assert.deepEqual(fallback, []);
+  click(reader.plan.slots[2]);
+  await flush();
+  assert.match(text(), /result/);
+  assert.deepEqual(fallback, [["work", "6", "8"]]);
+  const scope = [["Ubuntu", thread, "/project"], undefined, ["timeline", thread, "/project"]];
+  assert.deepEqual(calls, [[...scope, ["6"]], [...scope, ["6", "8"]]]);
+  reader.close();
+  assert.equal(active, 0);
+});
+
 test("Worked for expands just the selected turn and tool, keeping the header and answer in place", async () => {
   const calls = [];
-  const f = await foldedReader(async (...args) => {
-    calls.push(args);
-    return args[3] == null ? [{ text: "进度" }, { text: "Ran echo", tool: true, detail: 8 }] : "## raw **output**";
+  const f = await foldedReader(async (thread, cwd, ordinal, detail, channel) => {
+    assert.equal(channel, null);
+    calls.push([thread, cwd, ordinal, detail]);
+    return detail == null ? [{ text: "进度" }, { text: "Ran echo", tool: true, detail: 8 }] : "## raw **output**";
   });
   const { reader, click, cx, flush, text, moves } = f;
   const base = reader.plan, button = base.slots[1];

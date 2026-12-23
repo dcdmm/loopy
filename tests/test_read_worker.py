@@ -1,12 +1,15 @@
 """Exercise the local WSL reader with disposable files and no real agent data."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+import test_timeline as timeline
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKER = ROOT / "mods/loopy-sessions/read_worker.py"
@@ -56,6 +59,40 @@ class ReadWorker(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             reader.worktree("sleep 3", timeout=0.04)(["", ""])
         self.assertEqual(reader.worktree("printf ok")(["", ""]), "ok")
+
+    def test_timeline_reads_are_confined_to_the_open_thread_and_revalidate_on_every_click(self):
+        self.check_loopback()
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            timeline.fixture(home, folder)
+            fixture = timeline.CodexReader()
+            fixture.home = home
+            fixture.timings()
+            raw = subprocess.check_output([sys.executable, "-I", "-B", "-S", WORKER, "timeline",
+                                           timeline.THREAD, folder, '["1"]'],
+                                          env={**os.environ, "CODEX_HOME": folder}, timeout=5)
+            endpoint, steps = json.loads(raw)
+            self.assertIn("+change", str(steps))
+            self.assertNotIn("output", str(steps))
+            with socket.create_connection(("127.0.0.1", endpoint["port"]), timeout=3) as client:
+                with client.makefile("rb") as stream:
+                    self.assertEqual(stream.readline().decode().strip(), endpoint["hello"])
+                    client.sendall((endpoint["key"] + "\n").encode())
+
+                    def query(*ids):
+                        client.sendall((json.dumps(ids) + "\n").encode())
+                        return json.loads(stream.readline())
+
+                    self.assertEqual(query("1", "4"), "output\nExit code 0")
+                    self.assertIsNone(query("11", "4"))
+                    self.assertIsNone(query(timeline.OTHER, "1"))
+                    self.assertIsNone(query("resume"))
+                    with sqlite3.connect(home / "state_5.sqlite") as db:
+                        db.execute("UPDATE threads SET archived=1")
+                    db.close()
+                    self.assertIsNone(query("1", "4"))
+                    client.sendall(b'{"op":"work"}\n')
+                    self.assertEqual(stream.readline(), b"")
 
     def test_bad_key_or_idle_disconnect_never_runs_another_read(self):
         self.check_loopback()

@@ -51,8 +51,14 @@ export function codexTranscript(thread, cwd) {
   return query(thread, cwd, "transcript");
 }
 
-export async function codexWork(thread, cwd, ordinal, detail) {
+export async function codexWork(thread, cwd, ordinal, detail, channel, cx) {
   const ids = detail == null ? [ordinal] : [ordinal, detail];
   if (!ids.every(id => Number.isSafeInteger(id) && id >= 0)) return null;
-  return query(thread, cwd, settings()?.wsl && detail == null ? "work-page" : "work", ...ids.map(String));
+  const wsl = settings()?.wsl, args = ids.map(String);
+  if (wsl && channel) {
+    const scope = JSON.stringify([wsl, thread, cwd]);
+    const result = await channel.read(cx, scope, undefined, ["timeline", thread, cwd], args);
+    if (result !== undefined) return result;
+  }
+  return query(thread, cwd, wsl && detail == null ? "work-page" : "work", ...args);
 }
