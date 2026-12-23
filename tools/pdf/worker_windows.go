@@ -3,8 +3,10 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -22,27 +24,37 @@ var workerName = regexp.MustCompile("^worker\\.[0-9]{13}-[a-z0-9]+$")
 var previewName = regexp.MustCompile("^preview\\.[0-9]{13}-[a-z0-9]+$")
 var imageName = regexp.MustCompile("^page--?[0-9]+-[0-9]+\\.png$")
 
-// Only the staging operation accepts an original. PDFium always opens the
+func validOriginal(path string, guest bool) bool {
+	if strings.HasPrefix(path, "/") {
+		return guest && !strings.ContainsRune(path, 0) && strings.HasSuffix(strings.ToLower(path), ".pdf")
+	}
+	return filepath.IsAbs(path) && strings.EqualFold(filepath.Ext(path), ".pdf")
+}
+
+// Only version checks and staging accept an original. PDFium always opens the
 // fixed filename in a sibling preview directory. Never accept arbitrary CLI
 // commands, output directories, or links in place of a staged file.
-func validRequest(root string, args []string) bool {
-	if len(args) < 3 || len(args) > 2+2*maxThumbs {
+func validRequest(root string, args []string, guest bool) bool {
+	if len(args) < 2 || len(args) > 2+2*maxThumbs {
 		return false
 	}
-	var source, original string
+	var source string
 	switch args[0] {
 	case "--snapshot":
-		if len(args) != 3 {
+		if len(args) > 3 || !validOriginal(args[1], guest) {
 			return false
 		}
-		source, original = args[2], args[1]
+		if len(args) == 2 {
+			return true
+		}
+		source = args[2]
 	case "--open":
 		if (len(args) != 4 && len(args) != 5) || args[3] != args[1]+".png" {
 			return false
 		}
 		source = args[1]
-		if len(args) == 5 {
-			original = args[4]
+		if len(args) == 5 && !validOriginal(args[4], guest) {
+			return false
 		}
 	case "--thumbs":
 		if len(args) < 4 || len(args)%2 != 0 {
@@ -69,8 +81,8 @@ func validRequest(root string, args []string) bool {
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return false
 	}
-	if original != "" {
-		return filepath.IsAbs(original) && strings.EqualFold(filepath.Ext(original), ".pdf")
+	if args[0] == "--snapshot" || (args[0] == "--open" && len(args) == 5) {
+		return true
 	}
 	info, err = os.Lstat(source)
 	return err == nil && info.Mode().IsRegular()
@@ -80,6 +92,38 @@ type reply struct {
 	Code   int    `json:"code"`
 	Stdout string `json:"stdout"`
 	Tool   string `json:"tool,omitempty"`
+	Guest  bool   `json:"guest,omitempty"`
+}
+
+// The launching WSL shell owns the Linux names and runs the same stat/copy
+// checks as on first open. Send two NUL-terminated paths, never shell text.
+func (e *engine) snapshot(args []string, out io.Writer) int {
+	if e.guest == nil || !strings.HasPrefix(args[0], "/") {
+		return nativeSnapshot(args, out)
+	}
+	dest := ""
+	if len(args) == 2 {
+		dest = args[1]
+	}
+	if _, err := fmt.Fprintf(os.Stdout, "%s\x00%s\x00", args[0], dest); err != nil {
+		return 10
+	}
+	line, err := e.guest.ReadString('\n')
+	if err != nil {
+		return 10
+	}
+	status, key, ok := strings.Cut(strings.TrimSpace(line), " ")
+	switch status {
+	case "0":
+		if ok {
+			fmt.Fprintln(out, key)
+			return 0
+		}
+	case "17", "19", "20":
+		code, _ := strconv.Atoi(status)
+		return code
+	}
+	return 10
 }
 
 func readRequest(root *os.Root, name string) ([]byte, error) {
@@ -91,11 +135,13 @@ func readRequest(root *os.Root, name string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, maxRequest+1))
 }
 
-// --serve channel [initial-wsl-stamp verified-wsl-path]
+// --serve channel [initial-wsl-stamp verified-wsl-path [--wsl]]
 // The first WSL request can stage and verify in the same launch. The caller
 // sends another request only after consuming the previous reply.
 func (e *engine) serve(args []string) int {
-	if len(args) != 1 && len(args) != 3 {
+	if len(args) == 4 && args[3] == "--wsl" {
+		e.guest = bufio.NewReader(os.Stdin)
+	} else if len(args) != 1 && len(args) != 3 {
 		return 2
 	}
 	dir := filepath.Clean(args[0])
@@ -138,7 +184,7 @@ func (e *engine) serve(args []string) int {
 		}
 		var request []string
 		result := reply{Code: 2}
-		if json.Unmarshal(data, &request) == nil && validRequest(parent, request) {
+		if json.Unmarshal(data, &request) == nil && validRequest(parent, request, e.guest != nil) {
 			// Never keep a document handle, page bitmap or PDFium document
 			// cache alive across calls. A stuck native render is bounded too.
 			timer := time.AfterFunc(18*time.Second, func() { os.Exit(14) })
@@ -146,11 +192,14 @@ func (e *engine) serve(args []string) int {
 			result.Code = e.run(request, &out)
 			timer.Stop()
 			result.Stdout = out.String()
-			debug.FreeOSMemory()
+			if request[0] != "--snapshot" {
+				debug.FreeOSMemory()
+			}
 		}
-		if id == 1 && len(args) == 3 {
+		if id == 1 && len(args) >= 3 {
 			result.Stdout = args[1] + "\n" + result.Stdout
 			result.Tool = args[2]
+			result.Guest = e.guest != nil
 		}
 		packet, err := json.Marshal(result)
 		if err != nil || channel.WriteFile(name+".tmp", packet, 0600) != nil ||

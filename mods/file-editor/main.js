@@ -711,7 +711,8 @@ export default class FileEditor extends View {
         if ((kind === "image" || kind === "pdf") && !on && (force || (!old && !d.previewFailed)) && app()?.platform === "windows") {
           result = await previews.readMedia(path, on, kind, undefined, null, d.page, force, cx);
         } else if (binary) {
-          const info = await previews.stamp(path, on);
+          const jump = old?.cacheKey && old.pages && d.page !== old.page;
+          const info = await previews.stamp(path, on, undefined, jump ? cx : undefined);
           if (!current()) return;
           d.info = info;
           job.key = info?.key ?? null;

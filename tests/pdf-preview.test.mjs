@@ -1,5 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { events, functionsFrom, view } from "./mod-view.mjs";
 import { hostPath } from "../mods/file-editor/windows-image.js";
 import { ImageCache } from "../mods/file-editor/image-cache.js";
@@ -14,7 +19,7 @@ const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
 const fail = code => ({ code, stdout: "", stderr: "" });
 const first = page => "10 " + Math.min(10, page) + " 1273 1800\r\n";
 
-function fixture({ wsl = null, platform = "windows", override = () => {} } = {}) {
+function fixture({ wsl = null, platform = "windows", bridge = true, override = () => {}, workerReply = () => {} } = {}) {
   const calls = [], removed = [], files = new Set();
   const requests = [], messages = new Map(), running = new Map();
   const tool = wsl ? guest + "/" + exe : hostPath(home + "/" + exe);
@@ -62,9 +67,11 @@ function fixture({ wsl = null, platform = "windows", override = () => {} } = {})
     },
     exists: async name => messages.has(name) && running.has(name.slice(0, name.lastIndexOf("/"))),
     readFile: async name => {
-      const reply = render(messages.get(name));
+      const args = messages.get(name);
+      const reply = workerReply(args) ?? render(args);
       if (name.endsWith("/1.json") && running.get(name.slice(0, -7)).combined) {
         reply.tool = tool;
+        reply.guest = bridge;
         reply.stdout = "123 345\n" + reply.stdout;
       }
       return JSON.stringify(reply);
@@ -75,7 +82,7 @@ function fixture({ wsl = null, platform = "windows", override = () => {} } = {})
   // Leave the server's lifetime out of events().settle(), just like a live editor.
   const withPdfWorker = (cx, fn) => client.withPdfWorker({ ...cx, spawn: fn => fn() }, fn);
   const docs = functionsFrom(documents, { ...host, ...client, withPdfWorker },
-    ["documentPreview", "nativePdfSnapshot", "openLocalPdf", "renderThumbnails", "renderPage", "forgetTools"]);
+    ["documentPreview", "nativePdfSnapshot", "workerPdfSnapshot", "openLocalPdf", "renderThumbnails", "renderPage", "forgetTools"]);
   const preview = functionsFrom(previews, { ...host, ...docs },
     ["stamp", "readMedia", "pageImage", "discard", "binary", "releaseMedia", "removePage"]);
   return { ...preview, ...docs, tool, calls, removed, files, requests, running };
@@ -122,7 +129,7 @@ for (const wsl of [null, "Ubuntu-22.04"]) {
     assert.equal(p.calls.length, count);
   });
 
-  test((wsl || "Windows") + " reopens unchanged PNGs after deleting and revalidating the PDF copy", async () => {
+  test((wsl || "Windows") + " validates an idle page without restoring the PDF or starting a renderer", async () => {
     const p = fixture({ wsl });
     const path = wsl ? "/work/file.pdf" : "C:/Work/file.pdf";
     const media = await p.readMedia(path, null, "pdf");
@@ -136,9 +143,10 @@ for (const wsl of [null, "Ubuntu-22.04"]) {
     assert.equal(again.cache.get(-1), thumb);
     assert.equal(p.calls.length, 1);
     const args = p.calls[0].args;
-    if (wsl) assert.deepEqual([args[2], args[7]], ["loopy-pdf-copy", ""]);
-    else assert.deepEqual(Array.from(args), ["--snapshot", hostPath(path), hostPath(media.source)]);
+    if (wsl) assert.equal(args[2], "preview-stat");
+    else assert.deepEqual(Array.from(args), ["--snapshot", hostPath(path)]);
     await p.releaseMedia(again);
+    assert.deepEqual(p.removed, [media.source], "closing a cached page does not unlink a missing source");
     p.files.clear();
     const repaired = await p.readMedia(path, null, "pdf");
     assert.notEqual(repaired.asset, media.asset);
@@ -147,7 +155,147 @@ for (const wsl of [null, "Ubuntu-22.04"]) {
     const forced = await p.readMedia(path, null, "pdf", undefined, null, 1, true);
     assert.notEqual(forced.asset, repaired.asset);
   });
+
+  test((wsl || "Windows") + " reuses the worker for cached pages and shares one lazy copy across page and thumbnail jobs", async () => {
+    const p = fixture({ wsl });
+    const { cx } = events();
+    const path = wsl ? "/work/图 ' $() [1].pdf" : "C:/work/图 ' $() [1].pdf";
+    const original = wsl ? path : hostPath(path);
+    const load = () => p.readMedia(path, null, "pdf", undefined, null, 1, false, cx);
+    const m = await load();
+    p.files.add("file.pdf.png");
+    await p.releaseMedia(m);
+    p.calls.length = p.requests.length = 0;
+    const cached = await load();
+    assert.equal(cached.asset, m.asset);
+    assert.deepEqual(p.requests, [["--snapshot", original]]);
+    cached.wanted = [-1, -2];
+    const [page, thumb] = await Promise.all([
+      p.pageImage({ ...cached }, 2, false, cx), p.pageImage(cached, 1, true, cx),
+    ]);
+    assert.equal(page.height, 1800);
+    assert.equal(thumb.height, 160);
+    assert.equal(cached.cache.get(-2).height, 160);
+    assert.deepEqual(p.requests.filter(a => a[0] === "--snapshot").slice(1), [["--snapshot", original, hostPath(m.source)]]);
+    assert.equal(p.calls.length, 0);
+    await p.releaseMedia(cached);
+    assert.deepEqual(p.removed, [m.source, m.source]);
+    p.forgetTools();
+  });
 }
+
+test("a stale restore cannot mix newly changed pages with an idle PDF", async () => {
+  const p = fixture({ wsl: "Ubuntu", workerReply(args) {
+    if (args[0] === "--snapshot" && args.length === 3) return ok("123 346");
+  } });
+  const { cx } = events();
+  const load = () => p.readMedia("/doc.pdf", null, "pdf", undefined, null, 1, false, cx);
+  const first = await load();
+  p.files.add("file.pdf.png");
+  await p.releaseMedia(first);
+  const cached = await load();
+  await assert.rejects(p.pageImage(cached, 2, false, cx), /changed/);
+  assert.equal(cached.cache.has(2), false);
+  assert.deepEqual(p.requests.map(a => a[0]), ["--open", "--snapshot", "--snapshot"]);
+  p.forgetTools();
+});
+
+test("an immediate reopen can take the finished PNGs from a tab closing during a render", async () => {
+  const { cx } = events();
+  const p = fixture({ wsl: "Ubuntu" });
+  const load = () => p.readMedia("/doc.pdf", null, "pdf", undefined, null, 1, false, cx);
+  const first = await load();
+  p.files.add("file.pdf.png");
+  const tile = p.pageImage(first, 2, false, cx).then(item => p.files.add(item.file.split("/").pop()));
+  const [, , cached] = await Promise.all([tile, p.releaseMedia(first), load()]);
+  assert.equal(cached.asset, first.asset);
+  assert.equal(cached.cache.get(2).height, 1800);
+  assert.deepEqual(p.requests.map(a => a[0]), ["--open", hostPath(first.source), "--snapshot"]);
+  p.forgetTools();
+});
+
+test("the live WSL version check invalidates replaced and deleted PDFs before showing cached pages", async () => {
+  let key = "123 345";
+  const p = fixture({ wsl: "Ubuntu", workerReply(args) {
+    if (args[0] === "--snapshot") return key ? ok(key) : fail(20);
+    if (args[0] === "--open" && args.length === 5) return ok(key + "\n" + first(1));
+  } });
+  const { cx } = events();
+  const load = () => p.readMedia("/doc.pdf", null, "pdf", undefined, null, 1, false, cx);
+  const old = await load();
+  p.files.add("file.pdf.png");
+  await p.releaseMedia(old);
+  key = "123 346";
+  const current = await load();
+  assert.notEqual(current.asset, old.asset);
+  assert.equal(current.key, key);
+  await p.releaseMedia(current);
+  key = null;
+  await assert.rejects(load(), /no longer there/);
+  assert.deepEqual(p.requests.map(a => a[0]), ["--open", "--snapshot", "--open", "--snapshot"]);
+  assert.equal(p.calls.length, 1);
+  p.forgetTools();
+});
+
+test("WSL without the pipe falls back to the bounded shell copy and polling never keeps the worker alive", async () => {
+  const { cx } = events();
+  for (const bridge of [true, false]) {
+    const p = fixture({ wsl: "Ubuntu", bridge });
+    const load = path => p.readMedia(path, null, "pdf", undefined, null, 1, false, cx);
+    await load("/a.pdf");
+    const next = await load("/b.pdf");
+    assert.equal(p.calls.length, bridge ? 1 : 2);
+    assert.equal(p.requests[1].length, bridge ? 5 : 4);
+    if (bridge) assert.equal(p.requests[1].at(-1), "/b.pdf");
+    p.files.add("file.pdf.png");
+    await p.releaseMedia(next);
+    const cached = await load("/b.pdf");
+    assert.equal(next.dir, cached.dir);
+    await p.pageImage(cached, 2, false, cx);
+    if (bridge) assert.equal(p.calls.length, 1);
+    else assert.deepEqual(p.calls.slice(-2).map(c => c.args[2]), ["preview-stat", "loopy-pdf-copy"]);
+    await p.stamp("/b.pdf", null);
+    assert.equal(p.calls.at(-1).args[2], "preview-stat");
+    p.forgetTools();
+  }
+});
+
+test("the WSL pipe preserves literal paths, limits copies and survives failed requests", {
+  skip: process.platform !== "linux" || !existsSync("/bin/bash"),
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "loopy-pdf-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const original = join(root, "中文 '$() \n.txt.pdf"), dest = join(root, "file.pdf");
+  await writeFile(original, "1234");
+  await writeFile(join(root, "large.pdf"), "12345");
+  await writeFile(join(root, "wslpath"), "#!/bin/sh\nprintf '%s\\n' \"$2\"\n", { mode: 0o700 });
+  // Use the real WSL shell with a small stand-in for the Windows pipe peer.
+  const tool = join(root, "peer");
+  await writeFile(tool, String.raw`#!/bin/bash
+set -eu
+request() {
+  printf '%s\0%s\0' "$1" "$2"
+  IFS= read -r response
+}
+request "$ORIGINAL" ""
+[[ "$response" == "0 4 "* && ! -e "$DEST" ]]
+stamp=$response
+request "$PWD/missing.pdf" "$DEST"
+[[ "$response" == "20 "* && ! -e "$DEST" ]]
+request "$PWD/large.pdf" "$DEST"
+[[ "$response" == "19 "* && ! -e "$DEST" ]]
+request "$ORIGINAL" "$DEST"
+[[ "$response" == "$stamp" ]]
+`, { mode: 0o700 });
+  const { FILE_STAMP } = functionsFrom(previews, {}, ["FILE_STAMP"]);
+  const { WSL_BRIDGE } = functionsFrom(documents, {}, ["WSL_BRIDGE"]);
+  const r = spawnSync("/bin/bash", ["-p", "-c", FILE_STAMP + WSL_BRIDGE, "pdf", tool, root, "key", "4"], {
+    cwd: root, timeout: 5000, encoding: "utf8",
+    env: { PATH: root + ":" + process.env.PATH, ORIGINAL: original, DEST: dest },
+  });
+  assert.equal(r.status, 0, r.stderr || r.error?.message);
+  assert.equal(await readFile(dest, "utf8"), "1234");
+});
 
 test("a modified PDF cannot reuse old pages, even if the size stays the same", async () => {
   let version = "123 345";

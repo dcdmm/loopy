@@ -60,7 +60,10 @@ async function exchange(cx, key, args, tool, launch) {
       if (await exists(prefix + ".json")) {
         const reply = JSON.parse(await readFile(prefix + ".json", "utf8"));
         if (!Number.isInteger(reply.code) || typeof reply.stdout !== "string") throw Error("Invalid PDF response");
-        if (launch && reply.tool?.startsWith("/")) s.tool = reply.tool;
+        if (launch && reply.tool?.startsWith("/")) {
+          s.tool = reply.tool;
+          s.guest = reply.guest === true;
+        }
         if (!s.tool) throw Error("PDF renderer verification failed");
         s.used = Date.now();
         return reply;
@@ -84,8 +87,10 @@ async function exchange(cx, key, args, tool, launch) {
 // Two tabs opening together must not both bootstrap from the same idle state.
 export function withPdfWorker(cx, operation) {
   const key = JSON.stringify([appHome(), settings()?.wsl || ""]);
-  const task = pool.tail.then(() => operation(current(key)?.tool,
-    (args, tool, launch) => exchange(cx, key, args, tool, launch)));
+  const task = pool.tail.then(() => {
+    const live = current(key);
+    return operation(live?.tool, (args, tool, launch) => exchange(cx, key, args, tool, launch), live?.guest);
+  });
   pool.tail = task.catch(() => {});
   return task;
 }

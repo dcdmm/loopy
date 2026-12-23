@@ -89,14 +89,28 @@ export async function nativePdfSnapshot(path) {
   return { key, size: Number(key.split(" ")[0]) };
 }
 
+// User-initiated reads can reuse a live renderer. Never start one for a
+// version check, or keep one alive with the editor's periodic file polls.
+export async function workerPdfSnapshot(path, cx) {
+  const guest = path.startsWith("/");
+  return withPdfWorker(cx, async (tool, send, bridge) => {
+    if (!tool || (guest && !bridge)) return undefined;
+    const r = await send(["--snapshot", guest ? path : hostPath(path)], tool);
+    if (r.code === 20) return null;
+    const key = r.stdout.trim(), size = Number(key.split(" ")[0]);
+    if (r.code === 0 && /^\d+ .+$/.test(key) && Number.isSafeInteger(size)) return { key, size };
+  }).catch(() => undefined);
+}
+
 const openArgs = (source, page) => ["--open", hostPath(source), String(Math.max(1, page)), hostPath(source + ".png")];
 
-// The original WSL filename stays in Linux. The stamp on the first line
+// Linux opens the original WSL file. The stamp on the first line
 // confirms the copy completed even if the renderer then rejects the PDF.
 const WSL_COPY = `
 set -eC
 [ -f "$1" ] || exit 20
 key=$(file_stamp "$1")
+[ -n "$2" ] || { printf '%s\\n' "$key"; exit 0; }
 [ -z "$3" ] || [ "$key" = "$3" ] || exit 17
 size=\${key%% *}
 [ "$size" -le "$4" ] || exit 19
@@ -110,25 +124,45 @@ if [ -n "$5" ]; then
   exec "$@"
 fi`;
 
+// Keep the launching shell blocked on the renderer's pipe, with no polling
+// or extra process per idle tick. NUL framing preserves even newlines in names.
+// Run the same bounded copy in a subshell so an error only ends that request.
+const WSL_BRIDGE = `
+limit=$4
+coproc PDF { exec "$1" --serve "$2" "$3" "$1" --wsl; }
+pid=$PDF_PID
+input=\${PDF[0]} output=\${PDF[1]}
+while IFS= read -r -d '' -u "$input" file && IFS= read -r -d '' -u "$input" dest; do
+  set -- "$file" "$dest" "" "$limit"
+  result=$(${WSL_COPY}
+  )
+  printf '%s %s\\n' "$?" "$result" >&"$output" || break
+done
+wait "$pid"`;
+
 // A cold WSL open crosses into Linux once. The initial stamp is returned
 // with the first worker reply, or on stdout if the checks reject the tool.
 const WSL_START = WSL_COPY + `
 tool=$(wslpath -u "$5") || exit 21
 hash=$(sha256sum < "$tool") || exit 21
 [ "\${hash%% *}" = "$6" ] || exit 21
-exec "$tool" --serve "$7" "$key" "$tool"`;
+if [ -x /bin/bash ]; then
+  exec /bin/bash -p -c "$7" loopy-pdf "$tool" "$8" "$key" "$4"
+fi
+exec "$tool" --serve "$8" "$key" "$tool"`;
 
 async function wslWorkerOpen(cx, stamp, copy, args) {
-  return withPdfWorker(cx, async (tool, send) => {
+  return withPdfWorker(cx, async (tool, send, bridge) => {
     if (!tool) {
       const pin = await pdfPin().catch(() => null);
       if (!pin) return exec("sh", ["-c", stamp + WSL_COPY, ...copy], { timeout: 10000 });
       const key = pdfKey();
       const reply = await send(args, null, dir =>
-        exec("sh", ["-c", stamp + WSL_START, ...copy, pin.path, pin.expected, dir], { timeout: 600000 }));
+        exec("sh", ["-c", stamp + WSL_START, ...copy, pin.path, pin.expected, stamp + WSL_BRIDGE, dir], { timeout: 600000 }));
       if (reply.tool) found.set(key, reply.tool);
       return reply;
     }
+    if (bridge) return { ...await send([...args, copy[1]], tool), tool };
     const staged = await exec("sh", ["-c", stamp + WSL_COPY, ...copy], { timeout: 10000 });
     if (staged.code !== 0) return staged;
     const reply = await send(args, tool);
@@ -140,7 +174,7 @@ function pdfExec(cx, tool, args) {
   return cx ? withPdfWorker(cx, (_, send) => send(args, tool)) : exec(tool, args, { timeout: 25000 });
 }
 
-// A null page only restores the private copy when reopening a cached preview.
+// A null page restores a cached preview's private copy on its first missing tile.
 export async function openLocalPdf(path, source, info, page = 1, fileStamp, limit, cx) {
   const guest = path.startsWith("/");
   const start = cx && guest && wsl() && page !== null;
@@ -153,7 +187,12 @@ export async function openLocalPdf(path, source, info, page = 1, fileStamp, limi
   } else if (guest) {
     const render = tool && page !== null;
     const command = render ? [tool, ...openArgs(source, page)] : [""];
-    r = await exec("sh", ["-c", fileStamp + WSL_PDF, ...copy, ...command], { timeout: 25000 });
+    if (cx && tool && page === null) {
+      r = await withPdfWorker(cx, (live, send, bridge) => {
+        if (bridge && live === tool) return send(["--snapshot", path, hostPath(source)], tool);
+      });
+    }
+    r ??= await exec("sh", ["-c", fileStamp + WSL_PDF, ...copy, ...command], { timeout: 25000 });
   } else {
     if (!tool) return null;
     const args = page !== null ? [...openArgs(source, page), hostPath(path)] : ["--snapshot", hostPath(path), hostPath(source)];

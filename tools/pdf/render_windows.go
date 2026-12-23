@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"fmt"
 	"image"
@@ -23,7 +24,7 @@ const maxThumbs = 6
 
 // Native Windows only. Check a version or make a bounded, exclusive copy.
 // Use the same UTC ticks as the editor's PowerShell file check.
-func snapshot(args []string, metadata io.Writer) int {
+func nativeSnapshot(args []string, metadata io.Writer) int {
 	f, err := os.Open(args[0])
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -74,7 +75,10 @@ func loadLibrary() (*syscall.DLL, error) {
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err = io.Copy(h, f); err != nil || fmt.Sprintf("%x", h.Sum(nil)) != dllHash {
+	// Read in larger blocks even when the profile is on a mounted volume.
+	// Hide File.WriteTo, which otherwise bypasses CopyBuffer's buffer.
+	reader := struct{ io.Reader }{f}
+	if _, err = io.CopyBuffer(h, reader, make([]byte, 256<<10)); err != nil || fmt.Sprintf("%x", h.Sum(nil)) != dllHash {
 		return nil, fmt.Errorf("PDFium integrity check failed")
 	}
 	return syscall.LoadDLL(path)
@@ -120,7 +124,11 @@ func render(dll *syscall.DLL, doc, index uintptr, edge int, output string, out i
 		return err
 	}
 	encoder := png.Encoder{CompressionLevel: png.BestSpeed}
-	err = encoder.Encode(f, frame)
+	// Coalesce PNG chunk headers, payloads and checksums into fewer writes.
+	buffer := bufio.NewWriterSize(f, 64<<10)
+	if err = encoder.Encode(buffer, frame); err == nil {
+		err = buffer.Flush()
+	}
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
@@ -136,7 +144,10 @@ func validOutput(source, output string) bool {
 	return filepath.Dir(source) == filepath.Dir(output) && filepath.Ext(output) == ".png"
 }
 
-type engine struct{ dll *syscall.DLL }
+type engine struct {
+	dll   *syscall.DLL
+	guest *bufio.Reader
+}
 
 // loopy-pdf.exe --snapshot input.pdf [file.pdf]
 // loopy-pdf.exe --open file.pdf requested-page output.png [input.pdf]
@@ -145,7 +156,7 @@ type engine struct{ dll *syscall.DLL }
 // Stdout carries only metadata, never image bytes.
 func (e *engine) run(args []string, out io.Writer) int {
 	if (len(args) == 2 || len(args) == 3) && args[0] == "--snapshot" {
-		return snapshot(args[1:], out)
+		return e.snapshot(args[1:], out)
 	}
 	if len(args) == 0 {
 		return 2
@@ -163,8 +174,7 @@ func (e *engine) run(args []string, out io.Writer) int {
 			return 2
 		}
 		if len(args) == 5 {
-			// Only native Windows supplies the original. WSL has already staged it.
-			if code := snapshot([]string{args[4], args[1]}, out); code != 0 {
+			if code := e.snapshot([]string{args[4], args[1]}, out); code != 0 {
 				return code
 			}
 		}

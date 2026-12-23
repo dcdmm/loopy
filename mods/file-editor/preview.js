@@ -6,7 +6,7 @@ import { appHome, exec, home, settings, window as app } from "herdr";
 import { sh } from "./sh.js";
 import { hostPath, nativeSnapshot, windowsImage } from "./windows-image.js";
 import { ImageCache } from "./image-cache.js";
-import { documentPreview, renderPage, renderThumbnails, forgetTools, nativePdfSnapshot, openLocalPdf } from "./documents.js";
+import { documentPreview, renderPage, renderThumbnails, forgetTools, nativePdfSnapshot, workerPdfSnapshot, openLocalPdf } from "./documents.js";
 import { exists, mkdir, readdir, rmdir, unlink, writeFile } from "fs/promises";
 
 const MAX_BYTES = 50 * 1024 * 1024;
@@ -76,7 +76,11 @@ async function checked(command, args, options, run = exec) {
 }
 
 const helper = () => appHome() + "/mods/file-editor/image-snapshot.py";
-export async function stamp(path, on, run = exec) {
+export async function stamp(path, on, run = exec, cx) {
+  if (cx && !on && windows() && format(path) === "pdf" && run === exec) {
+    const info = await workerPdfSnapshot(path, cx);
+    if (info !== undefined) return info;
+  }
   const native = !on && windows() && !path.startsWith("/");
   if (native && format(path) === "pdf" && run === exec && !settings()?.wsl) {
     const info = await nativePdfSnapshot(path);
@@ -219,19 +223,29 @@ function asset(path) { return path.slice(appHome().length + 1); }
 
 let idle;
 const imageCache = () => idle ??= new ImageCache(discard);
+const closingPdfs = new Map();
 
 export async function releaseMedia(media) {
   if (media.kind !== "pdf") return imageCache().put(media);
+  const job = releasePdf(media);
+  closingPdfs.set(media.cacheKey, job);
+  try { await job; }
+  finally { if (closingPdfs.get(media.cacheKey) === job) closingPdfs.delete(media.cacheKey); }
+}
+
+async function releasePdf(media) {
+  // The tab can close while its last batch is being written. Wait for the
+  // renderer to close its handles and inspect the completed slots afterwards.
+  const pending = [...media.cache.values()].filter(tile => tile?.then);
+  if (pending.length) await Promise.all(pending.map(job => job.catch(() => {})));
   // Keep only finished PNGs, never the PDF itself or a running renderer.
   // Charge every page and thumbnail to the existing shared image budget.
   const tiles = [...media.cache.values()];
-  if (!media.cache.get(1)?.asset || tiles.some(tile => !tile.asset)) {
-    // A renderer may still have the staged copy open on Windows.
-    await Promise.all(tiles.filter(tile => tile?.then).map(job => job.catch(() => {})));
-    return discard(media.dir);
+  if (!media.cache.get(1)?.asset || tiles.some(tile => !tile.asset)) return discard(media.dir);
+  if (!media.restore || media.restore.task) {
+    try { await unlink(media.source); }
+    catch { return discard(media.dir); }
   }
-  try { await unlink(media.source); }
-  catch { return discard(media.dir); }
   const bytes = tiles.reduce((sum, tile) => sum + tile.width * tile.height * 4, 0);
   imageCache().put(media, bytes);
 }
@@ -244,6 +258,7 @@ export async function readMedia(path, on, kind, info, previous, page, force = fa
   const localImage = kind === "image" && !on && windows();
   const localPdf = kind === "pdf" && !on && windows();
   const cacheKey = (localImage || localPdf) && JSON.stringify([settings()?.wsl || "", path]);
+  if (localPdf && !previous && closingPdfs.has(cacheKey)) await closingPdfs.get(cacheKey);
   if (force && cacheKey) imageCache().drop(cacheKey);
   if (cacheKey && !force && !previous) {
     const cached = imageCache().take(cacheKey);
@@ -253,11 +268,15 @@ export async function readMedia(path, on, kind, info, previous, page, force = fa
           if (info === undefined) info = await stamp(path, on);
           if (sameVersion(cached, info) && await exists(cached.file)) return cached;
         } else if (info === undefined || sameVersion(cached, info)) {
-          const files = new Set(await readdir(cached.dir).catch(() => []));
-          if ([...cached.cache.values()].every(tile => files.has(tile.file.slice(cached.dir.length + 1)))) {
-            const copy = await openLocalPdf(path, cached.source, info, null, FILE_STAMP, MAX_BYTES, cx);
-            if (copy?.tool === cached.tool && sameVersion(cached, copy.info)) return await pdfPage(cached, page, cx);
-            info = copy?.info ?? info;
+          const [version, entries] = await Promise.all([
+            info ?? stamp(path, on, exec, cx), readdir(cached.dir).catch(() => []),
+          ]);
+          info = version;
+          const files = new Set(entries);
+          if (sameVersion(cached, info) && [...cached.cache.values()].every(tile => files.has(tile.file.slice(cached.dir.length + 1)))) {
+            // A page jump makes a shallow copy of media. Keep one restore
+            // task for the whole revision, including its thumbnail queue.
+            return await pdfPage({ ...cached, restore: {} }, page, cx);
           }
         }
       } catch (error) {
@@ -378,11 +397,21 @@ async function pdfPage(media, requested = 1, cx) {
   return { ...media, ...rendered, page, loading: false, wanted: [] };
 }
 
+// The idle cache owns only finished PNGs. Restore the source once, and
+// require the original version again before rendering any missing tiles.
+async function restorePdf(media, cx) {
+  const copy = await (media.restore.task ??= openLocalPdf(media.path, media.source, media.info, null, FILE_STAMP, MAX_BYTES, cx));
+  if (copy?.tool !== media.tool) throw new Error("PDF renderer changed. Refresh the preview.");
+}
+
 // A revision owns one cache. The scrolling frame and page buttons share renders.
 let serial = 0;
 function thumbnailBatch(media, keys, cx) {
   const items = keys.map(key => ({ page: -key, file: media.dir + "/page-" + key + "-" + (++serial) + ".png" }));
-  const job = renderThumbnails(media, items, cx).catch(() => []);
+  const job = (async () => {
+    if (media.restore) await restorePdf(media, cx);
+    return renderThumbnails(media, items, cx);
+  })().catch(() => []);
   // Reserve every slot synchronously. A jump may start another queue on
   // this revision while the renderer is still filling the current strip.
   items.forEach(({ file }, i) => {
@@ -409,6 +438,7 @@ export async function pageImage(media, page, thumb = false, cx) {
   const file = prefix + ".png";
   const job = (async () => {
     try {
+      if (media.restore) await restorePdf(media, cx);
       const dimensions = await renderPage(media, page, prefix, thumb ? 160 : 1800, cx);
       const result = { file, asset: asset(file), ...(dimensions ?? await pngSize(file)) };
       cache.set(key, result);
