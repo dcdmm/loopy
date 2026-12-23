@@ -37,7 +37,8 @@ const host = {
   },
 };
 const { AgentMessage } = functionsFrom(mod("message"), {
-  ...host, ...functionsFrom(mod("reader"), host, ["agents", "environment"]),
+  ...host, ...functionsFrom(mod("reader"), { ...host, spaces: () => [] }, ["agents", "environment", "projectAddresses"]),
+  ...functionsFrom(mod("draft"), host, ["compose", "receiveDraft", "collapseDraft"]),
   ...functionsFrom(mod("relay"), host, ["sendToAgent"]),
 }, ["AgentMessage"]);
 

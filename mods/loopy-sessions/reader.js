@@ -114,6 +114,17 @@ export function agentKey(...names) {
     .find(key => Object.hasOwn(agents, key));
 }
 
+// Use the actual workspace membership even after a shell changes directory.
+// Detached and unreported agents stay selectable, after the current project.
+export function projectAddresses() {
+  const space = spaces().find(s => s.active);
+  if (!space || space.machine) return new Set();
+  const tabs = new Set(space.tabs.map(tab => tab.id));
+  const addresses = new Set(panes().filter(p => tabs.has(p.tab)).map(p => p.terminal));
+  for (const a of reportedAgents()) if (a.space === space.id) addresses.add(a.address);
+  return addresses;
+}
+
 // Keep arbitrary argv (which may contain prompts) and remote terminals out
 // of the request. The reader confirms identities, never just the folder.
 export function localTerminals() {

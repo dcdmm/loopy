@@ -4,6 +4,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popup, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { checking, openOverlay, props, theme, window } from "herdr";
 import { AgentMessage, eligible } from "./message.js";
+import { DraftButton } from "./draft.js";
 import { ListReader } from "./list-reader.js";
 import { Delegations } from "./delegations.js";
 import { NameObserver, savedNames } from "./names.js";
@@ -101,8 +102,12 @@ function indicator(t, status) {
 export default class Sessions extends View {
   init(_props, cx) {
     const dialog = props();
+    if (dialog?.draftButton) {
+      this.draftButton = new DraftButton(dialog.overlay);
+      return;
+    }
     if (dialog?.overlay && (dialog.agentMessage || dialog.delegation)) {
-      if (dialog.agentMessage) this.message = new AgentMessage(dialog);
+      if (dialog.agentMessage) this.message = new AgentMessage(dialog, cx);
       else this.delegations = new Delegations(dialog);
       (globalThis[messages] ??= new Set()).add(dialog.overlay);
       return;
@@ -143,6 +148,7 @@ export default class Sessions extends View {
 
   close() {
     this.closed = true;
+    if (this.draftButton) return this.draftButton.close();
     if (this.message || this.delegations?.overlay) {
       globalThis[messages]?.delete(this.message?.overlay ?? this.delegations.overlay);
       this.message?.close();
@@ -1250,6 +1256,7 @@ export default class Sessions extends View {
   }
 
   render(cx) {
+    if (this.draftButton) return this.draftButton.render(theme());
     if (this.message) return this.message.render(theme());
     if (this.delegations?.overlay) return this.delegations.dialog(theme(), cx);
     if (this.names) {

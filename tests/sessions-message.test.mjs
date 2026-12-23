@@ -65,20 +65,27 @@ function dialog(options = {}) {
     TextareaState: { new: opts => { state.text = opts.value ?? ""; return input; } },
     Textarea: { new: element }, div: element, image: element, svg: element, h_flex: element, v_flex: element,
   };
+  const opened = [];
+  const reader = functionsFrom(mod("reader"), { ...host, spaces: () => options.spaces || [], panes: () => options.panes || [],
+    reportedAgents: () => options.reports || [] }, ["agents", "environment", "liveRows", "identities", "projectAddresses"]);
+  const draft = options.draft || functionsFrom(mod("draft"), { ...host, ...reader,
+    window: { viewport_size: () => ({ width: 800, height: 600 }) },
+    openOverlay: spec => { opened.push(plain(spec)); return "overlay-" + opened.length; },
+  }, ["collapseDraft", "receiveDraft", "compose", "DraftButton"]);
   const { AgentMessage } = functionsFrom(mod("message"), {
-    ...host, ...functionsFrom(mod("reader"), host, ["agents", "environment", "liveRows", "identities"]),
-    ...functionsFrom(mod("relay"), host, ["sendToAgent"]),
+    ...host, ...reader, ...draft,
+    ...functionsFrom(mod("relay"), { ...host, randomUUID }, ["sendToAgent", "supervisorPrompt"]),
   }, ["AgentMessage"]);
   const view = new AgentMessage({ overlay: "sheet", agentMessage: options.message ?? {
     links: { t7: { key: target.key, agent: target.agent, id: target.id, cwd: target.cwd } },
-  } });
+  } }, cx);
   const paint = () => { clicks.clear(); labels.length = 0; view.render({}); };
   paint();
   if (!options.message) {
     clicks.get("message-to-t7")({}, cx);
     paint();
   }
-  return { view, term, terminals, running, core, state, settings, cli, reads, closed, notices, labels, clicks, jobs, settle, paint,
+  return { view, draft, opened, term, terminals, running, core, state, settings, cli, reads, closed, notices, labels, clicks, jobs, settle, paint,
     type(text) { input.set_value(text); paint(); },
     submit(secondary = true) { handlers.submit({ secondary }, cx); },
     click(id) { clicks.get(id)({}, cx); },
@@ -554,4 +561,109 @@ test("unconfirmed sends are never repeated and do not leak diagnostics or messag
     assert.equal(f.state.text, "private");
     assert.deepEqual(f.closed, []);
   }
+});
+
+const quote = { label: "a.js:1-3", source: "Code · /repo/a.js:1-3", text: "first\r\n```\n💡" };
+const pathOnly = { label: "src/", source: "Folder · /repo/src" };
+
+test("attachment and full previews match the submitted bytes, including embedded fences", async () => {
+  const f = dialog({ message: { attachments: [quote, pathOnly] } });
+  f.click("message-to-t7");
+  f.type("Review");
+  f.click("attachment-0"); f.paint();
+  const code = quote.source + "\n````\nfirst\n```\n💡\n````";
+  assert.ok(f.labels.includes(code));
+  f.click("message-preview"); f.paint();
+  const full = "Review\n\nReference material\n\n" + code + "\n\n" + pathOnly.source;
+  assert.ok(f.labels.includes(full));
+  assert.ok(f.labels.includes(full.length + " / 12000"));
+  assert.deepEqual(f.cli, []);
+  f.click("message-send"); await f.settle();
+  assert.equal(f.cli.at(-1).at(-1), full);
+});
+
+test("explicitly removing and moving quotes to editable text updates the total limit", async () => {
+  const f = dialog({ message: { attachments: [quote, pathOnly] } });
+  f.click("message-to-t7");
+  f.type("a".repeat(11990));
+  assert.ok(!f.clicks.has("message-send"));
+  f.submit(); await f.settle();
+  assert.deepEqual(f.cli, []);
+  f.type("Explain");
+  f.click("remove-attachment-1"); f.paint();
+  assert.ok(!f.view.draft().includes(pathOnly.source));
+  f.click("attachment-0"); f.paint();
+  f.click("attachment-edit"); f.paint();
+  assert.equal(f.view.items.length, 0);
+  assert.equal(f.state.text, "Explain\n\nfirst\n```\n💡");
+});
+
+test("a collapsed draft collects across dialogs without persisting text or retargeting sessions", async () => {
+  for (const stale of [true, false]) {
+    const f = dialog({ message: { attachments: [quote] } });
+    f.click("message-to-t7"); f.type("secret instruction");
+    f.click("message-collapse"); f.view.close();
+    const append = dialog({ draft: f.draft, message: { attachments: [pathOnly] } });
+    assert.ok(append.view.closed);
+    assert.equal(f.opened.length, 2);
+    assert.equal(f.opened[0].kind, "window");
+    assert.doesNotMatch(JSON.stringify(f.opened), /secret|repo|first/);
+    new f.draft.DraftButton("overlay-1").close(); // previous keyed window replaced
+    const resumed = dialog({ draft: f.draft, message: { resume: true },
+      terminals: stale ? [{ ...f.term, created: 999 }] : undefined });
+    assert.equal(resumed.state.text, "secret instruction");
+    assert.equal(resumed.view.items.length, 2);
+    assert.equal(resumed.view.selected.size, stale ? 0 : 1);
+    resumed.submit(); await resumed.settle();
+    assert.equal(resumed.cli.some(a => a[0] === "send"), !stale);
+  }
+});
+
+test("the collapsed task preserves roles and rejects an oversized append as one unit", () => {
+  const f = delegate();
+  f.click("message-collapse");
+  f.draft.receiveDraft({ attachments: [pathOnly, { ...quote, text: "a".repeat(8000) }] }, f.view.where);
+  assert.match(f.notices.at(-1).title, /Nothing added/);
+  f.draft.receiveDraft({ attachments: [quote] }, f.view.where);
+  const next = dialog({ draft: f.draft, message: { resume: true }, terminals: f.terminals });
+  assert.equal(next.view.items.length, 1);
+  assert.equal(next.view.target.address, "t8");
+  assert.equal(next.view.initiator.address, "t7");
+  assert.equal(next.state.text, f.state.text);
+  assert.ok(next.labels.includes(next.view.draft().length + " / 8000"));
+});
+
+test("current project recipients are first in stable order regardless of terminal cwd", () => {
+  const terminals = ["t7", "t8", "t9", "ta"].map(address =>
+    ({ ...target, address, foreground: { name: "codex", pid: 456 } }));
+  const f = dialog({ terminals, message, spaces: [{ id: "p", active: true, tabs: [{ id: "tab" }] }],
+    panes: [{ terminal: "t9", tab: "tab" }], reports: [{ address: "t8", space: "p" }] });
+  assert.deepEqual(Array.from(f.view.options, o => o.address), ["t8", "t9", "t7", "ta"]);
+});
+
+test("delegation previews the exact direct or relayed supervisor prompt and never sends on preview", async () => {
+  for (const relay of [true, false]) {
+    const seen = [];
+    const f = delegate(false, relay ? (...args) => { seen.push(args); return true; } : undefined);
+    f.view.items.push({ name: "test", body: "quoted data" });
+    f.click("message-preview"); await f.settle(); f.paint();
+    const preview = f.view.preview.body;
+    assert.ok(preview.endsWith("quoted data"));
+    assert.ok(f.labels.includes(preview));
+    assert.deepEqual(seen, []);
+    assert.equal(f.jobs.length, 0);
+    assert.ok(f.cli.every(c => c[0] === "get"));
+    f.click("message-send"); await f.settle();
+    if (relay) {
+      const { supervisorPrompt } = functionsFrom(mod("relay"), { randomUUID }, ["supervisorPrompt"]);
+      const [,,from,to,text,snapshots] = seen[0];
+      assert.equal(supervisorPrompt(to, text, snapshots[from.address]), preview);
+    } else assert.equal(f.cli.at(-1).at(-1), preview);
+  }
+  const f = delegate();
+  f.click("message-preview"); await f.settle(); f.paint();
+  f.cores.t8.turn++;
+  f.click("message-send"); await f.settle();
+  assert.ok(f.cli.every(c => c[0] === "get"));
+  assert.match(f.view.error, /changed/);
 });

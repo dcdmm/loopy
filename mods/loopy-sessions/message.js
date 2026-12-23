@@ -3,10 +3,11 @@
 import { div, image, svg } from "gpui-kit";
 import { Textarea, TextareaState, h_flex, v_flex } from "gpui-base";
 import { checking, closeOverlay, hc, notify } from "herdr";
-import { agents, environment, identities, liveRows, localTerminals, read } from "./reader.js";
+import { agents, environment, identities, liveRows, localTerminals, projectAddresses, read } from "./reader.js";
+import { collapseDraft, compose, receiveDraft } from "./draft.js";
 import { delegatePrompt, peerCommand } from "./delegate.js";
 import { delegation, remember } from "./delegations.js";
-import { sendToAgent, startRelay } from "./relay.js";
+import { sendToAgent, startRelay, supervisorPrompt } from "./relay.js";
 
 const LIMIT = 12000;
 const changed = "This agent changed or closed. Select it again.";
@@ -177,12 +178,21 @@ function recipient(t, target, result, label) {
 }
 
 export class AgentMessage {
-  constructor({ overlay, agentMessage }) {
+  constructor({ overlay, agentMessage }, cx) {
     this.overlay = overlay;
     this.where = environment();
-    this.links = agentMessage.links;
+    const draft = receiveDraft(agentMessage, this.where);
+    if (!draft) {
+      this.closed = true;
+      cx.timer.after(0, () => closeOverlay(overlay));
+      return;
+    }
+    this.items = draft.items;
+    this.links = draft.links ?? agentMessage.links;
     this.selected = new Map();
-    this.results = new Map();
+    this.results = draft.results ?? new Map();
+    this.initiator = draft.initiator;
+    this.target = draft.target;
     const { initiator } = agentMessage, terminals = localTerminals();
     if (initiator) {
       const current = terminals.find(t => t.address === initiator.address);
@@ -190,16 +200,32 @@ export class AgentMessage {
     }
     this.source = (agentMessage.source || "").replace(/[\x00-\x1f\x7f]/g, " ");
     this.options = this.peers(terminals);
+    for (const target of draft.selected?.values() || []) {
+      if (terminals.some(t => eligible(t) && matches(target, t))) this.selected.set(target.address, target);
+      else this.error = changed;
+    }
+    if (this.target && !terminals.some(t => eligible(t) && matches(this.target, t))) {
+      this.error = changed;
+      this.target = null;
+    }
     const placeholder = this.initiator ? "What should the worker do?" : "Write a message…";
-    this.input = TextareaState.new({ rows: 6, placeholder, value: agentMessage.text || "" });
-    this.input.on("change", (_, cx) => { this.error = null; cx.notify(); });
+    this.input = TextareaState.new({ rows: 5, placeholder, value: draft.text });
+    this.input.on("change", (_, cx) => { this.preview = this.error = null; cx.notify(); });
     this.input.on("submit", (event, cx) => { if (event.secondary) this.send(cx); });
     this.input.focus();
   }
 
   close() {
     this.closed = true;
-    this.input.release();
+    this.input?.release();
+  }
+
+  collapse() {
+    if (this.closed || this.busy || this.sent || !sameHost(this.where)) return;
+    const { where, items, links, initiator, target, selected, results } = this;
+    collapseDraft({ where, items, links, initiator, target, selected, results, text: this.input.value() });
+    this.closed = true;
+    closeOverlay(this.overlay);
   }
 
   finish(title, level = "success") {
@@ -209,19 +235,21 @@ export class AgentMessage {
   }
 
   draft() {
-    return this.input.value().replace(/\r\n?/g, "\n");
+    return compose(this.input.value(), this.items);
   }
 
   peers(terminals = localTerminals()) {
+    const here = projectAddresses();
     return choices(terminals).filter(t => t.address !== this.initiator?.address).map(t => {
       const link = this.links?.[t.address];
       return link?.agent === t.agent ? { ...t, ...link } : t;
-    });
+    }).sort((a, b) => Number(here.has(b.address)) - Number(here.has(a.address)));
   }
 
   choose(target, cx) {
     if (this.busy || this.closed || this.sent) return;
     if (this.initiator) {
+      this.preview = null;
       this.target = target;
       if (!target) this.options = this.peers();
     } else {
@@ -327,12 +355,16 @@ export class AgentMessage {
     });
   }
 
-  send(cx) {
+  send(cx, previewOnly = false) {
     if (this.closed || this.busy || this.sent || checking()) return;
     const text = this.draft();
     const target = this.target, from = this.initiator;
     if (!text.trim() || draftError(text, from)) return;
-    if (!from) return this.sendSelected(cx, text);
+    if (!from) {
+      if (!previewOnly) return this.sendSelected(cx, text);
+      this.preview = { body: text };
+      return cx.notify();
+    }
     if (!target || target.address === from.address) return;
     this.busy = true;
     this.error = null;
@@ -384,6 +416,25 @@ export class AgentMessage {
         // titles, folder names, command lines or other conversations.
         caller.roster = live.filter(t => t.address !== from.address && eligible(t)).slice(0, 24)
           .map(t => t.agent + " " + t.address).join(", ");
+        // Preview the real first message. Recheck both agents at send time
+        // and refuse to substitute a changed command, roster or turn.
+        const plan = this.preview?.plan;
+        if (plan) {
+          job.token = plan.token;
+          if (plan.requestToken) caller.requestToken = plan.requestToken;
+        }
+        const body = caller.relay ? supervisorPrompt(target, text, caller)
+          : delegatePrompt(command, from, target, text, snapshots[target.address], caller.roster, job.token);
+        const turns = JSON.stringify(snapshots);
+        if (previewOnly) {
+          this.preview = { body, plan: { turns, token: job.token, requestToken: caller.requestToken } };
+          return;
+        }
+        if (plan && (turns !== plan.turns || this.preview.body !== body)) {
+          this.preview = null;
+          this.error = "Delegation changed. Preview the message again.";
+          return;
+        }
         if (caller.relay) {
           if (!startRelay(cx, this.where, from, target, text, snapshots, recheck(this.where), job)) {
             this.error = "One of these agents is already in a delegation.";
@@ -394,7 +445,6 @@ export class AgentMessage {
         }
         // Give the initiating agent the user's task. Its own tool call
         // contacts the peer and receives the answer in the same turn.
-        const body = delegatePrompt(command, from, target, text, snapshots[target.address], caller.roster, job.token);
         this.submitted = true;
         const result = await deliver(from.address, body, caller);
         if (result.state === "sent") remember(job);
@@ -415,7 +465,61 @@ export class AgentMessage {
     });
   }
 
+  remove(item, cx, edit = false) {
+    if (this.busy || this.closed) return;
+    this.items = this.items.filter(other => other !== item);
+    this.preview = this.error = null;
+    if (edit) this.input.set_value([this.input.value(), item.text ?? item.body].filter(Boolean).join("\n\n"));
+    this.input.focus();
+    cx.notify();
+  }
+
+  attachments(t) {
+    return h_flex().id("message-attachments").w_full().flex_wrap().gap(5)
+      .max_h(60).overflow_y_scrollbar().pr(8)
+      .children(this.items.map((item, i) => h_flex().flex_none().items_center().h(26).max_w(225)
+        .rounded(5).border_1().border_color(this.preview?.item === item ? t.accent : t.input).bg(t.surface)
+        .child(div().id("attachment-" + i).min_w(0).px(7).truncate().child(item.name)
+          .tooltip(item.body.split("\n", 1)[0]).when(!this.busy, el => el.cursor_pointer()
+            .hover(s => s.text_color(t.accent)).on_click((_e, cx) => {
+              this.preview = this.preview?.item === item ? null : { item, body: item.body };
+              cx.notify();
+            })))
+        .child(div().id("remove-attachment-" + i).flex_none().px(6).text_color(t.muted)
+          .tooltip("Remove " + item.name).child("×").when(!this.busy, el => el.cursor_pointer()
+            .hover(s => s.text_color(t.foreground)).on_click((_e, cx) => this.remove(item, cx))))));
+  }
+
+  composer(t, text, invalid) {
+    const preview = this.preview;
+    const action = (id, label, fn) => div().id(id).flex_none().text_color(t.accent).child(label)
+      .when(!this.busy, el => el.cursor_pointer().on_click((_e, cx) => fn(cx)));
+    return v_flex().gap(7)
+      .when(this.items.length > 0, el => el.child(this.attachments(t)))
+      .child(preview
+        ? div().id("message-preview-" + this.items.indexOf(preview.item)).w_full().h(176).overflow_y_scrollbar()
+          .p(10).pr(16).bg(t.background).rounded(6).border_1().border_color(t.input)
+          .child(div().w_full().whitespace_normal().child(preview.body))
+        : Textarea.new(this.input).disabled(!!this.busy).w_full().h(115).px(10).py(8).rounded(6)
+          .bg(t.background).border_1().border_color(t.input))
+      .child(h_flex().items_center().gap(10).text_size(12)
+        .when(!!preview, el => el.child(action("message-edit", "Back", cx => {
+          this.preview = null;
+          this.input.focus();
+          cx.notify();
+        })))
+        .when(!!preview?.item, el => el.child(action("attachment-edit", "Move to text",
+          cx => this.remove(preview.item, cx, true))))
+        .when(!!preview?.plan, el => el.child(div().text_color(t.muted).child("Message to supervisor")))
+        .when((!preview || !!preview.item) && !!text.trim() && !invalid && (!this.initiator || !!this.target),
+          el => el.child(action("message-preview", "Preview message", cx => this.send(cx, true))))
+        .child(div().flex_1())
+        .child(div().text_color(invalid ? t.blocked : t.muted)
+          .child(text.length + (this.initiator ? " / 8000" : " / 12000"))));
+  }
+
   render(t) {
+    if (this.closed) return div();
     const text = this.draft();
     const from = this.initiator;
     const invalid = draftError(text, from);
@@ -428,15 +532,16 @@ export class AgentMessage {
     return v_flex().id("agent-message").w_full().p(16).gap(10).text_size(13).text_color(t.foreground)
       .child(h_flex().items_center().gap(12).justify_between()
         .child(div().text_size(14).font_semibold().flex_none().child(from ? "Delegate Task" : "Add to Agent"))
-        .when(!!this.source, el => el.child(div().min_w(0).truncate().text_size(12).text_color(t.muted).child(this.source))))
+        .when(!!this.source, el => el.child(div().min_w(0).truncate().text_size(12).text_color(t.muted).child(this.source)))
+        .when(!this.busy, el => el.child(div().id("message-collapse").text_color(t.accent).cursor_pointer()
+          .tooltip("Keep this draft and add more from other panels").on_click(() => this.collapse()).child("Collapse"))))
+      .child(this.composer(t, text, invalid))
       .when(!!from, el => el.child(h_flex().gap(10).items_center()
         .child(div().w(78).flex_none().text_size(12).text_color(t.muted).child("Supervisor"))
         .child(recipient(t, from, null, this.label(from)))))
       .child(from && this.target ? h_flex().items_center().gap(10)
         .child(div().w(78).flex_none().text_size(12).text_color(t.muted).child("Worker"))
         .child(this.recipients(t).flex_1().min_w(0)) : this.recipients(t))
-      .child(Textarea.new(this.input).disabled(!!this.busy).w_full().h(142).px(10).py(8).rounded(6)
-        .bg(t.background).border_1().border_color(t.input))
       .when(!!error, el => el.child(div().text_size(12).text_color(t.blocked).child(error)))
       .child(h_flex().items_center().gap(8)
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(from ? t.muted : t.dim)
