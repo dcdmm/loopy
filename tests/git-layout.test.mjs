@@ -3,6 +3,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { events, functionsFrom, view } from "./mod-view.mjs";
 import * as git from "../mods/git-diff/git.js";
+import * as diff from "../mods/git-diff/diff.js";
 import * as commitDiff from "../mods/git-diff/commit-diff.js";
 import * as review from "../mods/git-diff/review.js";
 import * as workflow from "../mods/git-diff/workflow.js";
@@ -46,7 +47,8 @@ function fixture({ zoom = 1, exec } = {}) {
     rendered.set(el, node);
     return el;
   }
-  const elements = { div: element, h_flex: element, v_flex: element, svg: element, image: element };
+  const elements = { div: element, h_flex: element, v_flex: element, svg: element, image: element,
+    Popover: { new: id => element().id(id) } };
   const settings = () => ({ zoom });
   const { CommitCards } = functionsFrom(src("commit-card"), {
     ...elements, ...git, settings, Popup: { new: (id, trigger) => element().id(id).child(trigger) },
@@ -627,7 +629,7 @@ test("the full Git Graph offers the same card from its row and single-line title
 });
 
 test("opening a Graph file reuses the visible list for that commit and parent only", async () => {
-  const { panel, nodes, data, settle, cx, elements } = fixture();
+  const { panel, nodes, data, settle, cx, elements, fileRows } = fixture();
   const { tree, side } = gitLayout();
   const sha = "a".repeat(40), parent = "b".repeat(40), other = "c".repeat(40);
   const files = ["docs/guide.md", "src/main.js", "tests/main.test.mjs"].map(path => ({ path, mark: "M" }));
@@ -637,11 +639,14 @@ test("opening a Graph file reuses the visible list for that commit and parent on
   panel.sel = { kind: "commit", sha };
   panel.details.set(sha, { files });
   const viewer = view(src("main"), {
-    ...elements, review, hasSidebarList, SIDEBAR_LIST, layout: () => tree, shared: key => data.get(key),
+    ...elements, ...fileRows, review, diff, hasSidebarList, SIDEBAR_LIST, layout: () => tree, shared: key => data.get(key),
     settings: () => ({ wsl: "Ubuntu" }), panes: () => [], theme: () => ({}), localStorage: { setItem() {} },
   });
   Object.assign(viewer, { size: { width: 1100 }, pending: {}, viewed: {}, handle: { focus() {} },
-    watch() {}, lists() { this.groups = [{ files }]; }, bar() {}, list() {}, table() {} });
+    watch() {}, lists() {
+      this.groups = [{ id: "files", files }];
+      this.cur = { path: this.want.path ?? files[0].path, group: "files" };
+    }, list() {}, table() {} });
   panel.pane = (_, req) => viewer.take(req, cx);
   const width = async () => {
     panel.publishList(cx);
@@ -654,7 +659,12 @@ test("opening a Graph file reuses the visible list for that commit and parent on
   assert.equal(viewer.want.path, files[0].path);
   assert.equal(commitDiff.lookup(viewer.req, panel.wsl).files, files);
   assert.equal(await width(), 1100);
+  assert.ok(!nodes.has("gd-toggle-list") && !nodes.has("gd-graph"));
+  assert.match(nodes.get("gd-current-file").tooltip, /Update guide/);
+  nodes.get("gd-more").on_open_change(true, cx);
+  viewer.render(cx);
   nodes.get("gd-toggle-list").on_click({}, cx);
+  assert.equal(viewer.toolsOpen, false);
   assert.equal(await width(), 850);
   nodes.get("git-c-1").on_click({}, cx);
   assert.equal(await width(), 850);
@@ -689,6 +699,128 @@ test("manually opening both file lists leaves the standalone review preference a
   viewer.sharedList = false;
   assert.equal(viewer.diffWidth(), 850);
   assert.deepEqual(viewer.pending, {});
+});
+
+function diffPane(kind, zoom = 1) {
+  const { elements, graphHost, fileRows, nodes, labels, textNodes, cx } = fixture({ zoom });
+  const panes = () => [{ tab: "a", mod: "git-diff" }, { tab: "a", mod: "terminal" }];
+  const viewer = view(src("main"), {
+    ...elements, ...graphHost, ...fileRows, review, diff, panes, SIDEBAR_LIST, hasSidebarList, layout: () => null,
+    shared: () => null, theme: () => ({}), settings: () => ({ zoom }), localStorage: { setItem() {} },
+  });
+  const path = "src/components/index.ts", group = kind === "work" ? "unstaged" : "files";
+  const sha = "a".repeat(40), parent = "b".repeat(40);
+  const rows = [1, 3].map(old => ({ kind: "hunk", old, next: old, hunk: 0 }));
+  const edits = rows.map((_, i) => ({ hunk: 0, start: i, end: i, add: 1, del: 1 }));
+  const doc = { unified: rows, split: rows, active: 0, hunks: [{ next: 1 }], widest: 8,
+    edits: { unified: edits, split: edits } };
+  if (kind === "work") doc.stage = { patches: [true], staged: false };
+  Object.assign(viewer, {
+    tab: "a", titled: true, mode: "split", listHidden: true, pending: {}, viewed: {}, handle: { focus() {} },
+    req: { root: "/repo", source: { kind, sha, parent, from: parent, to: sha, title: "Update components" } },
+    groups: [{ id: group, files: [{ path, mark: "M", add: 5, del: 4 }, { path: "next.ts", mark: "A" }] }],
+    cur: { path, group }, scroll: { ...graphScroll(), scroll_to_item() {} }, doc,
+  });
+  const draw = width => {
+    nodes.clear();
+    labels.length = 0;
+    viewer.size = { width: width * zoom, height: 600 * zoom };
+    viewer.render(cx);
+  };
+  return { viewer, doc, draw, nodes, labels, textNodes, cx };
+}
+
+test("Changes and Graph put the file, revisions and change controls on one toolbar above the code", () => {
+  for (const kind of ["work", "commit", "compare"]) {
+    const { viewer, doc, draw, nodes, labels, textNodes, cx } = diffPane(kind);
+    const ends = kind === "work" ? "Index → Working Tree" : "bbbbbbbb → aaaaaaaa";
+    for (const mode of ["split", "unified"]) {
+      viewer.mode = mode;
+      draw(1100);
+      const toolbar = nodes.get("gd-toolbar");
+      assert.equal(toolbar.h, 36);
+      assert.equal(nodes.get("git-diff").children.length, 2, "one toolbar and one body");
+      assert.ok(nodes.has("gd-rows") && nodes.has("gd-overview"));
+      for (const id of ["current-file", "revisions", "up", "down", "change-count", "whole", "unified", "split"])
+        assert.ok(toolbar.children.includes(nodes.get("gd-" + id)), id);
+      for (const id of ["gd-graph", "gd-work", "gd-toggle-list", "gd-title", "gd-actions"])
+        assert.ok(!nodes.has(id), id);
+      assert.ok(nodes.has("gd-zoom") && nodes.has("gd-close-pane"));
+      assert.equal(labels.filter(label => label === ends).length, 1);
+      assert.ok(labels.includes("+5") && labels.includes("−4"));
+      assert.ok(textNodes.get("index.ts").text_ellipsis_middle);
+      assert.equal(nodes.has("gd-stage"), kind === "work");
+      assert.equal(nodes.has("gd-stage-edit"), kind === "work");
+      nodes.get("gd-down").on_click({}, cx);
+      assert.equal(doc.active, 1);
+      nodes.get("gd-up").on_click({}, cx);
+      assert.equal(doc.active, 0);
+    }
+    let picked = 0;
+    viewer.pickFile = () => { picked++; };
+    nodes.get("gd-current-file").on_click({}, cx);
+    assert.equal(picked, 1);
+  }
+});
+
+test("narrow and zoomed diffs keep uncommon actions in the menu and preserve staging targets", () => {
+  const { viewer, doc, draw, nodes, cx } = diffPane("work", 2);
+  const applied = [];
+  viewer.stageHunk = (source, hunk, context, edit) => {
+    assert.equal(source, doc);
+    assert.equal(context, cx);
+    applied.push([hunk, edit]);
+  };
+  doc.active = 1;
+  for (const width of [320, 450, 600, 1100]) {
+    draw(width);
+    assert.equal(nodes.get("gd-toolbar").h, 36);
+    assert.ok(nodes.get("gd-current-file").tooltip.includes("Index → Working Tree"));
+    assert.equal(nodes.has("gd-mode"), width < 540);
+    assert.equal(nodes.has("gd-stage"), width >= 550);
+    assert.equal(nodes.has("gd-stage-edit"), width >= 680);
+    for (const id of ["gd-stage", "gd-stage-edit"]) {
+      if (!nodes.has(id)) {
+        nodes.get("gd-more").on_open_change(true, cx);
+        draw(width);
+        assert.ok(nodes.has("gd-graph") && nodes.has("gd-actions") && nodes.has("gd-history"));
+      }
+      nodes.get(id).on_click({}, cx);
+      assert.equal(viewer.toolsOpen, false);
+      draw(width);
+    }
+    assert.deepEqual(applied.splice(0), [[0, null], [0, 1]]);
+  }
+  doc.stage.staged = true;
+  draw(1100);
+  assert.match(nodes.get("gd-stage").tooltip, /Unstage Hunk/);
+  doc.stage = null;
+  doc.edits.split.pop();
+  doc.active = 0;
+  draw(1100);
+  assert.ok(!nodes.has("gd-up") && !nodes.has("gd-down") && !nodes.has("gd-stage"));
+});
+
+test("image layout, file history and empty diffs keep their controls without a second file bar", () => {
+  const { viewer, doc, draw, nodes, labels, cx } = diffPane("commit");
+  viewer.doc = { pictures: [{ asset: "a", width: 120, height: 20 }, { asset: "b", width: 120, height: 20 }] };
+  draw(900);
+  assert.ok(nodes.has("gd-slider") && !nodes.has("gd-whole"));
+  nodes.get("gd-slider").on_click({}, cx);
+  assert.equal(viewer.layout(), "slider");
+  viewer.doc = doc;
+  viewer.before = viewer.req;
+  viewer.req = { root: "/repo", source: { kind: "history", path: viewer.cur.path } };
+  viewer.stepId = "one";
+  viewer.hist = { rows: [{ id: "one", subject: "First change" }, { id: "two" }] };
+  draw(900);
+  assert.ok(nodes.has("gd-back") && nodes.has("gd-current-step") && !nodes.has("gd-viewed"));
+  assert.ok(labels.includes("First change"));
+  viewer.doc = viewer.cur = null;
+  viewer.groups = [];
+  draw(310);
+  assert.equal(nodes.get("gd-toolbar").h, 36);
+  assert.ok(nodes.has("gd-title") && nodes.has("gd-close-pane") && !nodes.has("gd-stage"));
 });
 
 test("automatic comparison leaves room for code after the gutters at the actual font size", () => {
