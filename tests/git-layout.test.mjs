@@ -28,6 +28,7 @@ function fixture({ zoom = 1, exec } = {}) {
         textNodes.set(value, node);
       }
       if (method === "text_size") node.fontSize = value;
+      if (method === "transition") node.transition = { property: value, ...fn };
       if (method === "truncate") node.truncated = true;
       if (method === "content") {
         popups.push(node);
@@ -478,6 +479,37 @@ test("a remote Graph sweep switches one popup immediately and only reads stats w
   tick(200);
   draw(null);
   assert.deepEqual(reads, [rows[1].sha, rows[9].sha]);
+});
+
+test("Graph moves only the popup anchor and keeps the header steady across short and long messages", () => {
+  const { panel, nodes, cx, labels, popups } = fixture();
+  const cards = panel.commitCards(), scroll = graphScroll(520, 1040), tick = hoverClock(cx);
+  const rows = historyRows(40);
+  for (const [i, row] of rows.entries()) {
+    if (i % 2) row.info.message += "\nMore detail".repeat(32);
+    panel.details.set(row.sha, { files: [{ add: i, del: 0 }] });
+  }
+  const show = i => {
+    labels.length = popups.length = 0;
+    cards.point(rows[i], cx, i);
+    if (i === 0) tick(75);
+    cards.viewport({}, rows, scroll, 26, () => {});
+    assert.equal(popups.length, 1);
+    assert.equal(popups[0].anchor, "top_left");
+    assert.ok(labels.includes("Commit " + i) && labels.includes("+" + i));
+    const anchor = nodes.get("commit-card-anchor");
+    assert.equal(anchor.transition.property, "top");
+    assert.ok(anchor.transition.duration > 0 && anchor.transition.duration < 70);
+    assert.equal(nodes.get("commit-card-surface").transition, undefined);
+    return anchor.top;
+  };
+  const tops = Array.from({ length: 20 }, (_, i) => show(i));
+  assert.equal(tops[0], 0);
+  assert.equal(tops[8] - tops[7], 26);
+  assert.equal(tops[18], tops[19]);
+  for (let i = 1; i < tops.length; i++) assert.ok(tops[i] >= tops[i - 1] && tops[i] - tops[i - 1] <= 26);
+  scroll.y = 26;
+  assert.equal(show(9), tops[8], "scrolling new content under the pointer keeps the same anchor");
 });
 
 test("scrolling away before the first hover or leaving during layout never reopens an obsolete card", async () => {

@@ -225,10 +225,15 @@ export class CommitCards {
     const index = rows[active.index]?.sha === active.sha ? active.index : rows.findIndex(row => row.sha === active.sha);
     if (index < 0) return viewport;
     const pitch = step(), y = (index + 0.5) * pitch - scroll.offset().y;
-    if (y < -pitch / 2 || y >= scroll.viewport_size().height + pitch / 2) return viewport;
+    const viewportHeight = scroll.viewport_size().height;
+    if (y < -pitch / 2 || y >= viewportHeight + pitch / 2) return viewport;
     const row = rows[index];
-    return viewport.child(div().absolute().right(-6).top(y)
-      .child(Popup.new("commit-list-card", div().size(1)).anchor("left_center")
+    // Keep the heading steady across different message heights. Move only
+    // the anchor, so neither the text nor the counts wait for an animation.
+    const top = Math.max(0, Math.min(y - 72, viewportHeight - 180));
+    return viewport.child(div().id("commit-card-anchor").absolute().right(-6).top(top)
+      .transition("top", { duration: 55, easing: "ease-out" })
+      .child(Popup.new("commit-list-card", div().size(1)).anchor("top_left")
         .content(this.surface(t, row, refs(row) ?? []))));
   }
 
