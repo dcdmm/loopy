@@ -1,8 +1,8 @@
 // One dialog owns one draft. It never goes through shared storage, the
 // system clipboard or a shell command line.
 import { div, image, svg } from "gpui-kit";
-import { ScrollHandle, Textarea, TextareaState, h_flex, v_flex } from "gpui-base";
-import { checking, closeOverlay, hc, notify } from "herdr";
+import { Scrollbar, Textarea, TextareaState, h_flex, v_flex, v_virtual_list } from "gpui-base";
+import { checking, closeOverlay, hc, notify, settings } from "herdr";
 import { agents, environment, identities, liveRows, localTerminals, projectAddresses, read } from "./reader.js";
 import { collapseDraft, compose, receiveDraft } from "./draft.js";
 import { delegatePrompt, peerCommand } from "./delegate.js";
@@ -10,7 +10,7 @@ import { delegation, remember } from "./delegations.js";
 import { sendToAgent, startRelay, supervisorPrompt } from "./relay.js";
 
 const LIMIT = 12000;
-const WRAP_LIMIT = 6, ATTACHMENT_ROW = 31;
+const WRAP_LIMIT = 12, ATTACHMENT_ROW = 22, RECIPIENT_ROW = 32;
 const changed = "This agent changed or closed. Select it again.";
 const changedTurns = "The selected turns changed. Review the sessions before sending.";
 const uncertain = "Delivery unconfirmed. Check the terminal before resending.";
@@ -189,7 +189,6 @@ export class AgentMessage {
       return;
     }
     this.items = draft.items;
-    if (this.items.length > WRAP_LIMIT) this.attachmentScroll = ScrollHandle.new();
     this.links = draft.links ?? agentMessage.links;
     this.selected = new Map();
     this.results = draft.results ?? new Map();
@@ -219,7 +218,6 @@ export class AgentMessage {
 
   close() {
     this.closed = true;
-    this.attachmentScroll?.release();
     this.input?.release();
   }
 
@@ -272,7 +270,7 @@ export class AgentMessage {
     const result = this.results.get(key);
     const locked = this.busy || (result && result.state !== "failed");
     const selected = this.selected.has(key);
-    return h_flex().id("message-to-" + key).flex_none().h(32).px(6).pr(12).gap(9)
+    return h_flex().id("message-to-" + key).flex_none().h(RECIPIENT_ROW).px(6).pr(12).gap(9)
       .items_center().rounded(5)
       .accessibility_label([agents[target.agent].label, target.name, key,
         result?.state || (selected ? "selected" : "")].join(" "))
@@ -291,7 +289,7 @@ export class AgentMessage {
     return agentLabel(target, [this.initiator, ...this.options]);
   }
 
-  recipients(t) {
+  recipients(t, visible) {
     if (this.target) return h_flex().items_center().gap(10)
       .child(recipient(t, this.target, null, this.label(this.target)))
       .when(!this.busy, el => el.child(div().id("message-change").cursor_pointer()
@@ -299,9 +297,10 @@ export class AgentMessage {
     const rows = this.options;
     if (!rows.length) return div().text_color(t.muted).child(this.initiator
       ? "Open another local agent to delegate a task." : "No local agents running in this environment.");
-    return v_flex().gap(4)
+    return v_flex().gap(4).flex_none()
       .child(div().text_size(12).text_color(t.muted).child(this.initiator ? "Choose a worker" : "Recipients"))
-      .child(v_flex().id("message-recipients").h(Math.min(rows.length, 5) * 32).overflow_y_scrollbar()
+      .child(v_flex().id("message-recipients").h(visible * RECIPIENT_ROW).overflow_y_scrollbar()
+        .when(rows.length > visible, el => el.mode("always").pr(5))
         .children(rows.map(target => this.option(t, target))));
   }
 
@@ -477,65 +476,60 @@ export class AgentMessage {
     cx.notify();
   }
 
+  previewItem(item, cx) {
+    if (!item || this.busy || this.closed) return;
+    this.preview = this.preview?.item === item ? null : { item, body: item.body };
+    cx.notify();
+  }
+
   chip(t, item, i) {
     return h_flex().flex_none().items_center().h(26).max_w(225)
       .rounded(5).border_1().border_color(this.preview?.item === item ? t.accent : t.input).bg(t.surface)
       .child(div().id("attachment-" + i).min_w(0).px(7).truncate().text_ellipsis_middle().child(item.name)
         .tooltip(item.body.split("\n", 1)[0]).when(!this.busy, el => el.cursor_pointer()
-          .hover(s => s.text_color(t.accent)).on_click((_e, cx) => {
-            this.preview = this.preview?.item === item ? null : { item, body: item.body };
-            cx.notify();
-          })))
+          .hover(s => s.text_color(t.accent)).on_click((_e, cx) => this.previewItem(item, cx))))
       .child(div().id("remove-attachment-" + i).flex_none().px(6).text_color(t.muted)
         .tooltip("Remove " + item.name).child("×").when(!this.busy, el => el.cursor_pointer()
           .hover(s => s.text_color(t.foreground)).on_click((_e, cx) => this.remove(item, cx))));
   }
 
-  attachments(t) {
+  attachments(t, singleRow) {
     const items = this.items;
     if (items.length <= WRAP_LIMIT)
       return h_flex().id("message-attachments").w_full().flex_wrap().gap(5)
-        .max_h(60).overflow_y_scrollbar().pr(8)
+        .max_h(singleRow ? 26 : 60).overflow_y_scrollbar().pr(8)
         .children(items.map((item, i) => this.chip(t, item, i)));
 
-    // GPUI virtual rows don't allow separate preview and remove handlers.
-    // Keep a few ordinary rows either side of the viewport and use spacers
-    // so even a large draft only builds a handful of chips per keystroke.
-    const scroll = this.attachmentScroll, rows = Math.ceil(items.length / 2);
-    const top = () => Math.min(rows - 2, Math.floor(scroll.offset().y / ATTACHMENT_ROW));
-    const first = top(), start = Math.max(0, first - 4), end = Math.min(rows, first + 7);
-    const scrolled = (_e, cx) => {
-      if (this.pendingScroll || (start === 0 && end === rows)) return;
-      this.pendingScroll = true;
-      cx.timer.after(12, cx => {
-        this.pendingScroll = false;
-        if (!this.closed && first !== top()) cx.notify();
+    // Let GPUI supply the visible range, including after a scrollbar jump.
+    // Virtual rows have one click target, so Remove lives in the preview.
+    const id = "message-attachment-list";
+    const list = v_virtual_list(id, items.length, ATTACHMENT_ROW, i => String(i), range =>
+      items.slice(range.start, range.end).map((item, i) => {
+        const source = item.body.split("\n", 1)[0];
+        return h_flex().id("attachment-" + (range.start + i)).h(ATTACHMENT_ROW).w_full().items_center()
+          .px(7).pr(14).rounded(4).gap(8).tooltip(source)
+          .when(this.preview?.item === item, el => el.bg(t.raised).text_color(t.accent))
+          .when(!this.busy, el => el.cursor_pointer().hover(s => s.bg(t.hover)))
+          .child(div().flex_1().min_w(0).truncate().text_ellipsis_middle().child(item.name))
+          .child(div().max_w("60%").truncate().text_ellipsis_middle().text_size(12).text_color(t.muted).child(source));
+      })).size_full().on_item_click((key, cx) => {
+        if (this.items === items) this.previewItem(items[Number(key)], cx);
       });
-    };
-    const box = v_flex().id("message-attachment-rows").w_full().h(ATTACHMENT_ROW * 2)
-      .overflow_y_scrollbar().mode("always").track_scroll(scroll).pr(10)
-      .on_scroll_wheel(scrolled).on_mouse_up("left", scrolled)
-      .on_mouse_move((e, cx) => { if (e.pressed_button === "left") scrolled(e, cx); });
-    if (start) box.child(div().flex_none().h(start * ATTACHMENT_ROW));
-    for (let i = start * 2; i < end * 2; i += 2)
-      box.child(h_flex().flex_none().h(ATTACHMENT_ROW).gap(5)
-        .child(this.chip(t, items[i], i))
-        .when(i + 1 < items.length, el => el.child(this.chip(t, items[i + 1], i + 1))));
-    if (end < rows) box.child(div().flex_none().h((rows - end) * ATTACHMENT_ROW));
-    return box;
+    return div().relative().w_full().h(ATTACHMENT_ROW * (singleRow ? 1 : 3)).rounded(6).bg(t.surface)
+      .child(list).child(Scrollbar.vertical(id).viewport_from_layout().mode("always").absolute().inset_0());
   }
 
-  composer(t, text, invalid) {
+  composer(t, text, invalid, { editor, singleRow }) {
     const preview = this.preview;
     const action = (id, label, fn) => div().id(id).flex_none().text_color(t.accent).child(label)
       .when(!this.busy, el => el.cursor_pointer().on_click((_e, cx) => fn(cx)));
-    return v_flex().gap(7)
-      .when(this.items.length > 0, el => el.child(this.attachments(t)))
+    return v_flex().flex_none().gap(7)
+      .when(this.items.length > 0, el => el.child(this.attachments(t, singleRow)))
       .child(preview
-        ? div().id("message-preview-" + this.items.indexOf(preview.item)).w_full().h(176).overflow_y_scrollbar()
-          .p(10).pr(16).bg(t.background).rounded(6).border_1().border_color(t.input)
-          .child(div().w_full().whitespace_normal().child(preview.body))
-        : Textarea.new(this.input).disabled(!!this.busy).w_full().h(115).px(10).py(8).rounded(6)
+        ? div().w_full().h(editor).bg(t.background).rounded(6).border_1().border_color(t.input)
+          .child(div().id("message-preview-" + this.items.indexOf(preview.item)).size_full().overflow_y_scrollbar()
+            .child(div().w_full().p(10).pr(16).whitespace_normal().child(preview.body)))
+        : Textarea.new(this.input).disabled(!!this.busy).w_full().h(editor).px(10).py(8).rounded(6)
           .bg(t.background).border_1().border_color(t.input))
       .child(h_flex().items_center().gap(10).text_size(12)
         .when(!!preview, el => el.child(action("message-edit", "Back", cx => {
@@ -545,12 +539,29 @@ export class AgentMessage {
         })))
         .when(!!preview?.item, el => el.child(action("attachment-edit", "Move to text",
           cx => this.remove(preview.item, cx, true))))
+        .when(!!preview?.item && this.items.length > WRAP_LIMIT, el => el.child(action("attachment-remove", "Remove",
+          cx => this.remove(preview.item, cx))))
         .when(!!preview?.plan, el => el.child(div().text_color(t.muted).child("Message to supervisor")))
         .when((!preview || !!preview.item) && !!text.trim() && !invalid && (!this.initiator || !!this.target),
           el => el.child(action("message-preview", "Preview message", cx => this.send(cx, true))))
         .child(div().flex_1())
         .child(div().text_color(invalid ? t.blocked : t.muted)
           .child(text.length + (this.initiator ? " / 8000" : " / 12000"))));
+  }
+
+  layout(error) {
+    // Allow for Herdr's modal margins, then the header, actions and footer.
+    // Keep complete recipient rows and an equally sized preview and editor.
+    const height = Math.max(120, Math.floor(globalThis.window.viewport_size().height / (settings().zoom || 1)) - 84);
+    const compact = height < 420, singleRow = height < 370 || this.items.length === 1;
+    let room = height - (compact ? 140 : 164);
+    if (this.items.length) room -= singleRow ? 34 : 73;
+    if (this.initiator) room -= 40;
+    if (error) room -= 32;
+    const visible = Math.max(1, Math.min(this.target ? 1 : this.options.length, 5,
+      Math.floor((room - (compact ? 68 : 92)) / RECIPIENT_ROW)));
+    const editor = Math.max(68, Math.min(144, room - visible * RECIPIENT_ROW));
+    return { height, compact, singleRow, visible, editor };
   }
 
   render(t) {
@@ -564,23 +575,25 @@ export class AgentMessage {
     const retry = count && [...this.selected.keys()].every(key => this.results.get(key)?.state === "failed");
     const label = from ? "Delegate" : retry ? (count > 1 ? "Retry " + count : "Retry")
       : count > 1 ? "Send to " + count : "Send";
-    return v_flex().id("agent-message").w_full().p(16).gap(10).text_size(13).text_color(t.foreground)
-      .child(h_flex().items_center().gap(10)
+    const layout = this.layout(error), { height, compact } = layout;
+    return v_flex().id("agent-message").w_full().max_h(height).overflow_y_scrollbar()
+      .p(compact ? 10 : 16).gap(compact ? 6 : 10).text_size(13).text_color(t.foreground)
+      .child(h_flex().flex_none().items_center().gap(10)
         .child(div().text_size(14).font_semibold().flex_none().child(from ? "Delegate Task" : "Add to Agent"))
-        .when(this.items.length > 4, el => el.child(div().flex_none().text_size(12).text_color(t.muted)
+        .when(this.items.length > (layout.singleRow ? 1 : 4), el => el.child(div().flex_none().text_size(12).text_color(t.muted)
           .child(this.items.length + " attachments")))
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(this.source))
         .when(!this.busy, el => el.child(div().id("message-collapse").text_color(t.accent).cursor_pointer()
           .tooltip("Keep this draft and add more from other panels").on_click(() => this.collapse()).child("Collapse"))))
-      .child(this.composer(t, text, invalid))
-      .when(!!from, el => el.child(h_flex().gap(10).items_center()
+      .child(this.composer(t, text, invalid, layout))
+      .when(!!from, el => el.child(h_flex().flex_none().gap(10).items_center()
         .child(div().w(78).flex_none().text_size(12).text_color(t.muted).child("Supervisor"))
         .child(recipient(t, from, null, this.label(from)))))
       .child(from && this.target ? h_flex().items_center().gap(10)
         .child(div().w(78).flex_none().text_size(12).text_color(t.muted).child("Worker"))
-        .child(this.recipients(t).flex_1().min_w(0)) : this.recipients(t))
-      .when(!!error, el => el.child(div().text_size(12).text_color(t.blocked).child(error)))
-      .child(h_flex().items_center().gap(8)
+        .child(this.recipients(t).flex_1().min_w(0)) : this.recipients(t, layout.visible))
+      .when(!!error, el => el.child(div().flex_none().text_size(12).text_color(t.blocked).child(error)))
+      .child(h_flex().flex_none().items_center().gap(8)
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(from ? t.muted : t.dim)
           .child(from ? "Summary in " + this.label(from) : "Ctrl + Enter"))
         .when(!this.busy, el => el.child(h_flex().id("message-cancel").h(28).px(10).rounded(5)

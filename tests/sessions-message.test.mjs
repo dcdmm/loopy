@@ -30,7 +30,7 @@ function dialog(options = {}) {
       if (method === "id") id = args[0];
       if (method === "when" && args[0]) args[1](el);
       if (method === "on_click") clicks.set(id, args[0]);
-      if (method === "on_scroll_wheel") state.wheel = args[0];
+      if (method === "on_item_click") state.selectItem = args[0];
       if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
       return el;
     } });
@@ -51,7 +51,8 @@ function dialog(options = {}) {
       },
     }, ["delegatePrompt", "peerCommand"]),
     startRelay: options.relay,
-    checking: () => false, window: () => ({ platform: "windows" }), settings: () => settings,
+    checking: () => false, window: Object.assign(() => ({ platform: "windows" }),
+      { viewport_size: () => ({ width: 1280, height: 816 }) }), settings: () => settings,
     localTerminals: () => terminals, closeOverlay: id => closed.push(id), notify: info => notices.push(info),
     read: async (_, req) => { reads.push(plain(req)); return options.read?.(req) ?? { running }; },
     hc: async args => {
@@ -64,9 +65,13 @@ function dialog(options = {}) {
       return options.send?.(args.at(-2)) ?? { code: 0, stdout: JSON.stringify({ turn, started: true }) };
     },
     TextareaState: { new: opts => { state.text = opts.value ?? ""; return input; } },
-    ScrollHandle: { new: () => ({
-      offset: () => ({ y: state.scrollY ?? 0 }), release: () => { state.scrollReleased = true; },
-    }) },
+    Scrollbar: { vertical: element },
+    v_virtual_list(_id, count, _height, key, render) {
+      const start = Math.min(state.first ?? 0, count - 3);
+      render({ start, end: start + 3 });
+      state.key = key;
+      return element();
+    },
     Textarea: { new: element }, div: element, image: element, svg: element, h_flex: element, v_flex: element,
   };
   const opened = [];
@@ -609,28 +614,47 @@ test("large drafts draw only nearby attachments and keep every offscreen path in
   f.click("message-to-t7");
   f.type("Review");
   assert.ok(f.labels.includes("201 attachments"));
-  assert.ok(f.clicks.has("attachment-0"));
-  assert.ok(!f.clicks.has("attachment-100"));
-  const frames = [], cx = { timer: { after: (_, cb) => frames.push(cb) }, notify: f.paint };
-  f.state.wheel({}, cx);
-  f.state.wheel({}, cx);
-  assert.equal(frames.length, 1);
-  f.state.scrollY = 99 * 31;
-  frames.pop()(cx);
-  assert.ok(!f.clicks.has("attachment-0"));
-  f.click("attachment-200"); f.paint();
-  assert.ok(f.labels.includes(attachments[200].source));
-  f.click("remove-attachment-199"); f.paint();
+  assert.ok(f.labels.includes("0.js"));
+  assert.ok(!f.labels.includes("100.js"));
+  f.state.first = 198;
+  f.paint();
+  assert.ok(!f.labels.includes("0.js"));
+  const select = i => f.state.selectItem(f.state.key(i), { notify: f.paint });
+  select(200);
+  assert.equal(f.view.preview.body, attachments[200].source);
+  select(199);
+  const stale = f.state.selectItem;
+  f.click("attachment-remove"); f.paint();
+  stale("199", { notify: f.paint });
+  assert.equal(f.view.preview, null);
   assert.ok(f.labels.includes("200 attachments"));
   assert.ok(f.labels.includes("200.js"));
+  assert.ok(!f.labels.includes("199.js"));
   const expected = ["Review", "Reference material", ...attachments.filter((_, i) => i !== 199)
     .map(item => item.source)].join("\n\n");
   f.click("message-preview"); f.paint();
   assert.ok(f.labels.includes(expected));
   f.click("message-send"); await f.settle();
   assert.equal(f.cli.at(-1).at(-1), expected);
-  f.view.close();
-  assert.ok(f.state.scrollReleased);
+});
+
+test("zooming keeps full recipient rows and switching to preview preserves the dialog height", () => {
+  const terminals = Array.from({ length: 7 }, (_, i) => ({ ...target, address: "t" + i }));
+  const f = dialog({ terminals, message: { attachments: Array(7).fill(pathOnly) } });
+  f.click("message-to-t0");
+  for (const [zoom, rows] of [[1, 5], [1.25, 5], [1.5, 4], [2, 2]]) {
+    f.settings.zoom = zoom; f.paint();
+    const layout = f.view.layout();
+    assert.equal(layout.visible, rows);
+    assert.ok(layout.height + 80 <= 816 / zoom);
+    assert.ok(layout.editor >= 68);
+    f.click("attachment-0"); f.paint();
+    assert.deepEqual(f.view.layout(), layout);
+    assert.ok(f.clicks.has("message-send"));
+    f.click("message-preview"); f.paint();
+    assert.deepEqual(f.view.layout(), layout);
+    f.click("message-edit");
+  }
 });
 
 test("a collapsed draft collects across dialogs without persisting text or retargeting sessions", async () => {
