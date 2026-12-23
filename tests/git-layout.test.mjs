@@ -12,7 +12,7 @@ const { hasSidebarList, SIDEBAR_LIST } = functionsFrom(src("navigation"), {}, ["
 const { graphLayout } = functionsFrom(src("graph-view"), { DISPLAY_LANES: 48 }, ["graphLayout"]);
 
 function fixture({ zoom = 1, exec } = {}) {
-  const nodes = new Map(), labels = [], textNodes = new Map(), data = new Map(), requests = [];
+  const nodes = new Map(), labels = [], textNodes = new Map(), data = new Map(), requests = [], popups = [];
   const { cx, settle } = events();
   cx.stop_propagation = () => {};
   const rendered = new WeakMap();
@@ -29,7 +29,11 @@ function fixture({ zoom = 1, exec } = {}) {
       }
       if (method === "text_size") node.fontSize = value;
       if (method === "truncate") node.truncated = true;
-      if (["h", "w", "left", "max_w", "open_delay", "tooltip", "text_ellipsis_middle", "text_ellipsis_start"].includes(method))
+      if (method === "content") {
+        popups.push(node);
+        node.content = rendered.get(value);
+      }
+      if (["h", "w", "left", "top", "anchor", "max_w", "tooltip", "text_ellipsis_middle", "text_ellipsis_start"].includes(method))
         node[method] = value ?? true;
       if (method === "overflow_y_scrollbar") node.scrollable = true;
       if (method.startsWith("on_")) {
@@ -44,7 +48,7 @@ function fixture({ zoom = 1, exec } = {}) {
   const elements = { div: element, h_flex: element, v_flex: element, svg: element, image: element };
   const settings = () => ({ zoom });
   const { CommitCards } = functionsFrom(src("commit-card"), {
-    ...elements, ...git, settings, HoverCard: { new: id => element().id(id) },
+    ...elements, ...git, settings, Popup: { new: (id, trigger) => element().id(id).child(trigger) },
   }, ["CommitCards"]);
   const graphHost = { CommitCards, Scrollbar: { vertical: element }, v_virtual_list(id, count, height, key, rows) {
     virtual = true;
@@ -75,7 +79,33 @@ function fixture({ zoom = 1, exec } = {}) {
     panel.head({});
     panel.work({});
   };
-  return { panel, nodes, labels, textNodes, fileRows, data, requests, draw, settle, cx, elements, graphHost };
+  return { panel, nodes, labels, textNodes, fileRows, data, requests, draw, settle, cx, elements, graphHost, popups };
+}
+
+function hoverClock(cx) {
+  let time = 0;
+  const timers = new Set();
+  cx.timer.after = (delay, fn) => {
+    const timer = { at: time + delay, fn, cancel() { timers.delete(timer); } };
+    timers.add(timer);
+    return timer;
+  };
+  return ms => {
+    const until = time + ms;
+    while (timers.size) {
+      const next = [...timers].sort((a, b) => a.at - b.at)[0];
+      if (next.at > until) break;
+      next.cancel();
+      time = next.at;
+      next.fn(cx);
+    }
+    time = until;
+  };
+}
+
+function graphScroll(height = 260, total = 260) {
+  return { y: 0, offset() { return { y: this.y }; }, viewport_size: () => ({ width: 280, height }),
+    content_size: () => ({ height: total }) };
 }
 
 test("sidebar file labels stay readable beside hover actions without resizing the review list", () => {
@@ -246,7 +276,7 @@ test("Graph keeps a single summary line and reads only the hovered commit, even 
   panel.detail({});
   assert.equal(nodes.get("git-commit-summary").h, 26);
   assert.ok(nodes.get("git-commit-subject").truncated);
-  assert.ok(!nodes.has("commit-row-WORK"));
+  assert.ok(!nodes.has("commit-list-card"));
   nodes.get("git-sha").on_click({}, cx);
   nodes.get("git-run").on_click({}, cx);
   assert.deepEqual(requests.map(r => r.op), ["copy", "failure"]);
@@ -279,17 +309,21 @@ test("Graph keeps a single summary line and reads only the hovered commit, even 
 test("Graph shows the log message before stats arrive and skips Git entirely for known files", async () => {
   const reads = [];
   let resolve;
-  const { panel, cx, elements, nodes, labels, settle } = fixture({ exec: (_, args) => {
+  const { panel, cx, nodes, labels, settle } = fixture({ exec: (_, args) => {
     reads.push(args);
     return new Promise(done => { resolve = done; });
   } });
   const cards = panel.commitCards(), first = "a".repeat(40), last = "b".repeat(40);
   const info = { author: "Alice", email: "a@test", date: "2026-12-23T12:01:00+08:00", message: "Title\n\nBody from history" };
   const row = { sha: first, subject: "Title", parents: [last], info: { ...info, committer: "Alice", address: info.email, committed: info.date } };
-  cx.timer.after = (delay, fn) => { assert.ok(delay < 100); fn(cx); };
+  const tick = hoverClock(cx);
   cards.point(row, cx);
-  cards.wrap({}, elements.div(), row, []);
-  assert.ok(nodes.get("commit-row-" + first).open_delay < 100);
+  tick(30);
+  cards.viewport({}, [row], graphScroll(), 26, () => {});
+  assert.equal(nodes.has("commit-list-card"), false);
+  tick(50);
+  cards.viewport({}, [row], graphScroll(), 26, () => {});
+  assert.ok(nodes.has("commit-list-card"));
   assert.ok(labels.includes("Body from history"));
   assert.ok(!labels.some(l => l.includes("undefined")));
   assert.ok(reads[0].includes("--format="));
@@ -298,29 +332,133 @@ test("Graph shows the log message before stats arrive and skips Git entirely for
   assert.equal(cards.cache.get(first).add, 3);
   panel.details.set(last, { files: [{ path: "app.js", add: 4, del: 3 }] });
   cards.point({ ...row, sha: last }, cx);
+  tick(80);
   await settle();
   assert.equal(reads.length, 1);
   assert.equal(cards.cache.get(last).add, 4);
 });
 
+test("a continuous Graph sweep switches one popup immediately and only reads stats where the pointer rests", async () => {
+  const reads = [];
+  const { panel, cx, settle, nodes, labels, popups } = fixture({ exec: async (_, args) => {
+    reads.push(args.at(-2));
+    return { code: 0, stdout: "4\t2\tfile.js\0" };
+  } });
+  const tick = hoverClock(cx), cards = panel.commitCards(), scroll = graphScroll(260, 520);
+  const rows = Array.from({ length: 20 }, (_, i) => ({
+    sha: String(i).padStart(40, "0"), subject: "Commit " + i, parents: [],
+    info: { author: "Alex", email: "", committer: "Alex", address: "", date: "", committed: "",
+      message: "Commit " + i + "\n\nBody " + i },
+  }));
+  const draw = expected => {
+    nodes.clear();
+    labels.length = popups.length = 0;
+    cards.viewport({}, rows, scroll, 26, () => {}).id("viewport");
+    if (expected == null) return assert.equal(popups.length, 0);
+    assert.deepEqual(popups, [nodes.get("commit-list-card")]);
+    assert.equal(popups[0].content, nodes.get("commit-card-surface"));
+    assert.deepEqual(labels.filter(text => text.startsWith("Body ")), ["Body " + expected]);
+    const body = nodes.get("commit-row-" + rows[expected].sha + "-scroll");
+    assert.ok(body.children.some(child => child.h === 19), "reserve space for late stats");
+  };
+  const move = i => nodes.get("viewport").on_mouse_move({ local_position: { y: 26 * i + 10 } }, cx);
+  draw(null);
+  move(0);
+  tick(25);
+  move(1);
+  tick(50);
+  draw(null);
+  tick(25);
+  await settle();
+  draw(1);
+  assert.ok(labels.includes("+4"));
+  for (let i = 2; i <= 9; i++) {
+    move(i);
+    draw(i); // No timer or Git completion between movement and this draw.
+    assert.ok(!labels.includes("+4"));
+    tick(12);
+  }
+  assert.deepEqual(reads, [rows[1].sha]);
+  tick(70);
+  await settle();
+  draw(9);
+  assert.ok(labels.includes("+4"));
+  move(1);
+  draw(1);
+  assert.ok(labels.includes("+4"));
+  const viewport = nodes.get("viewport");
+  for (let i = 0; i < 3; i++) viewport.on_scroll_wheel({ local_position: { y: 38 } }, cx);
+  scroll.y = 104;
+  tick(16);
+  draw(5);
+  cards.cancel();
+  tick(200);
+  draw(null);
+  assert.deepEqual(reads, [rows[1].sha, rows[9].sha]);
+});
+
+test("scrolling away before the first hover or leaving during layout never reopens an obsolete card", async () => {
+  const reads = [];
+  const { panel, cx, settle, nodes } = fixture({ exec: async (_, args) => {
+    reads.push(args.at(-2));
+    return { code: 1, stdout: "" };
+  } });
+  const cards = panel.commitCards(), tick = hoverClock(cx), scroll = graphScroll(52, 104);
+  const rows = ["WORK", "a".repeat(40), "b".repeat(40), "c".repeat(40)].map(sha => ({ sha }));
+  cards.viewport({}, rows, scroll, 26, () => {}).id("viewport");
+  const viewport = nodes.get("viewport");
+  const event = { local_position: { y: 10 } };
+  viewport.on_mouse_move(event, cx);
+  viewport.on_scroll_wheel(event, cx);
+  scroll.y = 26;
+  viewport.on_hover(false, cx);
+  tick(120);
+  assert.ok(!cards.visible);
+  viewport.on_mouse_move(event, cx);
+  tick(65);
+  viewport.on_scroll_wheel(event, cx);
+  scroll.y = 52;
+  tick(20);
+  assert.ok(!cards.visible);
+  tick(75);
+  await settle();
+  assert.equal(cards.visible.sha, rows[2].sha);
+  assert.deepEqual(reads, [rows[2].sha]);
+  cards.cancel();
+});
+
 test("late responses leave the last hover readable when the pointer moves onto the card", async () => {
   const jobs = [];
-  const { panel, cx, settle, nodes, elements } = fixture({ exec: () => new Promise(resolve => jobs.push(resolve)) });
+  const { panel, cx, settle, nodes, labels } = fixture({ exec: () => new Promise(resolve => jobs.push(resolve)) });
   const cards = panel.commitCards(), first = "a".repeat(40), last = "b".repeat(40);
-  let open;
-  cx.timer.after = (_, fn) => { open = () => fn(cx); return { cancel() {} }; };
-  cards.point({ sha: first }, cx);
-  open();
-  cards.point({ sha: last }, cx);
-  open();
-  cards.cancel();
-  const result = { code: 0, stdout: ["A", "", "", "A", "", "", "Subject", ""].join("\0") };
-  jobs[1](result);
-  jobs[0](result);
+  const rows = [first, last].map(sha => ({ sha, parents: [], subject: "Subject", author: "Author", day: "Today" }));
+  const tick = hoverClock(cx);
+  const render = () => cards.viewport({}, rows, graphScroll(), 26, () => {}).id("viewport");
+  cards.point(rows[0], cx, 0);
+  tick(80);
+  cards.point(rows[1], cx, 1);
+  tick(80);
+  render();
+  assert.ok(nodes.get("commit-row-" + last + "-scroll").scrollable);
+  assert.ok(labels.includes(last) && labels.includes("Subject") && labels.includes("Author"));
+  labels.length = 0;
+  nodes.get("viewport").on_hover(false, cx);
+  tick(80);
+  nodes.get("commit-card-surface").on_hover(true, cx);
+  tick(300);
+  const result = message => ({ code: 0, stdout: ["A", "", "", "A", "", "", message, ""].join("\0") });
+  jobs[1](result("Current message"));
+  jobs[0](result("Stale message"));
   await settle();
-  for (const sha of [first, last]) cards.wrap({}, elements.div(), { sha, parents: [], subject: "Subject" }, []);
+  render();
+  assert.ok(labels.includes("Current message") && !labels.includes("Stale message"));
   assert.ok(nodes.has("commit-row-" + last + "-scroll"));
   assert.ok(!nodes.has("commit-row-" + first + "-scroll"));
+  nodes.get("commit-card-surface").on_hover(false, cx);
+  tick(180);
+  nodes.clear();
+  render();
+  assert.ok(!nodes.has("commit-list-card"));
 });
 
 test("hover accounts for rounded heights deep in history and ignores the pagination row", () => {
@@ -330,7 +468,7 @@ test("hover accounts for rounded heights deep in history and ignores the paginat
   const step = 34 / 1.3;
   const scroll = { offset: () => ({ y: 990 * step }), viewport_size: () => ({ height: 11 * step }),
     content_size: () => ({ height: 1001 * step }) };
-  cards.viewport(rows, scroll, 26, () => {}, true).id("test");
+  cards.viewport({}, rows, scroll, 26, () => {}, { more: true }).id("test");
   const move = y => nodes.get("test").on_mouse_move({ local_position: { y } }, cx);
   move(17);
   assert.equal(cards.pointed, rows[990].sha);
@@ -341,20 +479,35 @@ test("hover accounts for rounded heights deep in history and ignores the paginat
 });
 
 test("the full Git Graph offers the same card from its row and single-line title", () => {
-  const { elements, graphHost, nodes } = fixture();
+  const { elements, graphHost, nodes, cx, popups } = fixture();
+  const tick = hoverClock(cx);
   const { GraphView } = functionsFrom(src("graph-view"), { ...elements, ...graphHost, DISPLAY_LANES: 48,
-    VirtualListScrollHandle: { new: () => ({}) } }, ["GraphView"]);
+    VirtualListScrollHandle: { new: () => graphScroll() } }, ["GraphView"]);
   const graph = new GraphView({ root: "/repo" }, () => assert.fail("no Git reads while rendering"));
   const sha = "d".repeat(40);
   graph.selected = { sha, subject: "title", day: "2026-12-22", author: "Alice", parents: [], refs: [], edges: [], node: 0, color: 1 };
   graph.rows = [graph.selected];
   graph.more = false;
   for (const width of [430, 1200]) {
-    nodes.clear();
-    graph.render({}, { width: () => width, height: () => 650, button: elements.div, paneControls: elements.div });
-    assert.ok(nodes.has("commit-row-" + sha) && nodes.has("commit-title-" + sha));
+    const render = () => {
+      nodes.clear();
+      popups.length = 0;
+      graph.render({}, { width: () => width, height: () => 650, button: elements.div, paneControls: elements.div });
+    };
+    render();
+    graph.cards.cache.set(sha, null);
+    nodes.get("graph-viewport").on_mouse_move({ local_position: { y: 6 } }, cx);
+    tick(80);
+    render();
+    assert.deepEqual(popups, [nodes.get("commit-list-card")]);
+    nodes.get("graph-subject").on_hover(true, cx);
+    nodes.get("graph-viewport").on_hover(false, cx);
+    tick(200);
+    render();
+    assert.deepEqual(popups, [nodes.get("commit-title-" + sha)]);
     assert.ok(nodes.get("graph-subject").truncated);
     assert.ok(nodes.has(width < 920 ? "graph-details-bottom" : "graph-details-right"));
+    graph.cards.cancel();
   }
 });
 

@@ -1614,7 +1614,8 @@ export default class GitPanel {
     const cards = this.commitCards();
     return v_flex().flex_1().min_h(0)
       // The wheel near the end reads the next page; the "Load more" row is there as well.
-      .child(cards.viewport(commits, this.scroll, ROW, cx => { if (this.nearEnd()) this.loadMore(cx); })
+      .child(cards.viewport(t, commits, this.scroll, ROW, cx => { if (this.nearEnd()) this.loadMore(cx); },
+        { refs: row => pills.get(row.sha) })
         .id("git-graph-viewport")
         // A row's click says which row, not which keys were held: the press does, and it
         // comes here first (a row stops nothing). Kept for the click that follows it.
@@ -1623,8 +1624,7 @@ export default class GitPanel {
           const out = [];
           for (let i = range.start; i < Math.min(n, range.end); i++) {
             const c = commits[i], refs = pills.get(c.sha) ?? [];
-            const trigger = this.graphRow(c, rows[i], refs, t, end(c.sha));
-            out.push(c.sha === WORK ? trigger : cards.wrap(t, trigger, c, refs));
+            out.push(this.graphRow(c, rows[i], refs, t, end(c.sha)));
           }
           return out;
         }).track_scroll(this.scroll).size_full()
@@ -2250,7 +2250,7 @@ export default class GitPanel {
     const run = this.hub?.runs?.[c.sha];
     const title = div().id("git-commit-subject").w_full().min_w(0).truncate().font_medium().child(c.subject || "(no subject)");
     return this.changed(t, c.sha, () => h_flex().id("git-commit-summary").h(ROW).flex_none().px(8).gap(6).items_center()
-      .child(div().flex_1().min_w(0).overflow_hidden().child(this.commitCards().wrap(t, title, c, this.pills.get(c.sha) ?? [], true)))
+      .child(div().flex_1().min_w(0).overflow_hidden().child(this.commitCards().title(t, title, c, this.pills.get(c.sha) ?? [])))
       .when(Boolean(run), e => e.child(h_flex().id("git-run").flex_none().size(18).items_center().justify_center()
         .cursor_pointer().hover(x => x.bg(t.hover)).tooltip(`${run?.name} · ${run?.state} · ${run?.state === "fail" ? "Show failed step" : "Open workflow run"}`)
         .on_click((_e, cx) => this.ask(run.state === "fail" ? { op: "failure", run } : { op: "url", url: run.url }, cx))

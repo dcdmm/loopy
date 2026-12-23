@@ -233,7 +233,7 @@ export default class GraphView {
           .when(columns.date > 0, e => e.child(div().w(columns.date).flex_none().text_size(11.5).text_color(active ? t.muted : t.git_secondary ?? t.dim).child(row.day)))
           .when(columns.sha > 0, e => e.child(div().w(columns.sha).flex_none().font_family(t.mono).text_size(11.5)
             .text_color(active ? t.accent : t.muted).child(row.sha.slice(0, 8))));
-        out.push(cards.wrap(t, trigger, row, row.refs));
+        out.push(trigger);
       }
       return out;
     }).track_scroll(this.scroll).size_full().on_item_click((id, cx) => {
@@ -253,7 +253,7 @@ export default class GraphView {
       });
     });
     const body = (columns.side ? h_flex() : v_flex()).flex_1().min_h(0).min_w(0).items_stretch();
-    body.child(v_flex().flex_1().min_w(0).min_h(0).child(summary).child(cards.viewport(rows, this.scroll, ROW, cx => this.nearEnd(cx), this.more)
+    body.child(v_flex().flex_1().min_w(0).min_h(0).child(summary).child(cards.viewport(t, rows, this.scroll, ROW, cx => this.nearEnd(cx), { more: this.more })
       .id("graph-viewport")
       .child(list).child(Scrollbar.vertical("graph-list").viewport_from_layout().absolute().inset_0())));
     if (selected) body.child(this.inspector(t, viewer, button, columns.side));
@@ -277,7 +277,7 @@ export default class GraphView {
     const title = ellipsis(selected.subject).id("graph-subject").font_semibold().w_full();
     const details = v_flex().flex_none().min_w(0).px(12).py(7).gap(4).border_t(1).border_color(t.border)
       .child(h_flex().h(ROW).min_w(0).gap(6).items_center()
-        .child(div().flex_1().min_w(0).overflow_hidden().child(this.cards.wrap(t, title, selected, selected.refs, true)))
+        .child(div().flex_1().min_w(0).overflow_hidden().child(this.cards.title(t, title, selected, selected.refs)))
         .child(copy).when(!side && !compact, e => e.child(actions)))
       .when(Boolean(side || compact), e => e.child(actions));
     const box = v_flex().flex_none().min_h(0).min_w(0).bg(t.chrome);
