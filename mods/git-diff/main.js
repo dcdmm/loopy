@@ -37,6 +37,7 @@ import { mkdir, unlink, writeFile } from "fs/promises";
 import * as diff from "./diff.js";
 import * as commitDiff from "./commit-diff.js";
 import * as workDiff from "./work-diff.js";
+import { ReadChannel } from "./read-channel.js";
 import * as images from "./images.js";
 import * as history from "./history.js";
 import * as review from "./review.js";
@@ -172,6 +173,7 @@ export default class GitDiff extends View {
     try { this.viewed = JSON.parse(localStorage.getItem("viewed") ?? "{}") ?? {}; } catch { this.viewed = {}; }
     if (checking()) return;
     this.workChanges = new WorkingTreeChanges();
+    if (settings()?.wsl) this.workReader = new ReadChannel();
     this.workChanges.listen(cx, cx => this.refreshChanges(cx));
     followFileIcons(this, cx);
     // Start the requested read immediately when Files created this pane.
@@ -207,6 +209,7 @@ export default class GitDiff extends View {
     if (this.part) return this.part.close?.();
     this.graph?.cards?.cancel();
     this.workChanges?.close();
+    this.workReader?.close();
     this.watchTurn = null;
     this.watching = null;
     this.watched?.cancel?.();
@@ -230,6 +233,7 @@ export default class GitDiff extends View {
 
   // A request from the Git panel, or the one kept from last time.
   take(o, cx) {
+    if (o.source.kind !== "work" || o.on || o.root !== this.req?.root) this.workReader?.close();
     if (o.source.kind === "graph") return this.showGraph(o, cx);
     this.graph?.cards?.cancel();
     this.graphOpen = false;
@@ -375,8 +379,17 @@ export default class GitDiff extends View {
       if (!from) from = await this.emptyTree(req);
       groups = [{ id: "files", label: "Files", files: list }];
     } else if (s.kind === "work") {
-      const batch = !req.on && settings()?.wsl ? (side, path) =>
-        sh(["-c", workDiff.SCRIPT, "work-diff", side, path], { cwd: req.root, on: req.on }) : null;
+      const wsl = !req.on && settings()?.wsl;
+      // Polling must never start a reader or keep an idle reader alive.
+      const reader = this.want && this.workReader;
+      const batch = wsl ? async (side, path) => {
+        if (reader) {
+          const scope = JSON.stringify([wsl, req.root]);
+          const stdout = await reader.read(cx, scope, req.root, ["work", workDiff.SCRIPT], [side, path]);
+          if (typeof stdout === "string") return { code: 0, stdout };
+        }
+        return sh(["-c", workDiff.SCRIPT, "work-diff", side, path], { cwd: req.root, on: req.on });
+      } : null;
       const target = this.whole ? null : this.want?.path ? this.want : this.cur;
       ({ groups, head, preview } = await workDiff.read(args => this.gitOf(req, args), batch, target));
     } else if (s.kind === "branch") {

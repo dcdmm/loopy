@@ -177,6 +177,30 @@ test("a WSL click consumes just its own worktree patch and refresh never reuses 
   assert.equal(calls[0].includes("--cached"), false);
 });
 
+test("only a local WSL request starts a reader, refreshes cannot extend its life", async () => {
+  const { cx, settle } = events(), reads = [];
+  const output = ["", "", "M\0a.ts\0", "3\t2\ta.ts\0", "", "", "", patch, ""].join("\0\0\n");
+  let batches = 0, direct = 0;
+  const p = commitPane("Ubuntu", async () => { direct++; return { code: 0, stdout: "" }; },
+    async () => { batches++; return { code: 0, stdout: output }; });
+  p.workReader = { close() {}, async read(_cx, scope, root, startup, args) {
+    reads.push([JSON.parse(scope), root, startup[0], Array.from(args)]);
+    return output;
+  } };
+  const req = { root: "/repo", source: { kind: "work" }, path: "a.ts", group: "unstaged" };
+  p.take(req, cx);
+  await settle();
+  assert.equal(p.doc.hunks.length, 1);
+  assert.equal(batches, 0);
+  p.lists(cx);
+  await settle();
+  assert.equal(batches, 1);
+  p.take({ ...req, on: "ssh" }, cx);
+  await settle();
+  assert.equal(direct, 7);
+  assert.deepEqual(reads, [[["Ubuntu", "/repo"], "/repo", "work", ["unstaged", "a.ts"]]]);
+});
+
 test("a warmed commit opens before the previous request finishes and whole-file mode still reads Git", async () => {
   const { cx, settle } = events(), wsl = "Ubuntu", calls = [], path = "new.js";
   const req = { root: "/fast", source: graph.source(commits[0]), path };
