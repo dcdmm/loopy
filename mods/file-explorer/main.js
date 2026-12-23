@@ -1002,6 +1002,7 @@ export default class Files extends View {
       // Keep every selected path for text copies, but move a folder with its children only once.
       ...(paths ? {
         [entry.selected ? "selected" : "paths"]: paths,
+        directories: paths.filter(path => this.entry(path)?.dir),
         selection: outermost(paths).map(path => ({ path, dir: Boolean(this.entry(path)?.dir) })),
       } : {}),
     };

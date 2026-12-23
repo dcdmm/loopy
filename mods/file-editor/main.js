@@ -1703,8 +1703,16 @@ export default class FileEditor extends View {
     if (!text?.trim()) return;
     cx.stop_propagation();
     const file = d.name.split(/[\\/]/).pop().replace(/[\x00-\x1f\x7f]/g, " ");
-    const source = range ? file + ":" + edit.position(value, range.start).line : file;
-    this.selection = { tab, text, source, wsl: settings().wsl };
+    let lines = "";
+    if (range) {
+      const first = edit.position(value, range.start).line;
+      // An exclusive end at the start of the next line still refers to
+      // the last selected line. The buffer can include unsaved changes.
+      const last = edit.position(value, Math.max(range.start, range.end - 1)).line;
+      lines = ":" + first + (last > first ? "-" + last : "");
+    }
+    const source = (rendered ? "Markdown" : "Code") + " · " + d.path + lines;
+    this.selection = { tab, text, label: file + lines, source, wsl: settings().wsl };
     const items = [["copy-selection", "Copy", true], ["add-to-agent", "Add to Agent…", true]];
     openOverlay({ mod: MOD, kind: "popup", width: 172, height: items.length * 28 + 14,
       props: { tabMenu: { editor: this.editor, tab: tab.n, items } } });
@@ -1715,11 +1723,11 @@ export default class FileEditor extends View {
     this.selection = null;
     const d = tab.of ?? tab;
     if (selection?.tab !== tab || d.on || !this.shown(tab) || settings().wsl !== selection.wsl) return;
-    const { text, source } = selection;
+    const { text, label, source } = selection;
     if (action === "copy-selection") return cx.write_to_clipboard(text);
     if (text.length > 12000) return notify({ title: "Select at most 12,000 characters.", level: "info" });
     openOverlay({ mod: "loopy-sessions", kind: "dialog", width: 520, modal: true,
-      props: { agentMessage: { text, source } } });
+      props: { agentMessage: { attachments: [{ label, source, text }] } } });
   }
 
   // The tab's menu: what closes, the pin, and the other side. With one side a tab can make a

@@ -181,13 +181,18 @@ test("context menu retains worktree, color, rename and close actions for the cli
   }, ["ProjectMenu"]);
   const target = { id: space.id, key: "p-key", name: space.name };
   const menu = new ProjectMenu({ projectMenu: target, cwd: space.folder }, { ...cx, focus_handle: focus });
-  assert.deepEqual(Array.from(menu.items(), item => item.label), ["Rename", "Change Icon…", "Color", "Close"]);
+  assert.deepEqual(Array.from(menu.items(), item => item.label), ["Rename", "Change Icon…", "Color", "Add to Agent…", "Close"]);
   await settle();
   const items = Object.fromEntries(menu.items().map(i => [i.label, i]));
   items["Change Icon…"].click();
   assert.equal(opened[0], target);
   items["Remove worktree"].click();
   assert.deepEqual(plain(opened[1].props), { space: "p", action: "remove" });
+  items["Add to Agent…"].click();
+  assert.deepEqual(plain(opened[2].props.agentMessage.attachments),
+    [{ label: space.name, source: "Project · " + space.name + " · /repo" }]);
+  const remote = new ProjectMenu({ projectMenu: target, cwd: "/other", machine: "remote" }, { ...cx, focus_handle: focus });
+  assert.ok(!remote.items().some(i => i.label === "Add to Agent…"));
   items.Rename.click();
   menu.chooseColor("ansi1");
   assert.deepEqual(plain(actions), [["space.rename", { id: "p" }], ["space.colors", { other: "ansi4", p: "ansi1" }]]);

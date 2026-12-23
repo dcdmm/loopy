@@ -145,7 +145,7 @@ test("Escape cancels a queued cut and Copy Path supersedes a pending cut", suppo
 test("menu Cut rejects a collision on disk for the whole batch and retains intent for retry", supported, async t => {
   const { panel, menu, key, file, settle, toasts } = fixture(t);
   const items = menu({ paths: ["src", "src/child", note], selection: [{ path: "src", dir: true }, { path: note }] });
-  assert.deepEqual(Array.from(items, r => r.label), ["Cut", "Copy", "Copy Path", "Copy Relative Path", "Delete"]);
+  assert.deepEqual(Array.from(items, r => r.label), ["Cut", "Copy", "Copy Path", "Copy Relative Path", "Add to Agent…", "Delete"]);
   const undo = panel.last = { from: "earlier" };
   items[0].act();
   await settle();

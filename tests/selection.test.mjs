@@ -445,7 +445,7 @@ test("the menu of several selected acts on all of them, and nothing for one alon
   const cx = { write_to_clipboard: text => clipboard.push(text) };
   const menu = { root: "/p", path: null, project: "/p", paths: ["a", "a/x", "b"], selection: [{ path: "a", dir: true }, { path: "b", dir: false }] };
   const local = make(true)(menu);
-  assert.deepEqual(Array.from(local).map(r => r.section ?? r.label), ["3 items", "Copy", "Copy Path", "Copy Relative Path", "Move to Trash"]);
+  assert.deepEqual(Array.from(local).map(r => r.section ?? r.label), ["3 items", "Copy", "Copy Path", "Copy Relative Path", "Add to Agent…", "Move to Trash"]);
   const choose = (rows, label) => rows.find(r => r.label === label).act(cx);
   choose(local, "Copy Path");
   choose(local, "Copy Relative Path");

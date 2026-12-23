@@ -19,6 +19,7 @@ const MOD = "file-explorer";
 const DIFF = "git-diff";
 const ROW = 26;
 const ICON = {
+  agent: "mods/workspace-chrome/plus.svg",
   settings: "mods/workspace-chrome/settings.svg",
   open: `mods/${MOD}/open.svg`, trash: `mods/${MOD}/trash.svg`, copy: `mods/${MOD}/copy.svg`,
   cut: `mods/${MOD}/cut.svg`, file: `mods/${MOD}/file-plus.svg`, folder: "mods/workspace-chrome/folder-plus.svg",
@@ -33,6 +34,19 @@ const directoryOf = ({ path, dir }) => !path ? "" : dir ? path : ops.parent(path
 // Rows: { label, icon, act(cx), rule? (a line above) } and { section, rule? } (a heading, not a choice).
 function rows(m, apps, diffInstalled, localCopy) {
   const out = [];
+  const agent = paths => ({ label: "Add to Agent…", icon: "agent", act: () => {
+    // Keep explicitly selected descendants even when a parent was also
+    // selected. This action passes paths only and never walks a folder.
+    const dirs = new Set(m.directories ?? m.selection?.filter(e => e.dir).map(e => e.path));
+    const attachments = paths.map(path => {
+      const dir = !path || dirs.has(path) || (m.dir && path === m.path);
+      const full = path ? ops.under(m.root, path) : m.root;
+      const name = full.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+      return { label: name ? name + (dir ? "/" : "") : full, source: (dir ? "Folder · " : "File · ") + full };
+    });
+    openOverlay({ mod: "loopy-sessions", kind: "dialog", width: 520, modal: true,
+      props: { agentMessage: { attachments } } });
+  } });
   const opening = target => external.choices(apps, target).map(({ id, label, checking }) => {
     const act = () => ops.request({ op: "open", app: id, repo: m.repo, on: m.on, ...target });
     return { label, icon: external.isReveal(id) ? "reveal" : "open",
@@ -88,6 +102,7 @@ function rows(m, apps, diffInstalled, localCopy) {
     out.push({ section: `${paths.length} items` });
     if (share) out.push(...transfer(outer.map(i => i.path)));
     out.push(copyPath(paths, false, share && outer.length > 0), copyPath(paths, true));
+    if (!m.on) out.push(agent(paths));
     if (outer.length) out.push(remove(outer));
     return out;
   }
@@ -133,6 +148,7 @@ function rows(m, apps, diffInstalled, localCopy) {
   const items = path ? [{ path, dir: m.dir }] : m.selection ?? [];
   const one = paths.length === 1 ? items[0] : null;
   if (!path && paths.length) group({ section: one ? `Selected · ${one.path}` : `${paths.length} selected` });
+  if (!m.on) group(agent(paths.length ? paths : [""]));
   if (share) group(...transfer(items.map(item => item.path)));
   const targets = paths.length ? paths : [""];
   group(copyPath(targets, false), copyPath(targets, true));

@@ -68,7 +68,7 @@ test("Add to Agent quotes the unsaved native UTF-16 selection, only after an exp
   await f.choose("add-to-agent");
   assert.deepEqual(JSON.parse(JSON.stringify(f.overlays[1])), {
     mod: "loopy-sessions", kind: "dialog", width: 520, modal: true,
-    props: { agentMessage: { text: "  你好🚀\n", source: "demo.md:3" } },
+    props: { agentMessage: { attachments: [{ label: "demo.md:3", text: "  你好🚀\n", source: "Code · /private/demo.md:3" }] } },
   });
   assert.doesNotMatch(JSON.stringify(f.writes), /你好|private|demo.md/);
   assert.deepEqual(f.copied, []);
@@ -82,8 +82,8 @@ test("Markdown selections quote visible text and keep the source and side previe
     f.right();
     f.select(null);
     await f.choose("add-to-agent");
-    assert.equal(f.overlays[1].props.agentMessage.text, "hello");
-    assert.equal(f.overlays[1].props.agentMessage.source, "demo.md:2");
+    assert.equal(f.overlays[1].props.agentMessage.attachments[0].text, "hello");
+    assert.equal(f.overlays[1].props.agentMessage.attachments[0].source, "Markdown · /private/demo.md:2");
   }
 });
 
@@ -117,4 +117,15 @@ test("copy, oversized selections, changed tabs and changed hosts never open an A
     assert.deepEqual(f.copied, mode === "copy" ? ["  你好🚀\n"] : []);
     if (mode === "large") assert.match(f.notices[0], /12,000/);
   }
+});
+
+test("multi-line code ranges exclude the next line when selection ends at its first column", async () => {
+  const f = fixture();
+  f.state.selected_range = () => ({ start: 5, end: 15 });
+  f.right();
+  await f.choose("add-to-agent");
+  const [item] = f.overlays[1].props.agentMessage.attachments;
+  assert.equal(item.label, "demo.md:2-3");
+  assert.equal(item.source, "Code · /private/demo.md:2-3");
+  assert.equal(item.text, "💡\n  你好🚀\n");
 });

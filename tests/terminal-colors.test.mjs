@@ -216,7 +216,7 @@ test("Add to Agent reads only the clicked selection and opens an editable draft"
   assert.deepEqual(f.closed, [1]);
   assert.deepEqual(JSON.parse(JSON.stringify(f.opened)), [{
     mod: "loopy-sessions", kind: "dialog", width: 520, modal: true,
-    props: { agentMessage: { text: "中b  c🙂d\n 文e", source: "Tests · t2" } },
+    props: { agentMessage: { attachments: [{ label: "Tests · t2", text: "中b  c🙂d\n 文e", source: "Terminal · Tests · t2" }] } },
   }]);
   assert.equal(f.store.size, 0);
   assert.deepEqual(f.commands, []);
@@ -229,7 +229,7 @@ test("selected terminal rows span bounded chunks, preserve wide endpoints and su
   menu.render(theme);
   f.ids.get("terminal-color-menu").on_key_down({ key: "enter" }, f.cx);
   assert.deepEqual(f.reads, [["t2", 0, 128], ["t2", 128, 1]]);
-  assert.equal(f.opened[0].props.agentMessage.text, "b\n" + "x".repeat(127) + "🙂");
+  assert.equal(f.opened[0].props.agentMessage.attachments[0].text, "b\n" + "x".repeat(127) + "🙂");
   assert.deepEqual(f.commands, []);
 });
 
@@ -284,7 +284,7 @@ test("the longest permitted selection fits the draft and the helper menu keeps i
   const { overlay } = JSON.parse(readFileSync(new URL("../mods/loopy-projects/mod.json", import.meta.url)));
   assert.ok(full.length * height + 10 + 9 + 33 <= overlay.height);
   full[0].click();
-  assert.equal(f.opened[0].props.agentMessage.text, "s".repeat(12000));
+  assert.equal(f.opened[0].props.agentMessage.attachments[0].text, "s".repeat(12000));
 });
 
 test("only a single-terminal tab adds Color after Rename, retaining tab-level commands", () => {
