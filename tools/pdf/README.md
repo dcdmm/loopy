@@ -9,4 +9,6 @@
 3. 更新引擎时，同步核对 `build.py` 的上游校验值、`render_windows.go` 的 DLL 校验值、`NOTICE` 中的版本和 `install.py` 的 `PDF_ARCHIVE_SHA256`。构建工具版本变化也可能改变压缩包校验值。
 4. 运行 `python3 -B -m unittest discover -s tests -p test_pdf_install.py` 和 `node --test tests/pdf-preview.test.mjs`。Windows 下会使用真实渲染程序。WSL 下可在 Python 测试命令前加 `LOOPY_TEST_WSL_PDF=1` 启用 Windows 互操作测试。
 
-辅助程序只在请求期间运行。Windows 原生模式用 `--snapshot` 获取源文件版本或复制文件，WSL 模式在 Linux 端完成这一步。PDFium 只读取预览目录中的副本。图片直接写入该目录，标准输出只传递文件版本、页数或像素尺寸。
+辅助程序只在请求期间运行。`--open` 读取页数并渲染起始页，`--thumbs` 每次最多处理 6 张可见缩略图。Windows 原生模式在打开时一并检查版本并复制文件，单独检查版本或恢复副本时使用 `--snapshot`。WSL 模式在 Linux 端检查并复制文件。PDFium 只读取预览目录中的副本。图片直接写入该目录，标准输出只传递文件版本、页数、页码或像素尺寸。
+
+关闭本地 PDF 标签时，编辑器删除 PDF 副本。已生成的页面图片与普通图片共享 32 MiB 的闲置预览缓存，按解码后的像素大小估算占用。再次打开时会核对文件版本，手动刷新会跳过缓存。

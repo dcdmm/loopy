@@ -20,6 +20,7 @@ import (
 // PDFium 161.0.8218.0, Windows x64, without V8 or XFA.
 const dllHash = "11d98455fb929224ae006ee7ff4166acd8e251a76bd258938e8baf8a4458d710"
 const maxBytes = 50 << 20
+const maxThumbs = 6
 
 // Native Windows only. Check a version or make a bounded, exclusive copy.
 // Use the same UTC ticks as the editor's PowerShell file check.
@@ -37,7 +38,10 @@ func snapshot(args []string) int {
 		return 10
 	}
 	if len(args) == 2 {
-		if info.Size() > maxBytes || filepath.Base(args[1]) != "file.pdf" {
+		if info.Size() > maxBytes {
+			return 19
+		}
+		if filepath.Base(args[1]) != "file.pdf" {
 			return 10
 		}
 		out, err := os.OpenFile(args[1], os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -129,15 +133,50 @@ func render(dll *syscall.DLL, doc, index uintptr, edge int, output string) error
 	return nil
 }
 
-// loopy-pdf.exe --snapshot input.pdf [staged.pdf]
+func validOutput(source, output string) bool {
+	return filepath.Dir(source) == filepath.Dir(output) && filepath.Ext(output) == ".png"
+}
+
+// loopy-pdf.exe --snapshot input.pdf [file.pdf]
+// loopy-pdf.exe --open file.pdf requested-page output.png [input.pdf]
+// loopy-pdf.exe --thumbs file.pdf page output.png [page output.png ...]
 // loopy-pdf.exe staged.pdf [one-based-page long-edge output.png]
 // Stdout carries only metadata, never image bytes.
 func run(args []string) int {
 	if (len(args) == 2 || len(args) == 3) && args[0] == "--snapshot" {
 		return snapshot(args[1:])
 	}
-	if len(args) != 1 && len(args) != 4 {
+	if len(args) == 0 {
 		return 2
+	}
+	mode := args[0]
+	var page int
+	var err error
+	switch mode {
+	case "--open":
+		if (len(args) != 4 && len(args) != 5) || !validOutput(args[1], args[3]) {
+			return 2
+		}
+		page, err = strconv.Atoi(args[2])
+		if err != nil || page < 1 {
+			return 2
+		}
+		if len(args) == 5 {
+			// Only native Windows supplies the original. WSL has already staged it.
+			if code := snapshot([]string{args[4], args[1]}); code != 0 {
+				return code
+			}
+		}
+		args = args[1:4]
+	case "--thumbs":
+		if len(args) < 4 || len(args) > 2+2*maxThumbs || len(args)%2 != 0 {
+			return 2
+		}
+		args = args[1:]
+	default:
+		if len(args) != 1 && len(args) != 4 {
+			return 2
+		}
 	}
 	info, err := os.Stat(args[0])
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxBytes {
@@ -171,13 +210,39 @@ func run(args []string) int {
 		fmt.Println(count)
 		return 0
 	}
-	page, err := strconv.Atoi(args[1])
-	edge, sizeErr := strconv.Atoi(args[2])
-	if err != nil || page < 1 || page > int(count) || sizeErr != nil || edge < 1 || edge > 1800 ||
-		filepath.Dir(args[0]) != filepath.Dir(args[3]) || filepath.Ext(args[3]) != ".png" {
-		return 2
+	if mode == "--thumbs" {
+		pages := make([]int, 0, maxThumbs)
+		for i := 1; i < len(args); i += 2 {
+			page, err := strconv.Atoi(args[i])
+			if err != nil || page < 1 || page > int(count) || !validOutput(args[0], args[i+1]) {
+				return 2
+			}
+			pages = append(pages, page)
+		}
+		for i, page := range pages {
+			// Keep each result in its slot, even if an individual page is damaged.
+			if err := render(dll, doc, uintptr(page-1), 160, args[2*i+2]); err != nil {
+				fmt.Println(0, 0)
+			}
+		}
+		return 0
 	}
-	if err := render(dll, doc, uintptr(page-1), edge, args[3]); err != nil {
+	edge, output := 1800, args[2]
+	if mode == "--open" {
+		page = min(page, int(count))
+		fmt.Print(count, " ", page, " ")
+	} else {
+		page, err = strconv.Atoi(args[1])
+		if err != nil || page < 1 || page > int(count) {
+			return 2
+		}
+		edge, err = strconv.Atoi(args[2])
+		output = args[3]
+		if err != nil || edge < 1 || edge > 1800 || !validOutput(args[0], output) {
+			return 2
+		}
+	}
+	if err := render(dll, doc, uintptr(page-1), edge, output); err != nil {
 		return 14
 	}
 	return 0

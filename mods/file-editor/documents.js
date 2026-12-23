@@ -44,43 +44,102 @@ async function pdfiumTool() {
   const expected = files?.[name];
   if (!/^[a-f0-9]{64}$/.test(expected)) return null;
   const path = hostPath(appHome() + "/" + name);
-  const tool = wsl() ? await guestPath(path) : path;
   // Hash outside the UI runtime. The helper verifies its adjacent DLL before loading.
-  const output = wsl()
-    ? await run("sh", ["-c", 'sha256sum < "$1"', "loopy-pdf-check", tool], 5000)
-    : await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-      "(Get-FileHash -Algorithm SHA256 -LiteralPath '" + tool.replace(/['‘’‚‛]/g, "$&$&") + "').Hash"], 5000);
-  if (output.trim().split(/\s+/)[0].toLowerCase() !== expected) return null;
+  let tool = path;
+  if (wsl()) {
+    const check = `set -e
+tool=$(wslpath -u "$1")
+hash=$(sha256sum < "$tool")
+[ "\${hash%% *}" = "$2" ] || exit 1
+printf '%s' "$tool"`;
+    tool = await run("sh", ["-c", check, "loopy-pdf-check", path, expected], 5000);
+    if (!tool.startsWith("/")) return null;
+  } else {
+    // Avoid starting PowerShell on the first open. Only the digest line is
+    // language-independent. Some Windows installations disable certutil.
+    const output = await run("certutil.exe", ["-hashfile", tool, "SHA256"], 5000).catch(() => "");
+    const hash = output.match(/^[a-f0-9]{64}$/im)?.[0] ?? (await run("powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command",
+       "(Get-FileHash -Algorithm SHA256 -LiteralPath '" + tool.replace(/['‘’‚‛]/g, "$&$&") + "').Hash"], 5000)).trim();
+    if (hash.toLowerCase() !== expected) return null;
+  }
   found.set(key, tool);
   return tool;
 }
 
-// Use the same verified program for native version checks. There is no DLL
-// load in snapshot mode, including for periodic checks of an open PDF.
-export async function nativePdfSnapshot(path, destination) {
+// Periodic checks of an open PDF don't load the DLL or copy the file.
+export async function nativePdfSnapshot(path) {
   const tool = await pdfiumTool().catch(() => null);
   if (!tool) return undefined;
-  const args = ["--snapshot", hostPath(path)];
-  if (destination) args.push(hostPath(destination));
-  const r = await exec(tool, args, { timeout: 10000 }).catch(() => null);
+  const r = await exec(tool, ["--snapshot", hostPath(path)], { timeout: 10000 }).catch(() => null);
   if (!r) return undefined;
   if (r.code === 20) return null;
-  if (r.code === 17) throw new Error("The file changed while copying. Try again.");
-  // A rejected bounded copy must not be replayed as an unbounded Copy-Item.
-  if (r.code === 10) throw new Error("Could not read the PDF or create its preview copy");
+  if (r.code === 10) throw new Error("Could not read the PDF");
   const key = r.stdout.trim();
   if (r.code !== 0 || !/^\d+ \d+$/.test(key)) return undefined;
   return { key, size: Number(key.split(" ")[0]) };
+}
+
+const openArgs = (source, page) => ["--open", hostPath(source), String(Math.max(1, page)), hostPath(source + ".png")];
+
+// The original WSL filename stays in Linux. The stamp on the first line
+// confirms the copy completed even if the renderer then rejects the PDF.
+const WSL_PDF = `
+set -eC
+[ -f "$1" ] || exit 20
+key=$(file_stamp "$1")
+[ -z "$3" ] || [ "$key" = "$3" ] || exit 17
+size=\${key%% *}
+[ "$size" -le "$4" ] || exit 19
+dest=$(wslpath -u "$2")
+head -c "$((size + 1))" -- "$1" > "$dest"
+[ "$(stat -c %s -- "$dest")" = "$size" ] && [ "$(file_stamp "$1")" = "$key" ] || exit 17
+printf '%s\\n' "$key"
+if [ -n "$5" ]; then
+  shift 4
+  exec "$@"
+fi`;
+
+// Combine the initial version check, bounded copy, page count and first
+// render in a single Core request after verifying the tool. A null page
+// only restores the private copy when reopening a cached preview.
+export async function openLocalPdf(path, source, info, page = 1, fileStamp, limit) {
+  const tool = await pdfiumTool().catch(() => null);
+  const render = tool && page !== null;
+  let r;
+  if (path.startsWith("/")) {
+    const command = render ? [tool, ...openArgs(source, page)] : [""];
+    r = await exec("sh", ["-c", fileStamp + WSL_PDF, "loopy-pdf-copy", path, hostPath(source),
+      info?.key ?? "", String(limit), ...command], { timeout: 25000 });
+  } else {
+    if (!tool) return null;
+    const args = render ? [...openArgs(source, page), hostPath(path)] : ["--snapshot", hostPath(path), hostPath(source)];
+    r = await exec(tool, args, { timeout: 25000 });
+  }
+  if (r.code === 20) throw new Error("This file is no longer there");
+  if (r.code === 17) throw new Error("The file changed while copying. Try again.");
+  if (r.code === 19) throw new Error("This file exceeds the 50 MiB preview limit");
+  const [key, ...output] = r.stdout.trim().split(/\r?\n/);
+  const size = Number(key.split(" ")[0]);
+  // Never replay a rejected bounded copy as an unbounded Copy-Item.
+  if (!/^\d+ .+/.test(key) || !Number.isSafeInteger(size) || size > limit || (!render && r.code !== 0))
+    throw new Error("Could not read the PDF or create its preview copy");
+  if (info && info.key !== key) throw new Error("The file changed while copying. Try again.");
+  return { info: { key, size }, tool, code: r.code, stdout: output.join("\n") };
+}
+
+function dimensions(output, edge) {
+  const [width, height, extra] = output.trim().split(/\s+/).map(Number);
+  if (extra !== undefined || !Number.isInteger(width) || !Number.isInteger(height) || Math.min(width, height) < 1 ||
+      Math.max(width, height) !== edge) throw new Error("Invalid PDF page dimensions");
+  return { width, height };
 }
 
 export async function renderPage(media, page, prefix, edge) {
   const n = String(page), size = String(edge);
   if (media.renderer === "pdfium") {
     const result = await run(media.tool, [hostPath(media.source), n, size, hostPath(prefix + ".png")]);
-    const [width, height, extra] = result.trim().split(/\s+/).map(Number);
-    if (extra !== undefined || !Number.isInteger(width) || !Number.isInteger(height) || Math.min(width, height) < 1 ||
-        Math.max(width, height) !== edge) throw new Error("Invalid PDF page dimensions");
-    return { width, height };
+    return dimensions(result, edge);
   }
   if (media.guestDir) prefix = media.guestDir + prefix.slice(media.dir.length);
   if (media.renderer === "mutool") {
@@ -90,18 +149,29 @@ export async function renderPage(media, page, prefix, edge) {
   }
 }
 
-async function paged(source, start) {
+export async function renderThumbnails(media, items) {
+  const args = items.flatMap(({ page, file }) => [String(page), hostPath(file)]);
+  const output = await run(media.tool, ["--thumbs", hostPath(media.source), ...args]);
+  const lines = output.trim().split(/\r?\n/);
+  if (lines.length !== items.length) throw new Error("Incomplete thumbnail batch");
+  return lines.map(line => line === "0 0" ? null : dimensions(line, 160));
+}
+
+async function paged(source, start, requested = 1, opened) {
   let message = "Cannot preview this PDF. Open it externally.";
   if (app()?.platform === "windows") {
     try {
-      const tool = await pdfiumTool();
+      const tool = opened ? opened.tool : await pdfiumTool();
       if (tool) {
-        const r = await exec(tool, [hostPath(source)], { timeout: 15000 });
+        const r = opened ?? await exec(tool, openArgs(source, requested), { timeout: 15000 });
         if (r.code === 12) message = "This PDF is protected. Open it externally to unlock it.";
         if (r.code === 13) message = "Cannot read this PDF. The file may be damaged.";
-        const pages = Number(r.stdout.trim());
-        if (r.code === 0 && Number.isSafeInteger(pages) && pages > 0)
-          return await start({ source, renderer: "pdfium", tool, pages });
+        const [count, actual, ...size] = r.stdout.trim().split(/\s+/);
+        const pages = Number(count), page = Number(actual);
+        if (r.code === 0 && Number.isSafeInteger(pages) && pages > 0 && page === Math.max(1, Math.min(requested, pages))) {
+          const first = { page, file: source + ".png", ...dimensions(size.join(" "), 1800) };
+          return await start({ source, renderer: "pdfium", tool, pages, first });
+        }
       }
     } catch { /* the helper or first page failed, try an installed renderer */ }
   }
@@ -180,12 +250,12 @@ async function workbook(dir, source, stamp) {
   throw new Error("Cannot read this workbook. Install python-calamine or LibreOffice, or open it externally.");
 }
 
-export async function documentPreview(kind, dir, source, start, stamp) {
-  if (kind === "pdf") return paged(source, start);
+export async function documentPreview(kind, dir, source, start, stamp, page, opened) {
+  if (kind === "pdf") return paged(source, start, page, opened);
   if (kind === "sheet") return workbook(dir, source, stamp);
   try {
     await office(dir, source, false);
-    return await paged(dir + "/file.pdf", start);
+    return await paged(dir + "/file.pdf", start, page);
   } catch { /* text is still useful when conversion or page rendering is unavailable */ }
   if (app()?.platform === "macos" && /\.(docx?|rtf|odt)$/.test(source)) {
     try {

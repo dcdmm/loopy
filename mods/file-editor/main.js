@@ -706,9 +706,9 @@ export default class FileEditor extends View {
     cx.spawn(async cx => {
       let result;
       try {
-        // A first local image can check its version and render in one process.
+        // Local images and PDFs can check their version while rendering.
         // Polls still use the cheap version check and reuse an unchanged asset.
-        if (kind === "image" && !on && (force || (!old && !d.previewFailed)) && app()?.platform === "windows") {
+        if ((kind === "image" || kind === "pdf") && !on && (force || (!old && !d.previewFailed)) && app()?.platform === "windows") {
           result = await previews.readMedia(path, on, kind, undefined, null, d.page, force);
         } else if (binary) {
           const info = await previews.stamp(path, on);
@@ -1266,7 +1266,7 @@ export default class FileEditor extends View {
     if (!d.of || !source.preview) this.clearMarkdown(source);
     d.state?.release();
     d.csvScroll?.release();
-    if (d.media?.cacheKey && !d.mediaError) previews.releaseMedia(d.media);
+    if (d.media?.cacheKey && !d.mediaError && !(d.kind === "pdf" && d.previewJob)) previews.releaseMedia(d.media);
     else previews.discard(d.media?.dir);
   }
 

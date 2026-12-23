@@ -40,12 +40,12 @@ export class ImageCache {
     return this.remove(key);
   }
 
-  put(media) {
+  put(media, bytes) {
     const { cacheKey, dir, file, displayWidth, displayHeight } = media;
-    const bytes = Math.max(displayWidth * displayHeight * 4, media.info?.size ?? 0);
+    if (bytes === undefined && displayWidth > 0 && displayHeight > 0)
+      bytes = Math.max(displayWidth * displayHeight * 4, media.info?.size ?? 0);
     // Reject an oversized preview before it can evict usable entries.
-    if (!dir || !file || !cacheKey || !(displayWidth > 0 && displayHeight > 0) ||
-        !Number.isSafeInteger(bytes) || bytes > this.maxBytes) {
+    if (!dir || !file || !cacheKey || !Number.isSafeInteger(bytes) || bytes < 1 || bytes > this.maxBytes) {
       this.cleanup(dir);
       return;
     }

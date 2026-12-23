@@ -6,7 +6,7 @@ import { appHome, exec, home, settings, window as app } from "herdr";
 import { sh } from "./sh.js";
 import { hostPath, nativeSnapshot, windowsImage } from "./windows-image.js";
 import { ImageCache } from "./image-cache.js";
-import { documentPreview, renderPage, forgetTools, nativePdfSnapshot } from "./documents.js";
+import { documentPreview, renderPage, renderThumbnails, forgetTools, nativePdfSnapshot, openLocalPdf } from "./documents.js";
 import { exists, mkdir, readdir, rmdir, unlink, writeFile } from "fs/promises";
 
 const MAX_BYTES = 50 * 1024 * 1024;
@@ -197,28 +197,6 @@ export function prune() {
 // keeping binary bytes out of Herdr's text API.
 async function stage(path, on, info, destination) {
   if (info.size > MAX_BYTES) throw new Error("This file exceeds the 50 MiB preview limit");
-  if (windows() && !on && format(path) === "pdf") {
-    if (path.startsWith("/")) {
-      // Keep the original filename entirely on Linux. Check both ends of
-      // the copy in one call, including paths Windows cannot represent.
-      const copy = FILE_STAMP + `
-set -e
-dest=$(wslpath -u "$2")
-[ "$(file_stamp "$1")" = "$3" ] || exit 17
-head -c "$4" -- "$1" > "$dest"
-[ "$(stat -c %s -- "$dest")" = "$5" ] && [ "$(file_stamp "$1")" = "$3" ] || exit 17`;
-      const r = await exec("sh", ["-c", copy, "loopy-pdf-copy", path, hostPath(destination), info.key,
-        String(info.size + 1), String(info.size)], { timeout: 10000 });
-      if (r.code === 17) throw new Error("The file changed while copying. Try again.");
-      if (r.code !== 0) throw new Error("Could not copy the PDF to the preview cache");
-      return;
-    }
-    const copy = await nativePdfSnapshot(path, destination);
-    if (copy !== undefined) {
-      if (copy?.key !== info.key) throw new Error("The file changed while copying. Try again.");
-      return;
-    }
-  }
   const script = `set -e
 if [ -z "$1" ]; then
   exec head -c "$4" "$2" > "$3"
@@ -242,8 +220,16 @@ function asset(path) { return path.slice(appHome().length + 1); }
 let idle;
 const imageCache = () => idle ??= new ImageCache(discard);
 
-export function releaseMedia(media) {
-  imageCache().put(media);
+export async function releaseMedia(media) {
+  if (media.kind !== "pdf") return imageCache().put(media);
+  // Keep only finished PNGs, never the PDF itself or a running renderer.
+  // Charge every page and thumbnail to the existing shared image budget.
+  const tiles = [...media.cache.values()];
+  if (!media.cache.get(1)?.asset || tiles.some(tile => !tile.asset)) return discard(media.dir);
+  try { await unlink(media.source); }
+  catch { return discard(media.dir); }
+  const bytes = tiles.reduce((sum, tile) => sum + tile.width * tile.height * 4, 0);
+  imageCache().put(media, bytes);
 }
 
 function sameVersion(media, info) {
@@ -252,14 +238,24 @@ function sameVersion(media, info) {
 
 export async function readMedia(path, on, kind, info, previous, page, force = false) {
   const localImage = kind === "image" && !on && windows();
-  const cacheKey = localImage && JSON.stringify([settings()?.wsl || "", path]);
-  if (force && localImage) imageCache().drop(cacheKey);
-  if (localImage && !force && !previous) {
+  const localPdf = kind === "pdf" && !on && windows();
+  const cacheKey = (localImage || localPdf) && JSON.stringify([settings()?.wsl || "", path]);
+  if (force && cacheKey) imageCache().drop(cacheKey);
+  if (cacheKey && !force && !previous) {
     const cached = imageCache().take(cacheKey);
     if (cached) {
       try {
-        if (info === undefined) info = await stamp(path, on);
-        if (sameVersion(cached, info) && await exists(cached.file)) return cached;
+        if (localImage) {
+          if (info === undefined) info = await stamp(path, on);
+          if (sameVersion(cached, info) && await exists(cached.file)) return cached;
+        } else if (info === undefined || sameVersion(cached, info)) {
+          const files = new Set(await readdir(cached.dir).catch(() => []));
+          if ([...cached.cache.values()].every(tile => files.has(tile.file.slice(cached.dir.length + 1)))) {
+            const copy = await openLocalPdf(path, cached.source, info, null, FILE_STAMP, MAX_BYTES);
+            if (copy?.tool === cached.tool && sameVersion(cached, copy.info)) return await pdfPage(cached, page);
+            info = copy?.info ?? info;
+          }
+        }
       } catch (error) {
         await discard(cached.dir);
         throw error;
@@ -269,7 +265,7 @@ export async function readMedia(path, on, kind, info, previous, page, force = fa
   }
   // A null stamp means the file disappeared. An omitted stamp on first open
   // lets the Windows reader check the file while it is open for decoding.
-  if (info === null || (!localImage && !info)) throw new Error("This file is no longer there");
+  if (info === null || (!localImage && !localPdf && !info)) throw new Error("This file is no longer there");
   if (format(path) !== kind) throw new Error("The file type changed. Close and reopen it.");
   if (!force && previous && sameVersion(previous, info) && previous.kind === kind && previous.path === path &&
       (!localImage || (previous.cacheKey === cacheKey && await exists(previous.file)))) {
@@ -305,11 +301,20 @@ export async function readMedia(path, on, kind, info, previous, page, force = fa
     }
     const extension = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
     const source = `${dir}/file.${extension}`;
-    await stage(path, on, info, source);
+    const opened = localPdf ? await openLocalPdf(path, source, info, page, FILE_STAMP, MAX_BYTES) : null;
+    if (opened) info = opened.info;
+    else {
+      info ??= await stamp(path, on);
+      if (!info) throw new Error("This file is no longer there");
+      await stage(path, on, info, source);
+    }
     if (kind !== "image") {
-      const base = { dir, key: info.key, kind, path };
-      const result = await documentPreview(kind, dir, source, pdf =>
-        pdfPage({ ...base, ...pdf, cache: new Map() }, page), stamp);
+      const base = { dir, info, key: info.key, kind, path };
+      const result = await documentPreview(kind, dir, source, ({ first, ...pdf }) => {
+        const cache = new Map();
+        if (first) cache.set(first.page, { ...first, asset: asset(first.file) });
+        return pdfPage({ ...base, ...pdf, cache, cacheKey: localPdf && pdf.renderer === "pdfium" && cacheKey }, page);
+      }, stamp, page, opened);
       return { ...base, ...result };
     }
     const renderDir = localImage && path.startsWith("/")
@@ -371,10 +376,31 @@ async function pdfPage(media, requested = 1) {
 
 // A revision owns one cache. The scrolling frame and page buttons share renders.
 let serial = 0;
+function thumbnailBatch(media, keys) {
+  const items = keys.map(key => ({ page: -key, file: media.dir + "/page-" + key + "-" + (++serial) + ".png" }));
+  const job = renderThumbnails(media, items).catch(() => []);
+  // Reserve every slot synchronously. A jump may start another queue on
+  // this revision while the renderer is still filling the current strip.
+  items.forEach(({ file }, i) => {
+    const key = keys[i];
+    media.cache.set(key, job.then(sizes => {
+      const result = sizes[i] ? { file, asset: asset(file), ...sizes[i] } : { failed: true };
+      if (!sizes[i]) removePage(file);
+      media.cache.set(key, result);
+      return result;
+    }));
+  });
+  return media.cache.get(keys[0]);
+}
+
 export async function pageImage(media, page, thumb = false) {
   const key = thumb ? -page : page;
   const cache = media.cache;
   if (cache.has(key)) return cache.get(key);
+  if (thumb && media.renderer === "pdfium") {
+    const more = media.wanted.filter(k => k < 0 && k !== key && !cache.has(k)).slice(0, 5);
+    if (more.length) return thumbnailBatch(media, [key, ...more]);
+  }
   const prefix = media.dir + "/page-" + key + "-" + (++serial);
   const file = prefix + ".png";
   const job = (async () => {

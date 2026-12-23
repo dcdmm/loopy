@@ -106,8 +106,39 @@ class PdfInstallTests(HerdrProfile):
         invoke(host(source), "2", "1800", host(image), code=2)
         invoke(host(source), "1", "99999", host(image), code=2)
         self.assertFalse(image.exists())
+
+        # The native open stages, counts and renders in one process. A
+        # request for a removed page clamps to the new end of the document.
+        source.unlink()
+        opened = invoke("--open", host(source), "20", host(image), host(original))
+        self.assertEqual(opened.splitlines(), [before, "1 1 1800 900"])
+        self.assertEqual(source.read_bytes(), pdf)
+        native_page = image.read_bytes()
+        self.assertEqual(struct.unpack(">II", native_page[16:24]), (1800, 900))
+        invoke("--open", host(source), "1", host(image), host(original), code=10)
+        image.unlink()
+        self.assertEqual(invoke("--open", host(source), "1", host(image)), "1 1 1800 900")
+        self.assertEqual(image.read_bytes(), native_page)
+
+        # A failed slot in a batch must not overwrite an existing file or
+        # prevent the next thumbnail from being produced.
+        thumb = folder / "thumb.png"
+        batch = invoke("--thumbs", host(source), "1", host(image), "1", host(thumb))
+        self.assertEqual(batch.splitlines(), ["0 0", "160 80"])
+        self.assertEqual(image.read_bytes(), native_page)
+        self.assertEqual(struct.unpack(">II", thumb.read_bytes()[16:24]), (160, 80))
+        invoke("--thumbs", host(source), *(["1", host(thumb)] * 7), code=2)
+        invoke("--thumbs", host(source), "1", host(original), code=2)
+        invoke("--open", host(source), "1", host(folder.parent / "other.png"), code=2)
+        self.assertFalse((folder.parent / "other.png").exists())
+        with (folder / "oversize.pdf").open("wb") as large:
+            large.truncate((50 << 20) + 1)
+        source.unlink()
+        invoke("--open", host(source), "1", host(image), host(folder / "oversize.pdf"), code=19)
+        self.assertFalse(source.exists())
         source.write_bytes(b"invalid")
         invoke(host(source), code=13)
+        invoke("--open", host(source), "1", host(image), code=13)
         self.dll.write_bytes(b"invalid")
         invoke(host(source), code=11)
         self.assertEqual(original.read_bytes(), pdf)
