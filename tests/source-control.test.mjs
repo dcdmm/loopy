@@ -55,6 +55,37 @@ function fixture(t) {
 
 const wslWarning = "wsl: 检测到 localhost 代理配置，但未镜像到 WSL。 NAT 模式下的 WSL 不支持 localhost 代理。\r\n";
 
+test("commit hover reads the full message and first-parent counts, reusing selected files", async t => {
+  const { init, cmd, put } = fixture(t);
+  const calls = [];
+  const read = async args => {
+    calls.push(args);
+    return { code: 0, stdout: cmd(...git.READ, ...args) };
+  };
+  const root = await init();
+  await assert.rejects(git.commitInfo(read, "--output=bad"), /Invalid commit/);
+  assert.equal(calls.length, 0);
+  const first = await git.commitInfo(read, root);
+  assert.deepEqual([first.files, first.add, first.del], [1, 1, 0]);
+  const body = "   代码示例\n\n" + "完整内容".repeat(350) + "\n\nReviewed-by: Test";
+  cmd("checkout", "-qb", "topic");
+  put("file.txt", "new\nline\n");
+  cmd("commit", "-qam", "多行说明", "-m", body, "--author=林 <lin@example.invalid>");
+  const info = await git.commitInfo(read, cmd("rev-parse", "HEAD").trim(), [{ add: 2, del: 1 }]);
+  assert.equal(info.message, "多行说明\n\n" + body);
+  assert.equal(info.author, "林");
+  assert.equal(info.email, "lin@example.invalid");
+  assert.equal(info.committer, "Test");
+  assert.match(info.date, /^\d{4}-\d\d-\d\dT/);
+  assert.deepEqual([info.files, info.add, info.del], [1, 2, 1]);
+  assert.ok(calls.at(-1).includes("--no-patch"));
+  cmd("checkout", "-q", "main");
+  cmd("merge", "--no-ff", "-qm", "Merge topic", "topic");
+  const merge = await git.commitInfo(read, cmd("rev-parse", "HEAD").trim());
+  assert.deepEqual([merge.files, merge.add, merge.del], [1, 2, 1]);
+  assert.equal(calls.length, 3);
+});
+
 test("WSL startup messages don't hide an ordinary folder or a real Git error", async t => {
   const { root, ok } = fixture(t);
   const { probe } = functionsFrom(src("git-guard"), { sh: async (...args) => {

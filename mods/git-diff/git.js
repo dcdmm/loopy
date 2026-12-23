@@ -43,6 +43,22 @@ export function parseLog(text) {
   return out;
 }
 
+// Leave full messages out of the paged log. The graph already has the first
+// parent's file counts for a selected commit, so it can skip the diff here.
+export async function commitInfo(read, sha, files) {
+  if (!oid(sha)) throw new Error("Invalid commit ID.");
+  const stats = files ? ["--no-patch"] : ["--numstat", "--root", "--diff-merges=first-parent",
+    "--no-ext-diff", "--no-textconv", "--no-renames"];
+  const result = await read(["show", "--no-color", "--no-notes", "--no-show-signature", "-z",
+    "--format=%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%B", ...stats, sha, "--"]);
+  const [author, email, date, committer, address, committed, message, ...changes] = result.stdout.split(RECORD);
+  if (result.code || message == null) throw new Error("Could not read this commit.");
+  const counts = files ?? Object.values(parseNumstat(changes.join(RECORD)));
+  return { author, email, date, committer, address, committed, message: message.trimEnd(),
+    files: counts.length, add: counts.reduce((n, f) => n + (f.add || 0), 0),
+    del: counts.reduce((n, f) => n + (f.del || 0), 0) };
+}
+
 export const refArgs = ["for-each-ref", "--format=%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream:short)%1f%(upstream:track)%1f%(creatordate:unix)%1f%(upstream:remotename)%1f%(upstream:remoteref)%1f%(if)%(worktreepath)%(then)Y%(end)%1f%(subject)%00",
   "refs/heads", "refs/remotes", "refs/tags"];
 

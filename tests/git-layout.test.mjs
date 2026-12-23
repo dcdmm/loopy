@@ -10,11 +10,12 @@ const src = name => new URL("../mods/git-diff/" + name + ".js", import.meta.url)
 const { hasSidebarList, SIDEBAR_LIST } = functionsFrom(src("navigation"), {}, ["hasSidebarList", "SIDEBAR_LIST"]);
 const { graphLayout } = functionsFrom(src("graph-view"), { DISPLAY_LANES: 48 }, ["graphLayout"]);
 
-function fixture() {
+function fixture({ zoom = 1, exec } = {}) {
   const nodes = new Map(), labels = [], textNodes = new Map(), data = new Map(), requests = [];
   const { cx, settle } = events();
   cx.stop_propagation = () => {};
   const rendered = new WeakMap();
+  let virtual = false;
   function element() {
     const node = { children: [] };
     const el = new Proxy(node, { get: (_, method) => (value, fn) => {
@@ -29,18 +30,31 @@ function fixture() {
       if (method === "truncate") node.truncated = true;
       if (["h", "w", "left", "max_w", "tooltip", "text_ellipsis_middle", "text_ellipsis_start"].includes(method))
         node[method] = value ?? true;
-      if (method === "on_click" || method === "on_hover") node[method] = value;
+      if (method === "overflow_y_scrollbar") node.scrollable = true;
+      if (method.startsWith("on_")) {
+        assert.ok(!virtual, "no " + method + " handler in a virtual row");
+        node[method] = value;
+      }
       return el;
     } });
     rendered.set(el, node);
     return el;
   }
   const elements = { div: element, h_flex: element, v_flex: element, svg: element, image: element };
+  const settings = () => ({ zoom });
+  const { CommitCards } = functionsFrom(src("commit-card"), {
+    ...elements, ...git, settings, HoverCard: { new: id => element().id(id) },
+  }, ["CommitCards"]);
+  const graphHost = { CommitCards, Scrollbar: { vertical: element }, v_virtual_list(id, count, height, key, rows) {
+    virtual = true;
+    try { return element().id(id).children(rows({ start: 0, end: count })); }
+    finally { virtual = false; }
+  } };
   const fileRows = functionsFrom(src("file-row"), elements, ["fileLabel", "lineCounts"]);
   const panel = view(src("source-control"), {
-    ...elements, ...workflow, ...fileRows, git, SIDEBAR_LIST, checking: () => false, settings: () => ({}),
+    ...elements, ...workflow, ...fileRows, ...graphHost, git, SIDEBAR_LIST, checking: () => false, settings, exec,
     shared: key => data.get(key), setShared: (key, value) => data.set(key, value),
-    fileIcon: () => null, isLight: () => false, Scrollbar: { vertical: element },
+    fileIcon: () => null, isLight: () => false,
     Textarea: { new: element }, Input: { new: element },
   });
   const cwd = "/repo";
@@ -60,7 +74,7 @@ function fixture() {
     panel.head({});
     panel.work({});
   };
-  return { panel, nodes, labels, textNodes, fileRows, data, requests, draw, settle, cx, elements };
+  return { panel, nodes, labels, textNodes, fileRows, data, requests, draw, settle, cx, elements, graphHost };
 }
 
 test("sidebar file labels stay readable beside hover actions without resizing the review list", () => {
@@ -204,6 +218,116 @@ test("only a visible, unfiltered working tree from the same checkout replaces th
   panel.view = "graph";
   await publish();
   assert.equal(matches(), false);
+});
+
+test("Graph keeps a single summary line and reads only the hovered commit, even at a zoom", async () => {
+  const sha = "a".repeat(40), parent = "b".repeat(40), reads = [];
+  const message = "标题\n\n" + "Long message ".repeat(150) + "end";
+  const { panel, nodes, labels, requests, cx, settle } = fixture({ zoom: 2, exec: async (_, args) => {
+    reads.push(args.at(-2));
+    return { code: 0, stdout: ["Alice", "a@example.org", "2026-12-22T12:01:00+08:00", "Bob", "b@example.org",
+      "2026-12-22T12:10:00+08:00", message, "\n4\t2\tguide.md", ""].join("\0") };
+  } });
+  let timer, offset = 0;
+  cx.timer.after = (_, fn) => { timer = fn; return { cancel() { timer = null; } }; };
+  const fire = async () => { const fn = timer; timer = null; fn?.(cx); await settle(); };
+  panel.view = "graph";
+  panel.scroll = { offset: () => ({ y: offset }), viewport_size: () => ({ width: 280, height: 52 }), content_size: () => ({ height: 78 }) };
+  panel.commits = [{ sha: "WORK", parents: [sha] }, { sha, parents: [parent], subject: "A long subject", author: "A" },
+    { sha: parent, parents: [], subject: "标题", author: "Alice" }];
+  panel.rows = panel.commits.map(() => ({ lane: 0, color: 1, lines: [] }));
+  panel.pills.set(parent, [{ kind: "tag", name: "v1" }]);
+  panel.index.set(sha, 1);
+  panel.sel = { kind: "commit", sha };
+  panel.details.set(sha, { files: [{ path: "file.txt", mark: "M" }] });
+  panel.hub = { runs: { [sha]: { name: "test", state: "fail" } } };
+  panel.graph({});
+  panel.detail({});
+  assert.equal(nodes.get("git-commit-summary").h, 26);
+  assert.ok(nodes.get("git-commit-subject").truncated);
+  assert.ok(!nodes.has("commit-row-WORK"));
+  nodes.get("git-sha").on_click({}, cx);
+  nodes.get("git-run").on_click({}, cx);
+  assert.deepEqual(requests.map(r => r.op), ["copy", "failure"]);
+  const viewport = nodes.get("git-graph-viewport");
+  const move = y => viewport.on_mouse_move({ local_position: { y } }, cx);
+  move(4);
+  await fire();
+  move(60);
+  viewport.on_hover(false, cx);
+  await fire();
+  assert.deepEqual(reads, []);
+  move(60);
+  viewport.on_scroll_wheel({ local_position: { y: 60 } }, cx);
+  offset = 26;
+  await fire();
+  await fire();
+  assert.deepEqual(reads, [parent]);
+  assert.equal(panel.sel.sha, sha);
+  panel.graph({});
+  assert.ok(nodes.get("commit-row-" + parent + "-scroll").scrollable);
+  for (const label of [message.split("\n\n")[1], "Alice <a@example.org>", parent, "v1", "1 file changed", "+4", "−2"])
+    assert.ok(labels.includes(label), label);
+  nodes.get("git-commit-subject").on_hover(true, cx);
+  await fire();
+  move(60);
+  await fire();
+  assert.deepEqual(reads, [parent, sha]);
+});
+
+test("late responses leave the last hover readable when the pointer moves onto the card", async () => {
+  const jobs = [];
+  const { panel, cx, settle, nodes, elements } = fixture({ exec: () => new Promise(resolve => jobs.push(resolve)) });
+  const cards = panel.commitCards(), first = "a".repeat(40), last = "b".repeat(40);
+  let open;
+  cx.timer.after = (_, fn) => { open = () => fn(cx); return { cancel() {} }; };
+  cards.point(first, cx);
+  open();
+  cards.point(last, cx);
+  open();
+  cards.cancel();
+  const result = { code: 0, stdout: ["A", "", "", "A", "", "", "Subject", ""].join("\0") };
+  jobs[1](result);
+  jobs[0](result);
+  await settle();
+  for (const sha of [first, last]) cards.wrap({}, elements.div(), { sha, parents: [], subject: "Subject" }, []);
+  assert.ok(nodes.has("commit-row-" + last + "-scroll"));
+  assert.ok(!nodes.has("commit-row-" + first + "-scroll"));
+});
+
+test("hover accounts for rounded heights deep in history and ignores the pagination row", () => {
+  const { panel, nodes, cx } = fixture({ zoom: 1.3 });
+  const cards = panel.commitCards();
+  const rows = Array.from({ length: 1000 }, (_, i) => ({ sha: String(i).padStart(40, "0") }));
+  const step = 34 / 1.3;
+  const scroll = { offset: () => ({ y: 990 * step }), viewport_size: () => ({ height: 11 * step }),
+    content_size: () => ({ height: 1001 * step }) };
+  cards.viewport(rows, scroll, 26, () => {}, true).id("test");
+  const move = y => nodes.get("test").on_mouse_move({ local_position: { y } }, cx);
+  move(17);
+  assert.equal(cards.pointed, rows[990].sha);
+  move(9 * 34 + 17);
+  assert.equal(cards.pointed, rows[999].sha);
+  move(10 * 34 + 17);
+  assert.equal(cards.pointed, null);
+});
+
+test("the full Git Graph offers the same card from its row and single-line title", () => {
+  const { elements, graphHost, nodes } = fixture();
+  const { GraphView } = functionsFrom(src("graph-view"), { ...elements, ...graphHost, DISPLAY_LANES: 48,
+    VirtualListScrollHandle: { new: () => ({}) } }, ["GraphView"]);
+  const graph = new GraphView({ root: "/repo" }, () => assert.fail("no Git reads while rendering"));
+  const sha = "d".repeat(40);
+  graph.selected = { sha, subject: "title", day: "2026-12-22", author: "Alice", parents: [], refs: [], edges: [], node: 0, color: 1 };
+  graph.rows = [graph.selected];
+  graph.more = false;
+  for (const width of [430, 1200]) {
+    nodes.clear();
+    graph.render({}, { width: () => width, height: () => 650, button: elements.div, paneControls: elements.div });
+    assert.ok(nodes.has("commit-row-" + sha) && nodes.has("commit-title-" + sha));
+    assert.ok(nodes.get("graph-subject").truncated);
+    assert.ok(nodes.has(width < 920 ? "graph-details-bottom" : "graph-details-right"));
+  }
 });
 
 test("opening a Graph file reuses the visible list for that commit and parent only", async () => {

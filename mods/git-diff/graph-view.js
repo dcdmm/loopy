@@ -3,6 +3,7 @@
 import { div, svg, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { fileLabel } from "./file-row.js";
+import { CommitCards } from "./commit-card.js";
 import { parseNumstat } from "./diff.js";
 import { navigate } from "./navigation.js";
 import { tracks, source, parseLog, logArgs, historyPage, PAGE, LIMIT, DISPLAY_LANES } from "./graph.js";
@@ -147,6 +148,7 @@ export default class GraphView {
   command(name, cx, viewer) {
     if (name === "refresh") return this.refresh(cx);
     if (name === "scope") {
+      this.cards?.cancel();
       this.all = !this.all;
       this.page = null;
       this.more = false;
@@ -199,6 +201,8 @@ export default class GraphView {
     const graph = v_flex().size_full().min_h(0).min_w(0).child(top);
     if (this.error || !rows.length) return graph.child(div().p(16).text_color(this.error ? t.ansi1 : t.muted)
       .child(this.error || (this.loading ? "Reading history…" : "No commits in this repository yet.")));
+    const cards = this.cards ??= new CommitCards(this.git,
+      sha => !this.base && !this.parent && this.selected?.sha === sha ? this.files : null, "top_center");
     const summary = h_flex().h(27).flex_none().pl(12).pr(12).gap(8).items_center().bg(t.chrome)
       .border_b(1).border_color(t.border).text_size(11.5).text_color(t.muted)
       .child(div().font_semibold().text_size(12).child("Commits"))
@@ -219,8 +223,8 @@ export default class GraphView {
         }
         const active = selected?.sha === row.sha;
         const refs = row.refs.slice(0, columns.labels);
-        out.push(h_flex().id("graph-commit-" + row.sha).w_full().h(ROW).flex_none().pr(12).gap(8).items_center().cursor_pointer()
-          .tooltip(row.subject).when(active, e => e.bg(t.list_selection ?? t.selected)).when(!active, e => e.hover(s => s.bg(t.hover)))
+        const trigger = h_flex().id("graph-commit-" + row.sha).w_full().h(ROW).flex_none().pr(12).gap(8).items_center().cursor_pointer()
+          .when(active, e => e.bg(t.list_selection ?? t.selected)).when(!active, e => e.hover(s => s.bg(t.hover)))
           .child(lanes(row, t, columns.track, active))
           .when(this.base === row.sha, e => e.child(div().flex_none().text_size(10.5).text_color(t.accent).child("Base")))
           .when(refs.length > 0, e => e.child(h_flex().max_w("32%").min_w(0).gap(4).items_center().overflow_hidden()
@@ -230,7 +234,8 @@ export default class GraphView {
           .when(columns.author > 0, e => e.child(ellipsis(row.author).w(columns.author).flex_none().text_size(12).text_color(t.muted)))
           .when(columns.date > 0, e => e.child(div().w(columns.date).flex_none().text_size(11.5).text_color(active ? t.muted : t.git_secondary ?? t.dim).child(row.day)))
           .when(columns.sha > 0, e => e.child(div().w(columns.sha).flex_none().font_family(t.mono).text_size(11.5)
-            .text_color(active ? t.accent : t.muted).child(row.sha.slice(0, 8)))));
+            .text_color(active ? t.accent : t.muted).child(row.sha.slice(0, 8))));
+        out.push(cards.wrap(t, trigger, row, row.refs));
       }
       return out;
     }).track_scroll(this.scroll).size_full().on_item_click((id, cx) => {
@@ -250,8 +255,8 @@ export default class GraphView {
       });
     });
     const body = (columns.side ? h_flex() : v_flex()).flex_1().min_h(0).min_w(0).items_stretch();
-    body.child(v_flex().flex_1().min_w(0).min_h(0).child(summary).child(div().flex_1().min_h(0).relative()
-      .on_scroll_wheel((_e, cx) => this.nearEnd(cx))
+    body.child(v_flex().flex_1().min_w(0).min_h(0).child(summary).child(cards.viewport(rows, this.scroll, ROW, cx => this.nearEnd(cx), this.more)
+      .id("graph-viewport")
       .child(list).child(Scrollbar.vertical("graph-list").viewport_from_layout().absolute().inset_0())));
     if (selected) body.child(this.inspector(t, viewer, button, columns.side));
     return graph.child(body);
@@ -271,18 +276,11 @@ export default class GraphView {
       .child(button("base", this.base ? "Clear base" : "Set base", null, "Choose two commits to compare", !!this.base))
       .when(!choosing, e => e.child(button("open", compare ? "Compare" : "Open Diff",
         compact || multiple ? null : chrome("git-compare"), "Open these changes (Enter)", true)));
-    const title = ellipsis(selected.subject).id("graph-subject").tooltip(selected.subject).font_semibold().flex_1();
-    const meta = h_flex().min_w(0).gap(6).items_center().text_size(11.5).text_color(t.muted)
-      .child(ellipsis(selected.author).flex_1())
-      .child(div().flex_none().text_color(t.git_secondary ?? t.dim).child(selected.day))
-      .child(copy);
+    const title = ellipsis(selected.subject).id("graph-subject").font_semibold().w_full();
     const details = v_flex().flex_none().min_w(0).px(12).py(7).gap(4).border_t(1).border_color(t.border)
-      .child(h_flex().gap(6).items_center().child(title).when(!side && !compact, e => e.child(actions)))
-      .child(meta)
-      .when(Boolean((side || !compact) && selected.refs.length), e => e.child(h_flex().id("graph-refs").gap(4).min_w(0).overflow_hidden()
-        .tooltip(selected.refs.map(r => r.name).join(" · "))
-        .children(selected.refs.slice(0, 2).map(r => badge(r, t)))
-        .when(selected.refs.length > 2, x => x.child(div().flex_none().text_size(11).text_color(t.dim).child("+" + (selected.refs.length - 2))))))
+      .child(h_flex().h(ROW).min_w(0).gap(6).items_center()
+        .child(div().flex_1().min_w(0).overflow_hidden().child(this.cards.wrap(t, title, selected, selected.refs, true)))
+        .child(copy).when(!side && !compact, e => e.child(actions)))
       .when(Boolean(side || compact), e => e.child(actions));
     const box = v_flex().flex_none().min_h(0).min_w(0).bg(t.chrome);
     if (side) {
@@ -306,7 +304,7 @@ export default class GraphView {
           viewer.take({ ...this.repo, source: this.source(), path: files[Number(key)].path }, cx);
           cx.notify();
         });
-      const limit = side ? Math.min(viewer.height() - 192, viewer.height() * 0.60) : Math.min(130, viewer.height() * 0.24);
+      const limit = side ? viewer.height() - 136 : Math.min(130, viewer.height() * 0.24);
       const height = Math.max(FILE_ROW, Math.min(Math.floor(limit), FILE_ROW * files.length));
       box.child(div().relative().min_h(0).h(height).flex_none()
         .child(fileRows).child(Scrollbar.vertical("graph-files").viewport_from_layout().absolute().inset_0()));

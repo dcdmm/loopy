@@ -19,6 +19,7 @@
 import { div, svg, image, PathBuilder } from "gpui-kit";
 import { fileIcon, followFileIcons, isLight } from "./file-icons.js";
 import { fileLabel, lineCounts } from "./file-row.js";
+import { CommitCards } from "./commit-card.js";
 import { groups, progress, worktrees, selectFiles, byFolder } from "./workflow.js";
 import { confirm, promptFor } from "./git-dialog.js";
 import { NAV, SIDEBAR_LIST, navigate } from "./navigation.js";
@@ -82,18 +83,6 @@ const BUSY_MOST = 135000;
 
 const short = (sha) => sha.slice(0, 7);
 const base = path => path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
-// A commit's message is wrapped for a terminal: its paragraphs are joined again, to wrap at
-// the panel's width. Lists, quotes, trailers and indented lines stay as they are.
-function unwrap(text) {
-  const out = [];
-  for (const line of text.split("\n")) {
-    const last = out[out.length - 1];
-    const own = !line.trim() || /^(\s|[-*+>#]|\d+[.)]\s|[\w-]+: )/.test(line);
-    if (!own && last && last.trim() && !/^([\w-]+: )/.test(last)) out[out.length - 1] = `${last} ${line}`;
-    else out.push(line);
-  }
-  return out.join("\n");
-}
 // How a repository stands, from its status: { branch, changes (files), ahead, behind }.
 const stands = (st) => ({ branch: st.branch, changes: new Set([...st.staged, ...st.unstaged].map((f) => f.path)).size, ahead: st.ahead, behind: st.behind });
 const markColor = (t, mark) => (mark === "A" || mark === "U" ? t.ansi2 : mark === "D" || mark === "!" ? t.ansi1 : t.blocked);
@@ -322,6 +311,7 @@ export default class GitPanel {
   }
 
   close() {
+    this.cards?.cancel();
     this.workChanges?.close();
     for (const watcher of this.watches ?? []) watcher?.cancel?.();
     if (this.pending?.commitDrafts !== undefined) localStorage.setItem("commitDrafts", this.pending.commitDrafts);
@@ -373,6 +363,8 @@ export default class GitPanel {
 
   // Nothing is known about the repository shown: another one is, or none.
   reset() {
+    this.cards?.cancel();
+    this.cards = null;
     this.worktrees = [];
     this.remoteTools = false;
     this.filtering = false;
@@ -558,7 +550,12 @@ export default class GitPanel {
     // `reset()`: that runs for every other folder of the same repository too, and a `cd` in a
     // terminal would empty what was typed. A test window's filter (`given`) comes back.
     const listed = JSON.stringify([on ?? null, at.root]);
-    if (listed !== this.listed) { this.listed = listed; this.filter(this.given ?? ""); }
+    if (listed !== this.listed) {
+      this.cards?.cancel();
+      this.cards = null;
+      this.listed = listed;
+      this.filter(this.given ?? "");
+    }
     this.root = at.root; this.on = on; this.common = at.common; this.state = at.state;
     this.noRepository = false; this.error = null;
     this.showDraft(JSON.stringify([on ?? null, at.root]));
@@ -846,7 +843,7 @@ export default class GitPanel {
     this.pills = pills;
   }
 
-  // A commit's message and files (a stash is a commit too), read once. `base`: the files
+  // A commit's files (a stash is a commit too), read once. `base`: the files
   // that differ between that commit and this one instead, kept under both their names.
   load(sha, stash, base) {
     const key = base ? `${base}..${sha}` : sha;
@@ -864,8 +861,7 @@ export default class GitPanel {
           this.empty ??= (await ask(["hash-object", "-t", "tree", "/dev/null"])).stdout.trim();
           from = this.empty;
         }
-        const [body, names, stats, line] = await Promise.all([
-          base ? null : ask(["show", "-s", "--format=%B", sha]),
+        const [names, stats, line] = await Promise.all([
           ask(["diff", "--name-status", "-z", "--no-renames", from, sha]),
           ask(["diff", "--numstat", "-z", "--no-renames", from, sha]),
           base ? ask(["merge-base", "--is-ancestor", base, sha]) : null,
@@ -876,7 +872,6 @@ export default class GitPanel {
         entry.apart = line?.code === 1;
         const counts = git.parseNumstat(stats.stdout);
         entry.files = git.parseNameStatus(names.stdout).map((f) => ({ ...f, ...(counts[f.path] ?? {}) }));
-        entry.body = body?.stdout.trim() ?? "";
         if (stash) {
           // The files git didn't have yet are in a commit of their own, when there were any.
           const extra = await ask(["rev-parse", "-q", "--verify", `${sha}^3`]);
@@ -1406,7 +1401,7 @@ export default class GitPanel {
 
   setView(view, cx) {
     this.view = view;
-    if (view !== "graph") this.target = null;
+    if (view !== "graph") { this.target = null; this.cards?.cancel(); }
     if (this.root) {
       if (cx) this.readView(cx);
       else this.spawn(cx => { if (this.view === view) this.readView(cx); cx.notify(); });
@@ -1553,11 +1548,17 @@ export default class GitPanel {
     else if (p.current) el.bg(t.accent + "20").text_color(t.accent).font_medium();
     else if (p.kind === "head") el.bg(color + "1c").text_color(t.foreground);
     else el.border_1().border_color(t.border).text_color(t.muted);
-    if (branchPill(p)) el.id(`git-graph-branch-${p.kind}-${p.name}`).tooltip(p.name);
+    if (branchPill(p)) el.id(`git-graph-branch-${p.kind}-${p.name}`);
     if (p.kind === "tag") el.child(svg(ICON("tag")).size(9).flex_none());
     el.child(div().min_w(0).truncate().child(p.name));
     if (p.synced) el.child(svg(ICON("remote")).size(9).flex_none().opacity(0.75));
     return el;
+  }
+
+  commitCards() {
+    const { root, on } = this;
+    return this.cards ??= new CommitCards(args => exec("git", [...git.READ, ...args], { cwd: root, on }),
+      sha => this.details.get(sha)?.files, "left_center");
   }
 
   // `end`: "from" or "to" on the two rows of a comparison.
@@ -1589,7 +1590,7 @@ export default class GitPanel {
       if (wide >= 360) el.child(this.author(c.author, t));
       el.child(div().flex_none().min_w(AGO).flex().justify_end().text_size(FONT.meta).text_color(t.dim).child(git.ago(c.time)));
     }
-    return el;
+    return el.id("git-commit-" + c.sha).cursor_pointer().when(!selected, e => e.hover(s => s.bg(t.hover)));
   }
 
   graph(t) {
@@ -1598,18 +1599,20 @@ export default class GitPanel {
     const commits = this.commits, rows = this.rows, pills = this.pills, n = commits.length, root = this.root, on = this.on;
     const pair = this.pair(), end = (sha) => (!pair ? null : sha === pair.from.sha ? "from" : sha === pair.to.sha ? "to" : null);
     if (!n) return div().flex_1().min_h(0).p(14).text_color(t.dim).child(this.error ?? this.graphError ?? (this.graphRequest || this.loading ? "Reading the repository…" : "No commits yet"));
+    const cards = this.commitCards();
     return v_flex().flex_1().min_h(0)
       // The wheel near the end reads the next page; the "Load more" row is there as well.
-      .child(div().flex_1().min_h(0).relative()
-        .on_scroll_wheel((_e, cx) => { if (this.nearEnd()) this.loadMore(cx); })
+      .child(cards.viewport(commits, this.scroll, ROW, cx => { if (this.nearEnd()) this.loadMore(cx); })
+        .id("git-graph-viewport")
         // A row's click says which row, not which keys were held: the press does, and it
         // comes here first (a row stops nothing). Kept for the click that follows it.
         .on_mouse_down("left", (e) => { this.adding = this.adds(e.modifiers); })
         .child(v_virtual_list("git-panel", n, ROW, (i) => commits[i].sha, (range) => {
           const out = [];
           for (let i = range.start; i < Math.min(n, range.end); i++) {
-            const c = commits[i];
-            out.push(this.graphRow(c, rows[i], pills.get(c.sha) ?? [], t, end(c.sha)));
+            const c = commits[i], refs = pills.get(c.sha) ?? [];
+            const trigger = this.graphRow(c, rows[i], refs, t, end(c.sha));
+            out.push(c.sha === WORK ? trigger : cards.wrap(t, trigger, c, refs));
           }
           return out;
         }).track_scroll(this.scroll).size_full()
@@ -2232,23 +2235,19 @@ export default class GitPanel {
     if (pair) return this.changed(t, `${pair.from.sha}..${pair.to.sha}`, (d) => this.compared(t, pair, d));
     const c = this.commits[this.index.get(s.sha)];
     if (!c) return div();
-    const runInfo = this.hub?.runs?.[c.sha];
-    return this.changed(t, c.sha, (d) => {
-      const body = (d?.body ?? c.subject).split("\n"), rest = unwrap(body.slice(1).join("\n").trim());
-      return v_flex().px(8).pt(4).pb(6).gap(5)
-        .child(div().text_color(t.foreground).font_medium().child(body[0] || c.subject))
-        .when(Boolean(rest), (e) => e.child(div().text_size(FONT.label).text_color(t.muted).child(rest.length > 1200 ? `${rest.slice(0, 1200)}…` : rest)))
-        .child(h_flex().gap(6).items_center().text_size(FONT.meta).text_color(t.dim)
-          .child(div().flex_1().min_w(0).truncate().child(`${c.author} · ${git.when(c.time)}`))
-          .when(Boolean(runInfo), (e) => e.child(h_flex().id("git-run").flex_none().gap(4).items_center().cursor_pointer().hover((x) => x.text_color(t.foreground)).tooltip(`${runInfo?.name} · ${runInfo?.state === "fail" ? "Show failed step" : "Open workflow run"}`)
-            .on_click((_e, cx) => this.ask(runInfo.state === "fail" ? { op: "failure", run: runInfo } : { op: "url", url: runInfo.url }, cx))
-            .child(div().w(6).h(6).rounded(3).bg(checkColor(t, runInfo?.state)))
-            .child(div().child(runInfo?.state === "fail" ? "failed" : runInfo?.state === "running" ? "running" : "passed"))))
-          .child(h_flex().id("git-sha").flex_none().gap(3).items_center().cursor_pointer().hover((x) => x.text_color(t.foreground)).tooltip("Copy the commit ID")
-            .on_click((_e, cx) => this.ask({ op: "copy", text: c.sha }, cx))
-            .child(div().font_family(settings().font_family ?? "JetBrains Mono").child(short(c.sha)))
-            .child(svg(ICON("copy")).size(10))));
-    });
+    const run = this.hub?.runs?.[c.sha];
+    const title = div().id("git-commit-subject").w_full().min_w(0).truncate().font_medium().child(c.subject || "(no subject)");
+    return this.changed(t, c.sha, () => h_flex().id("git-commit-summary").h(ROW).flex_none().px(8).gap(6).items_center()
+      .child(div().flex_1().min_w(0).overflow_hidden().child(this.commitCards().wrap(t, title, c, this.pills.get(c.sha) ?? [], true)))
+      .when(Boolean(run), e => e.child(h_flex().id("git-run").flex_none().size(18).items_center().justify_center()
+        .cursor_pointer().hover(x => x.bg(t.hover)).tooltip(`${run?.name} · ${run?.state} · ${run?.state === "fail" ? "Show failed step" : "Open workflow run"}`)
+        .on_click((_e, cx) => this.ask(run.state === "fail" ? { op: "failure", run } : { op: "url", url: run.url }, cx))
+        .child(div().size(7).rounded(4).bg(checkColor(t, run?.state)))))
+      .child(h_flex().id("git-sha").flex_none().gap(3).items_center().text_size(FONT.meta).text_color(t.dim)
+        .cursor_pointer().hover(x => x.text_color(t.foreground)).tooltip("Copy the commit ID")
+        .on_click((_e, cx) => this.ask({ op: "copy", text: c.sha }, cx))
+        .child(div().font_family(settings().font_family ?? "JetBrains Mono").child(short(c.sha)))
+        .child(svg(ICON("copy")).size(10))));
   }
 
   // Above the files two commits differ by: the two of them, the older one first. A click on

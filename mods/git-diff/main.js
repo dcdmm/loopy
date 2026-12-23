@@ -207,6 +207,7 @@ export default class GitDiff extends View {
 
   async close() {
     if (this.part) return this.part.close?.();
+    this.graph?.cards?.cancel();
     this.workChanges?.close();
     this.watchTurn = null;
     this.watching = null;
@@ -232,6 +233,7 @@ export default class GitDiff extends View {
   // A request from the Git panel, or the one kept from last time.
   take(o, cx) {
     if (o.source.kind === "graph") return this.showGraph(o, cx);
+    this.graph?.cards?.cancel();
     this.graphOpen = false;
     const same = o.source.kind !== "branch" && this.req && this.req.root === o.root && (this.req.on ?? null) === (o.on ?? null) && sourceKey(this.req.source) === sourceKey(o.source);
     // The way back from a file's history is what the pane showed before it.
@@ -258,6 +260,7 @@ export default class GitDiff extends View {
   showGraph(repo, cx) {
     const { root, on = null } = repo;
     if (this.graph?.repo.root !== root || this.graph?.repo.on !== on) {
+      this.graph?.cards?.cancel();
       const target = { root, on };
       this.graph = new GraphView(target, args => this.gitOf(target, args));
     }
@@ -959,6 +962,7 @@ export default class GitDiff extends View {
       if (this.graphOpen) {
         const repo = this.graph.repo;
         if (this.req?.root === repo.root && this.req.on === repo.on) {
+          this.graph.cards?.cancel();
           this.graphOpen = false;
           this.remember("last", JSON.stringify({ ...this.req, ...this.cur, pick: this.stepId, before: this.before }));
           if (this.req.source.kind === "work") this.lists(cx);
