@@ -1,6 +1,10 @@
 """Installer checks in temporary profiles, without starting Windows or WSL."""
 import io
+import os
+import shutil
 import subprocess
+import sys
+import unittest
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -12,6 +16,76 @@ WINDOWS = ("python 3.12\ngit git version 2.48.1.windows.1\nsh\nrg ripgrep 14.1.0
            "node v22.4.0\nmutool\ncsc\ndone\n")
 WSL = ("python3 Python 3.10.12\ngit git version 2.34.1\nrg ripgrep 13.0.0\n"
        "node v20.0.0\nffmpeg\nffprobe\npdfinfo\npdftoppm\ndone\n")
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "WSL shell")
+class NodeProbeTests(HerdrProfile):
+    def setUp(self):
+        super().setUp()
+        self.bin = self.app / "bin"
+        self.bin.mkdir()
+        for program in ("head", "sort"):
+            (self.bin / program).symlink_to(shutil.which(program))
+        self.nvm = self.app / ".nvm"
+        (self.nvm / "alias").mkdir(parents=True)
+        self.alias = self.nvm / "alias/default"
+        env = patch.dict(os.environ, {"HOME": str(self.app), "PATH": str(self.bin)}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def node(self, version, folder=None):
+        exe = (folder or self.nvm / "versions/node" / ("v" + version) / "bin") / "node"
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_text(f'#!/bin/sh\n[ "$1" = --version ] || exit 1\necho v{version}\n')
+        exe.chmod(0o755)
+        return exe
+
+    def probe(self):
+        script = installer.NODE_SELECTOR.read_text(encoding="utf-8") + installer.WSL_TOOLS
+        return installer.probe_tools(["/bin/sh", "-c", script]).get("node")
+
+    def test_path_precedes_nvm_and_numeric_defaults_use_version_order(self):
+        self.node("24.9.0")
+        self.node("24.15.0")
+        self.node("25.0.0")
+        self.alias.write_text("24\n")
+        self.assertEqual(self.probe(), "24.15.0")
+        self.alias.write_text("v24.9.0")
+        self.assertEqual(self.probe(), "24.9.0")
+        self.node("22.1.0", self.bin)
+        self.assertEqual(self.probe(), "22.1.0")
+
+    def test_custom_nvm_path_and_pi_only_install_without_shell_profiles(self):
+        folder = self.app / "custom nvm"
+        self.node("24.15.0", folder / "versions/node/v24.15.0/bin")
+        self.assertIsNone(self.probe())
+        self.assertFalse(installer.local_node_available())
+        os.environ["NVM_DIR"] = str(folder)
+        self.assertEqual(self.probe(), "24.15.0")
+        self.assertTrue(installer.local_node_available())
+        os.environ["NVM_BIN"] = str(self.node("20.1.0").parent)
+        self.assertEqual(self.probe(), "20.1.0")
+
+    def test_native_path_after_a_windows_mount_wins_and_original_path_is_preserved(self):
+        folder = self.app / "native tools [test]"
+        self.node("20.1.0", folder)
+        self.node("24.15.0")
+        path = f"/mnt/c/Windows/Program Files/not-here:{folder}:{self.bin}"
+        os.environ["PATH"] = path
+        self.assertEqual(self.probe(), "20.1.0")
+        (folder / "node").unlink()
+        self.assertEqual(self.probe(), "24.15.0")
+        script = installer.NODE_SELECTOR.read_text(encoding="utf-8") + '\nprintf "%s" "$PATH"'
+        self.assertEqual(subprocess.check_output(["/bin/sh", "-c", script], text=True), path)
+
+    def test_skips_invalid_versions_and_does_not_execute_aliases_or_profiles(self):
+        for path in (self.alias, self.app / ".bashrc", self.nvm / "nvm.sh"):
+            path.write_text('$(echo unexpected > "$HOME/loaded")\n')
+        self.node("24.1.0")
+        self.node("25.0.1").chmod(0o644)
+        self.node("99.9.9", self.nvm / "versions/node/v99.9.9-invalid/bin")
+        self.assertEqual(self.probe(), "24.1.0")
+        self.assertFalse((self.app / "loaded").exists())
 
 
 class DependencyTests(HerdrProfile):

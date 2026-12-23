@@ -58,16 +58,43 @@ function toBottom(pane) {
   }
 }
 
-let client;
+// Only WSL needs an NVM fallback. Resolve the executable and run the client
+// in the same trip, then call it directly for later requests in this distro.
+const runNode = `
+[ -n "$loopy_node" ] || exit 127
+printf '%s\\n' "$loopy_node"
+exec "$loopy_node" "$@"
+`;
+let client, selector, cachedNode;
 async function piSnapshot(pane, request, live) {
-  client ??= await readTextFile(appHome() + "/mods/loopy-timeline/pi-client.cjs");
+  const distro = settings()?.wsl;
+  const cached = distro && cachedNode?.distro === distro ? cachedNode.path : null;
+  const discover = !!distro && !cached;
+  if (!client || (discover && !selector)) {
+    const folder = appHome() + "/mods/loopy-timeline/";
+    [client, selector] = await Promise.all([
+      client ?? readTextFile(folder + "pi-client.cjs"),
+      discover ? selector ?? readTextFile(folder + "node.sh") : selector,
+    ]);
+    if (settings()?.wsl !== distro) return null;
+  }
   if (!client) return { error: "Pi client missing" };
   if (!live() || active()?.key !== pane.key) return null;
-  const result = await exec("node", ["-e", client, pane.id, String(pane.pid ?? 0),
-    JSON.stringify(request)], { timeout: 3000 }).catch(() => null);
-  if (!result) return { error: "Check Node.js in the Pi environment" };
+  const args = ["-e", client, pane.id, String(pane.pid ?? 0), JSON.stringify(request)];
+  const probe = discover && !!selector;
+  const result = await exec(probe ? "/bin/sh" : cached || "node",
+    probe ? ["-c", selector + runNode, "loopy-node", ...args] : args, { timeout: 3000 }).catch(() => null);
+  if (!result || result.code === 126 || result.code === 127) {
+    // A move may already have happened. Re-resolve on the next request,
+    // never replay the current one after a timeout or a missing executable.
+    if (cachedNode?.distro === distro) cachedNode = null;
+    return { error: "Check Node.js in the Pi environment" };
+  }
   if (result.code || !result.stdout) return { error: "Run /reload in Pi" };
-  const data = JSON.parse(result.stdout);
+  const split = probe ? result.stdout.indexOf("\n") : -1;
+  const data = JSON.parse(result.stdout.slice(split + 1));
+  if (split > 0 && result.stdout.startsWith("/") && settings()?.wsl === distro)
+    cachedNode = { distro, path: result.stdout.slice(0, split) };
   if (!data.items || data.mode !== (pane.scroll ? "regular" : "fullscreen")) {
     return { error: "Pi viewport unavailable" };
   }

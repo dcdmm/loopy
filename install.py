@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent
 MODS = ("better-icons", "file-editor", "project-search", "git-diff", "file-explorer",
         "loopy-usage", "loopy-projects", "loopy-timeline", "loopy-sessions")
 PI_EXTENSION = ROOT / "pi/loopy-timeline.js"
+NODE_SELECTOR = ROOT / "mods/loopy-timeline/node.sh"
 PI_TARGET = "extensions/loopy-timeline.js"
 # Pi files predate the Herdr manifest and can be installed independently.
 # Append each shipped extension's LF-normalized fingerprint, keeping older ones.
@@ -470,15 +471,29 @@ foreach ($name in 'pdfinfo','pdftoppm','mutool') {
 """ + WINDOWS_HOST
 
 WSL_TOOLS = r"""
-for name in python3 git rg node; do
+for name in python3 git rg; do
     version=$("$name" --version 2>/dev/null) || continue
     printf '%s %s\n' "$name" "$version" | head -n 1
 done
+if [ -n "$loopy_node" ] && version=$("$loopy_node" --version 2>/dev/null); then
+    printf 'node %s\n' "$version"
+fi
 for name in ffmpeg ffprobe pdfinfo pdftoppm mutool; do
     command -v "$name" >/dev/null 2>&1 && printf '%s\n' "$name"
 done
 echo done
 """
+
+
+def local_node_available():
+    if os.name == "nt":
+        return bool(shutil.which("node"))
+    try:
+        script = NODE_SELECTOR.read_text(encoding="utf-8") + '\n[ -n "$loopy_node" ]'
+        return subprocess.run(["/bin/sh", "-c", script], timeout=3, stdin=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def probe_tools(command):
@@ -552,7 +567,7 @@ def check_wsl_tools(distro):
     target = distro or current
     print(f"WSL · {target or '默认发行版'}")
     selection = ["--distribution", target] if target else []
-    shell = ["sh", "-c", WSL_TOOLS]
+    shell = ["sh", "-c", NODE_SELECTOR.read_text(encoding="utf-8") + WSL_TOOLS]
     commands = [["wsl.exe", *selection, "--exec", *shell]]
     if current and current.casefold() == target.casefold():
         commands.append(shell)
@@ -679,7 +694,7 @@ def main(argv=None):
         if args.font:
             install_font(herdr_home())
         elif args.pi:
-            if not shutil.which("node"):
+            if not local_node_available():
                 print("[可选] 未找到 Node.js，使用 Pi 时间轴前请先安装。")
             if not install_pi(Path.home()):
                 raise SystemExit("请先启动一次 Pi，并检查 ~/.pi/agent/extensions 目录。")

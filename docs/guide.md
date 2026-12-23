@@ -41,7 +41,7 @@ Loopy 默认使用 [Loopy Monokai](../themes/loopy-monokai.json) 深色主题和
 
 后装 Pi 或需要单独更新时，先启动一次 Pi，再在对应环境的仓库根目录运行 `py -3 install.py --pi`（PowerShell）或 `python3 install.py --pi`（WSL）。已打开的 Pi 执行 `/reload` 即可。
 
-扩展需要 Node.js，仅在 Herdr 内启用，支持全屏和普通模式，只读取当前会话保留的提问，不联网。
+扩展需要 Node.js，仅在 Herdr 内启用，支持全屏和普通模式，只读取当前会话保留的提问，不联网。在 WSL 中，安装器和时间轴依次检查 Linux 本地 PATH、NVM 和 Windows 挂载路径。NVM 优先匹配数字形式的默认版本，未匹配时用已安装的最高版本。时间轴首次使用时查找 Node.js，后续直接复用路径。
 
 ## Windows 和 WSL
 

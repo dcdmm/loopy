@@ -108,7 +108,7 @@ class SessionsInstallTests(HerdrProfile):
             for name, src, digest in bundle():
                 if name == layout:
                     yield name, original, installer.digest(Path(name), original)
-                elif not name.startswith("mods/loopy-sessions/"):
+                elif not name.startswith("mods/loopy-sessions/") and name != "mods/loopy-timeline/node.sh":
                     yield name, src, digest
 
         with patch.object(installer, "bundle", previous):
@@ -125,8 +125,8 @@ class SessionsInstallTests(HerdrProfile):
                      "delegate.js", "delegations.js", "relay.js", "draft.js"):
             path = "mods/loopy-sessions/" + name
             self.assertEqual(installer.fingerprint(self.app / path), manifest[path])
-        path = "mods/git-diff/agent-context.js"
-        self.assertEqual(installer.fingerprint(self.app / path), manifest[path])
+        for path in ("mods/git-diff/agent-context.js", "mods/loopy-timeline/node.sh"):
+            self.assertEqual(installer.fingerprint(self.app / path), manifest[path])
         self.assertEqual({path: (self.app / path).read_bytes() for path in settings}, settings)
 
 

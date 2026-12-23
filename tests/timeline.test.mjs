@@ -1343,7 +1343,7 @@ test("the Pi rail requests previews only on demand and uses neither key injectio
   let focused = focus, online = false;
   const mod = view(new URL("../mods/loopy-timeline/main.js", import.meta.url), {
     ...turns, props: () => ({}), focused: () => focused, panes: () => [piPane], terminals: () => [],
-    checking: () => false, appHome: () => "/app", readTextFile: async path => {
+    checking: () => false, settings: () => ({}), appHome: () => "/app", readTextFile: async path => {
       assert.equal(path, "/app/mods/loopy-timeline/pi-client.cjs");
       return "client";
     },
@@ -1379,6 +1379,45 @@ test("the Pi rail requests previews only on demand and uses neither key injectio
     assert.deepEqual(args.slice(0, 5), ["node", "-e", "client", "t1", "0"]);
     assert.doesNotMatch(args.at(-1), /继续|再试/);
   }
+});
+
+test("WSL Pi resolves Node on first use, caches per distro and never replays a failed jump", async () => {
+  const calls = [], reads = [];
+  let wsl = "Ubuntu", missing = false;
+  const path = "/home/test user/.nvm/versions/node/v24.15.0/bin/node";
+  const pane = turns.target(focus, [piPane], []);
+  const { piSnapshot } = functionsFrom(new URL("../mods/loopy-timeline/main.js", import.meta.url), {
+    ...turns, View: class {}, focused: () => focus, panes: () => [piPane], terminals: () => [],
+    settings: () => ({ wsl }), appHome: () => "/app",
+    readTextFile: async file => {
+      reads.push(file);
+      return file.endsWith("/node.sh") ? "loopy_node=example\n" : "client";
+    },
+    async exec(name, args) {
+      calls.push([name, ...args]);
+      if (missing) throw Error("not found");
+      const prefix = name === "/bin/sh" ? path + "\n" : "";
+      return { code: 0, stdout: prefix + JSON.stringify({ mode: "fullscreen", items: [] }) };
+    },
+  }, ["piSnapshot"]);
+  const request = { move: "quoted $x ' ;" };
+  const read = () => piSnapshot(pane, request, () => true);
+  assert.equal((await read()).mode, "fullscreen");
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].slice(-5), ["-e", "client", "t1", "0", JSON.stringify(request)]);
+  assert.ok(!calls[0][2].includes(request.move));
+  await read();
+  missing = true;
+  assert.match((await read()).error, /Node.js/);
+  assert.deepEqual(calls.map(c => c[0]), ["/bin/sh", path, path]);
+  missing = false;
+  await read();
+  wsl = "Other";
+  await read();
+  wsl = null;
+  await read();
+  assert.deepEqual(calls.slice(3).map(c => c[0]), ["/bin/sh", "/bin/sh", "node"]);
+  assert.deepEqual(reads, ["/app/mods/loopy-timeline/pi-client.cjs", "/app/mods/loopy-timeline/node.sh"]);
 });
 
 test("physical rows survive wide characters, soft wraps across a page and duplicate questions", async () => {
