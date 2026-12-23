@@ -103,6 +103,19 @@ function panel({ platform = "macos", wsl = null, trash = true, tree = ["a", "a/x
   return { p, cx, click, key, acted, opened, asked, toasts, toggled, menus };
 }
 
+test("a large attachment selection reuses indexed row types without re-scanning folders", () => {
+  const tree = ["src", "src/tests", ...Array.from({ length: 300 }, (_, i) => "src/tests/" + i), "README"];
+  const { p, menus } = panel({ tree });
+  p.entry = () => assert.fail("repeated sibling scan");
+  p.rowIndex = tree.map((path, i) => ({ path, entry: { dir: i < 2 } }));
+  p.selection = new Set(tree);
+  p.backgroundMenu();
+  const [menu] = plain(menus);
+  assert.deepEqual(menu.directories, ["src", "src/tests"]);
+  assert.deepEqual(menu.selected, tree);
+  assert.deepEqual(menu.selection, [{ path: "src", dir: true }, { path: "README", dir: false }]);
+});
+
 test("blank right-click distinguishes deliberate selection from startup, deselection and stale cursors", () => {
   const { p, menus, click, key } = panel({ platform: "windows" });
   function blank() { p.backgroundMenu(true); return plain(menus.at(-1)); }

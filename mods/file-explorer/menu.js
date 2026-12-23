@@ -9,7 +9,7 @@
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { appHome, props, closeOverlay, openOverlay, readTextFile, theme, run, window } from "herdr";
+import { appHome, props, closeOverlay, notify, openOverlay, readTextFile, theme, run, window } from "herdr";
 import * as ops from "./ops.js";
 import * as external from "./external-apps.js";
 import { askToDelete } from "./confirm.js";
@@ -38,12 +38,17 @@ function rows(m, apps, diffInstalled, localCopy) {
     // Keep explicitly selected descendants even when a parent was also
     // selected. This action passes paths only and never walks a folder.
     const dirs = new Set(m.directories ?? m.selection?.filter(e => e.dir).map(e => e.path));
-    const attachments = paths.map(path => {
+    const attachments = [];
+    let length = 0;
+    for (const path of paths) {
       const dir = !path || dirs.has(path) || (m.dir && path === m.path);
       const full = path ? ops.under(m.root, path) : m.root;
+      const source = (dir ? "Folder · " : "File · ") + full;
+      length += source.length + 2;
+      if (length > 12000) return notify({ level: "warning", title: "Paths exceed 12,000 characters. Select fewer items." });
       const name = full.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
-      return { label: name ? name + (dir ? "/" : "") : full, source: (dir ? "Folder · " : "File · ") + full };
-    });
+      attachments.push({ label: name ? name + (dir ? "/" : "") : full, source });
+    }
     openOverlay({ mod: "loopy-sessions", kind: "dialog", width: 520, modal: true,
       props: { agentMessage: { attachments } } });
   } });

@@ -568,11 +568,11 @@ test("Windows vault lookup keeps the UTF-8 fallback for non-ASCII profile paths"
 });
 
 test("local files and folders attach ordered absolute paths without reading or copying contents", () => {
-  const sent = [];
+  const sent = [], notices = [];
   const ops = { ...functionsFrom(source("ops"), {}, ["under", "base", "parent"]),
     canShare: () => false, canTrash: () => false };
   const { rows } = functionsFrom(source("menu"), {
-    external: { choices: () => [] }, ops,
+    external: { choices: () => [] }, ops, notify: note => notices.push(note.title),
     openOverlay: spec => sent.push(JSON.parse(JSON.stringify(spec.props.agentMessage.attachments))),
   }, ["rows"]);
   const add = m => rows(m).find(r => r.label === "Add to Agent…");
@@ -587,4 +587,7 @@ test("local files and folders attach ordered absolute paths without reading or c
   assert.deepEqual(sent[1], [{ label: "LICENSE", source: "File · /LICENSE" }]);
   assert.deepEqual(sent[2].map(a => a.source), ["Folder · /repo/src", "Folder · /repo/src/tests", "File · /repo/src/test.js"]);
   assert.deepEqual(sent[3], sent[2]);
+  add({ ...multi, paths: Array.from({ length: 2000 }, (_, i) => "src/file-" + i) }).act();
+  assert.equal(sent.length, 4);
+  assert.match(notices[0], /12,000/);
 });

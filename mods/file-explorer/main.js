@@ -995,6 +995,18 @@ export default class Files extends View {
     if (!this.root) return;
     const project = this.top ?? this.root;
     const paths = entry?.paths ?? entry?.selected;
+    // Reuse the flattened tree on large selections instead of searching
+    // every sibling list again for both attachments and file operations.
+    let directories;
+    if (paths) {
+      directories = new Set();
+      if (this.rowIndex && paths.length > 32) {
+        const selected = new Set(paths);
+        for (const row of this.rowIndex) if (row.entry.dir && selected.has(row.path)) directories.add(row.path);
+      } else {
+        for (const path of paths) if (this.entry(path)?.dir) directories.add(path);
+      }
+    }
     const m = {
       root: this.root, on: this.on, path: entry?.path ?? null, dir: Boolean(entry?.dir), shift,
       transfer: Boolean(this.writing || this.cut),
@@ -1002,8 +1014,8 @@ export default class Files extends View {
       // Keep every selected path for text copies, but move a folder with its children only once.
       ...(paths ? {
         [entry.selected ? "selected" : "paths"]: paths,
-        directories: paths.filter(path => this.entry(path)?.dir),
-        selection: outermost(paths).map(path => ({ path, dir: Boolean(this.entry(path)?.dir) })),
+        directories: [...directories],
+        selection: outermost(paths).map(path => ({ path, dir: directories.has(path) })),
       } : {}),
     };
     // A popup is as tall as its items; height is only the most.
