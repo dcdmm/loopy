@@ -3,6 +3,8 @@
 export const branchName = (ref) => ref.replace(/^refs\/(heads|remotes)\//, "");
 export const storeKey = (req) => "git-diff.review." + JSON.stringify([req.on ?? null, req.root, req.source.branch, req.source.base]);
 export const oid = (s) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(s || "");
+// Never refresh the index or interpret a filename as a pathspec in the viewer.
+export const READ = ["--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
 export const DIFF = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames"];
 export const PATCH = [...DIFF, "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "--line-prefix=", "--submodule=short"];
 export const CONTEXT = 3;

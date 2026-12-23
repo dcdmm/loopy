@@ -11,6 +11,7 @@ import * as graph from "../mods/git-diff/graph.js";
 import * as diff from "../mods/git-diff/diff.js";
 import * as commitDiff from "../mods/git-diff/commit-diff.js";
 import * as review from "../mods/git-diff/review.js";
+import * as workDiff from "../mods/git-diff/work-diff.js";
 import * as workflow from "../mods/git-diff/workflow.js";
 import { conflicts, resolveBlock, markers } from "../mods/git-diff/conflicts.js";
 
@@ -57,6 +58,43 @@ function fixture(t) {
 }
 
 const wslWarning = "wsl: 检测到 localhost 代理配置，但未镜像到 WSL。 NAT 模式下的 WSL 不支持 localhost 代理。\r\n";
+
+test("WSL worktree snapshots preserve the staged side, literal paths and HEAD without touching the index",
+  { skip: process.platform === "win32" }, async t => {
+    const { root, cmd, put, ok } = fixture(t);
+    await ok("init");
+    const name = "--output=$(touch surprise) '中'\n\t*";
+    put(name, "index\n");
+    cmd("add", "--", name);
+    put(name, "working\n");
+    put("untracked\nfile", "new");
+    const direct = args => exec("git", [...review.READ, ...args], { cwd: root });
+    let calls = 0;
+    const batch = (side, path) => {
+      calls++;
+      return exec("sh", ["-c", workDiff.SCRIPT, "work-diff", side, path], { cwd: root });
+    };
+    for (const group of ["staged", "unstaged"]) {
+      const before = readFileSync(join(root, ".git/index"));
+      const plain = await workDiff.read(direct);
+      const got = await workDiff.read(() => assert.fail("unexpected Git fallback"), batch, { path: name, group });
+      assert.deepEqual(got.groups, plain.groups);
+      assert.deepEqual(got.head, plain.head);
+      const args = [...review.PATCH, "-U3", ...(group === "staged" ? ["--cached"] : []), "--", name];
+      assert.equal(got.preview.stdout, (await direct(args)).stdout);
+      assert.ok(got.preview.stdout.includes(group === "staged" ? "+index" : "+working"));
+      assert.equal(existsSync(join(root, "surprise")), false);
+      assert.deepEqual(readFileSync(join(root, ".git/index")), before);
+    }
+    assert.equal(calls, 2);
+    cmd("commit", "-qm", "first");
+    cmd("switch", "--detach", "-q");
+    assert.deepEqual(await workDiff.read(direct, batch), await workDiff.read(direct));
+    const expected = await workDiff.read(direct);
+    for (const broken of [() => { throw Error("closed"); }, () => ({ code: 1 }),
+      () => ({ code: 0, stdout: "partial\0\0\n" })])
+      assert.deepEqual(await workDiff.read(direct, broken), expected);
+  });
 
 test("commit hover reads the full message and first-parent counts, reusing selected files", async t => {
   const { init, cmd, put } = fixture(t);

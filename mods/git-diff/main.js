@@ -36,6 +36,7 @@ import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, setting
 import { mkdir, unlink, writeFile } from "fs/promises";
 import * as diff from "./diff.js";
 import * as commitDiff from "./commit-diff.js";
+import * as workDiff from "./work-diff.js";
 import * as images from "./images.js";
 import * as history from "./history.js";
 import * as review from "./review.js";
@@ -63,10 +64,7 @@ const OPEN = `${MOD}.open`;
 const EDITOR = "file-editor";
 const ICON = (name) => `mods/${MOD}/${name}.svg`;
 const CHROME = (name) => `mods/workspace-chrome/${name}.svg`;
-// A read writes nothing under .git: the pane watches that folder. And a path is that file and
-// no other: without `--literal-pathspecs` git reads `*`, `[` and a first `:` as a pattern.
-const READ = ["--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
-const { DIFF, PATCH, CONTEXT } = review;
+const { READ, DIFF, PATCH, CONTEXT } = review;
 const patchArgs = (range, context, path) => [...PATCH, `-U${context}`, ...range, "--", path];
 // The commit that renamed a file, read with both of its names: one diff, of what changed in it.
 const renamedArgs = (range, context, from, path) => [...PATCH.filter((a) => a !== "--no-renames"), "-M", `-U${context}`, ...range, "--", from, path];
@@ -364,13 +362,9 @@ export default class GitDiff extends View {
     if (s.kind === "history") return this.readHistory(cx, req, s);
     const files = async (label, id, args) => {
       const [names, stats] = await Promise.all([this.gitOf(req, [...DIFF, "--name-status", "-z", ...args]), this.gitOf(req, [...DIFF, "--numstat", "-z", ...args])]);
-      if (names.code !== 0) throw new Error(names.stderr.trim() || "git diff failed");
-      const counts = diff.parseNumstat(stats.stdout);
-      // Only what `--numstat` lists too: without refreshing the index (which a read must not
-      // do), `--name-status` also names files that were only touched.
-      return { id, label, files: diff.parseNameStatus(names.stdout).filter((f) => counts[f.path] || f.mark === "U").map((f) => ({ ...f, mark: f.mark === "U" ? "!" : f.mark, ...(counts[f.path] ?? {}) })) };
+      return workDiff.group(label, id, names, stats);
     };
-    let groups, from = null, range = null, head = null, snapshot = null;
+    let groups, preview, from = null, range = null, head = null, snapshot = null;
     if (s.kind === "commit") {
       [from] = review.sourceEnds(s);
       const wsl = settings()?.wsl;
@@ -381,17 +375,10 @@ export default class GitDiff extends View {
       if (!from) from = await this.emptyTree(req);
       groups = [{ id: "files", label: "Files", files: list }];
     } else if (s.kind === "work") {
-      const [staged, unstaged, fresh, branch, tip] = await Promise.all([
-        files("Staged", "staged", ["--cached"]), files("Unstaged", "unstaged", []),
-        this.gitOf(req, ["ls-files", "--others", "--exclude-standard", "-z"]),
-        this.gitOf(req, ["symbolic-ref", "-q", "HEAD"]),
-        this.gitOf(req, ["rev-parse", "-q", "--verify", "HEAD"]),
-      ]);
-      head = { branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : null,
-        refs: [["HEAD", tip.code === 0 ? tip.stdout.trim() : null]] };
-      for (const path of fresh.stdout.split("\0").filter(Boolean)) unstaged.files.push({ path, mark: "U" });
-      if (!staged.files.length) unstaged.label = "Changes";
-      groups = [staged, unstaged];
+      const batch = !req.on && settings()?.wsl ? (side, path) =>
+        sh(["-c", workDiff.SCRIPT, "work-diff", side, path], { cwd: req.root, on: req.on }) : null;
+      const target = this.whole ? null : this.want?.path ? this.want : this.cur;
+      ({ groups, head, preview } = await workDiff.read(args => this.gitOf(req, args), batch, target));
     } else if (s.kind === "branch") {
       const git = (args) => this.gitOf(req, args);
       range = await review.range(git, s, shared(review.storeKey(req))?.checkpoint ?? null, this.scope);
@@ -439,7 +426,7 @@ export default class GitDiff extends View {
     }
     // A commit's file never changes; an uncommitted one is read again every time, since the
     // same line can be edited twice and the list would look the same.
-    if (other || !this.doc || s.kind === "work") await this.open(cx, other);
+    if (other || !this.doc || s.kind === "work") await this.open(cx, other, preview);
   }
 
   // ---- one file's history
@@ -614,7 +601,7 @@ export default class GitDiff extends View {
   }
 
   // Reads the diff of the file shown. `fresh`: another file than before, so from its top.
-  async open(cx, fresh) {
+  async open(cx, fresh, preview) {
     const req = this.req, s = req.source, cur = this.cur, f = this.file(), from = this.from;
     if (!f) return;
     const turn = this.opening = (this.opening ?? 0) + 1;
@@ -650,7 +637,9 @@ export default class GitDiff extends View {
           : [from, this.range?.tip ?? review.sourceEnds(s)[1]];
         let r = step?.from ? await this.gitOf(req, renamedArgs(range, context, step.from, f.path)) : null;
         // Not paired as a rename after all: the file as that commit added it.
-        if (!r || r.code !== 0 || !history.paired(r.stdout)) r = await this.gitOf(req, patchArgs(range, context, f.path));
+        if (s.kind === "work" && !whole && preview?.path === f.path && preview.group === cur.group)
+          r = { code: 0, stdout: preview.stdout };
+        else if (!r || r.code !== 0 || !history.paired(r.stdout)) r = await this.gitOf(req, patchArgs(range, context, f.path));
         if (r.code !== 0) throw new Error(r.stderr.trim() || "git diff failed");
         raw = r.stdout;
         parsed = diff.parse(raw, s.kind === "branch", editable);

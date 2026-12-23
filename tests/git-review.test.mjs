@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import * as graph from "../mods/git-diff/graph.js";
 import * as diff from "../mods/git-diff/diff.js";
 import * as commitDiff from "../mods/git-diff/commit-diff.js";
+import * as workDiff from "../mods/git-diff/work-diff.js";
 import * as wrap from "../mods/git-diff/wrap.js";
 import * as review from "../mods/git-diff/review.js";
 import * as syntax from "../mods/git-diff/syntax.js";
@@ -145,10 +146,36 @@ const patch = [
   " end",
 ].join("\n");
 
-function commitPane(wsl, gitOf) {
-  const p = view(src("git-diff/main"), { commitDiff, diff, wrap, review, syntax, settings: () => ({ wsl }) });
+function commitPane(wsl, gitOf, sh) {
+  const p = view(src("git-diff/main"), { commitDiff, workDiff, diff, wrap, review, syntax, sh, settings: () => ({ wsl }) });
   return Object.assign(p, { pending: {}, viewed: {}, scroll: handles.new(), splitScroll: handles.new(), watch() {}, gitOf });
 }
+
+test("a WSL click consumes just its own worktree patch and refresh never reuses it", async () => {
+  const { cx, settle } = events(), calls = [], batches = [];
+  const p = commitPane("Ubuntu", async (_, args) => {
+    calls.push(args);
+    return { code: 0, stdout: patch.replace("demo", "fallback") };
+  }, async args => {
+    batches.push(args);
+    return { code: 0, stdout: ["", "", "M\0a.ts\0", "3\t2\ta.ts\0", "", "refs/heads/main\n", sha(1) + "\n",
+      patch.replace("demo", "batch " + batches.length), ""].join("\0\0\n") };
+  });
+  const req = { root: "/repo", source: { kind: "work" }, path: "a.ts", group: "unstaged" };
+  p.take(req, cx);
+  await settle();
+  assert.equal(p.doc.hunks[0].note, "batch 1");
+  assert.equal(p.workHead.branch, "main");
+  assert.equal(calls.length, 0);
+  p.lists(cx);
+  await settle();
+  assert.equal(p.doc.hunks[0].note, "batch 2");
+  p.take({ ...req, group: "staged" }, cx);
+  await settle();
+  assert.equal(p.doc.hunks[0].note, "fallback");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].includes("--cached"), false);
+});
 
 test("a warmed commit opens before the previous request finishes and whole-file mode still reads Git", async () => {
   const { cx, settle } = events(), wsl = "Ubuntu", calls = [], path = "new.js";
