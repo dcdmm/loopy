@@ -163,6 +163,24 @@ class CodexReader(unittest.TestCase):
         self.assertIsNone(reader.read(self.home, THREAD, self.cwd + "-other", ordinal=1))
         self.assertEqual(expand(2), [])
 
+    def test_work_page_carries_only_bounded_patches_for_the_selected_completed_turn(self):
+        self.timings()
+        args = (self.home, THREAD, self.cwd)
+        raw = json.dumps({"changes": [{"path": "big.txt", "diff": "x" * 20000}]})
+        with closing(sqlite3.connect(self.home / "thread_history_1.sqlite")) as db, db:
+            db.execute("INSERT INTO thread_items VALUES(?,?,?,?,?,?)", (THREAD, 8, 0, 8, "fileChange", raw))
+        page = reader.request(*args, "work-page", "1")
+        self.assertEqual(page[3]["patch"], reader.request(*args, "work", "1", "7"))
+        self.assertNotIn("patch", page[4])
+        self.assertEqual(page[4]["detail"], 8)
+        self.assertTrue(reader.request(*args, "work", "1", "8").endswith("\n…"))
+        self.assertNotRegex(str(page), "private|output|回复")
+        self.assertEqual(json.loads(reader.encode(page, limit=100)), reader.request(*args, "work", "1"))
+        self.assertIsNone(reader.request(self.home, THREAD, "/different", "work-page", "1"))
+        with closing(sqlite3.connect(self.home / "thread_history_1.sqlite")) as db, db:
+            db.execute("UPDATE thread_turns SET final_agent_item_id=NULL WHERE turn_id=0")
+        self.assertNotIn("patch", reader.request(*args, "work-page", "1")[3])
+
     def test_list_is_thread_scoped_and_omits_responses_and_control_messages(self):
         prompts = reader.read(self.home, THREAD, self.cwd)
         self.assertEqual(len(prompts), 124)

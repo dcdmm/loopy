@@ -1782,6 +1782,26 @@ async function foldedReader(load) {
     click: row => click(rowKey(row), cx), text: () => reader.plan.rows.map(r => r.text).join(" ") };
 }
 
+test("a small edit in a WSL work page opens without another process and stays folded until clicked", async () => {
+  const calls = [];
+  const { codexWork } = functionsFrom(new URL("../mods/loopy-timeline/codex.js", import.meta.url), {
+    appHome: () => "/app", settings: () => ({ wsl: "Ubuntu" }), readTextFile: async () => "reader",
+    exec: async (_, args) => {
+      calls.push(args.slice(-2));
+      return { code: 0, stdout: JSON.stringify([{ text: "Edited a.js", tool: true, detail: 8, patch: "a.js\n+data" }]) };
+    },
+  }, ["codexWork"]);
+  const { reader, click, flush, text } = await foldedReader(codexWork);
+  click(reader.plan.slots[1]);
+  await flush();
+  assert.match(text(), /Edited a.js/);
+  assert.doesNotMatch(text(), /\+data/);
+  click(reader.plan.slots[2]);
+  await flush();
+  assert.match(text(), /\+data/);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [["work-page", "6"]]);
+});
+
 test("Worked for expands just the selected turn and tool, keeping the header and answer in place", async () => {
   const calls = [];
   const f = await foldedReader(async (...args) => {

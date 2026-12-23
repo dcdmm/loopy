@@ -54,5 +54,5 @@ export function codexTranscript(thread, cwd) {
 export async function codexWork(thread, cwd, ordinal, detail) {
   const ids = detail == null ? [ordinal] : [ordinal, detail];
   if (!ids.every(id => Number.isSafeInteger(id) && id >= 0)) return null;
-  return query(thread, cwd, "work", ...ids.map(String));
+  return query(thread, cwd, settings()?.wsl && detail == null ? "work-page" : "work", ...ids.map(String));
 }

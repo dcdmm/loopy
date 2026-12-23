@@ -365,10 +365,10 @@ export class Transcript {
       if (this.selected) { this.selected = null; cx.notify(); }
       return;
     }
-    const { ordinal, detail } = plan.rows[at];
+    const { ordinal, detail, patch } = plan.rows[at];
     this.index = promptAt(plan.starts, at);
     this.selected = key;
-    const fold = this.folds.get(key) ?? { ordinal };
+    const fold = this.folds.get(key) ?? { ordinal, data: patch };
     this.folds.set(key, fold);
     fold.open = !fold.open;
     if (fold.open && !fold.data && !fold.loading) {

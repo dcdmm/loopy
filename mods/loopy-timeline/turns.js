@@ -527,6 +527,7 @@ export async function workLines(ordinal, data, columns, pause) {
       if (step.detail != null) {
         slots.push(rows.length);
         Object.assign(row, { key: "tool-" + ordinal + "-" + step.detail, ordinal, detail: step.detail });
+        if (step.patch) row.patch = step.patch;
       }
       rows.push(row);
       budget += step.text.length + 16;

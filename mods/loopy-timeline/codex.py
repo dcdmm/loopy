@@ -99,17 +99,24 @@ def activity(kind, data):
     return TOOLS[kind]
 
 
-def work(db, thread, ordinal, detail):
+def file_patch(data):
+    return "\n".join(c.get("path", "") + "\n" + c.get("diff", "") for c in data.get("changes", []))
+
+
+def work(db, thread, ordinal, detail, patches=False):
     # Resolve the clicked prompt inside this thread again. A step must also
     # belong to this exact turn, including after steering or a rollback.
-    rows = db.execute(f"""SELECT i.rollout_ordinal, i.item_type, i.item_json
+    rows = db.execute(f"""SELECT i.rollout_ordinal, i.item_type, i.item_json, t.final_agent_item_id IS NOT NULL
         FROM thread_items q JOIN thread_turns t USING(thread_id, turn_id)
         JOIN thread_items i ON i.thread_id=t.thread_id AND i.turn_id=t.turn_id
         WHERE q.thread_id=? AND q.rollout_ordinal=? AND q.item_type='userMessage'
           AND ({VISIBLE}) AND (? IS NULL OR i.rollout_ordinal=?)
         ORDER BY i.rollout_ordinal""", (thread, ordinal, *TOOLS, detail, detail))
     steps = []
-    for pos, kind, raw in rows:
+    # The query already reads each item. Carry small completed edits back on
+    # this trip only, without fetching command output or a second turn.
+    remaining = 16384 if patches else 0
+    for pos, kind, raw, finished in rows:
         data = json.loads(raw)
         title = activity(kind, data)
         if not title:
@@ -120,7 +127,7 @@ def work(db, thread, ordinal, detail):
                 if data.get("exitCode") is not None:
                     body = body.rstrip() + f"\nExit code {data['exitCode']}"
             elif kind == "fileChange":
-                body = "\n".join(c.get("path", "") + "\n" + c.get("diff", "") for c in data.get("changes", []))
+                body = file_patch(data)
             else:
                 return None
             return body[:16384] + ("\n…" if len(body) > 16384 else "")
@@ -132,6 +139,12 @@ def work(db, thread, ordinal, detail):
             if (kind == "commandExecution" and (data.get("aggregatedOutput") or data.get("exitCode") is not None)
                     or kind == "fileChange" and data.get("changes")):
                 step["detail"] = pos
+                if kind == "fileChange" and finished and len(raw) <= remaining:
+                    try:
+                        step["patch"] = file_patch(data)
+                        remaining -= len(raw)
+                    except TypeError:
+                        pass  # An invalid optional diff must not hide other steps.
             steps.append(step)
     return steps if detail is None else None
 
@@ -155,7 +168,7 @@ def native_events(db, thread, prompts):
 
 
 def read(home, thread, cwd, transcript=False, *, inline=False, ordinal=None, detail=None,
-         window=None, span=None, snapshot=False):
+         window=None, span=None, snapshot=False, patches=False):
     if not re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", thread) or not cwd:
         return None
     if (snapshot and window is None) or (window is not None and window < 1):
@@ -169,7 +182,7 @@ def read(home, thread, cwd, transcript=False, *, inline=False, ordinal=None, det
     with database(home, "thread_history_1.sqlite") as db:
         db.create_function("has_commentary", 1, has_commentary)
         if ordinal is not None:
-            return work(db, thread, ordinal, detail)
+            return work(db, thread, ordinal, detail, patches)
         if window is not None or span is not None:
             # The rail, page and steering check must see one SQLite snapshot.
             db.execute("BEGIN")
@@ -318,6 +331,8 @@ def request(home, thread, cwd, mode="", *args):
         return read(home, thread, cwd, span=ids)
     if mode == "work" and len(ids) in (1, 2):
         return read(home, thread, cwd, ordinal=ids[0], detail=ids[1] if len(ids) == 2 else None)
+    if mode == "work-page" and len(ids) == 1:
+        return read(home, thread, cwd, ordinal=ids[0], patches=True)
     return None
 
 
@@ -329,6 +344,8 @@ def encode(result, limit=8 * 1024 * 1024):
     # Never let optional prefetch push a usable window past Herdr's exec limit.
     if len(payload) > limit and isinstance(result, dict) and result.get("cache"):
         return dump({"prompts": result["prompts"], "items": result["items"], "cache": [], "native": False})
+    if len(payload) > limit and isinstance(result, list) and any("patch" in item for item in result):
+        return dump([{k: v for k, v in item.items() if k != "patch"} for item in result])
     return payload
 
 
