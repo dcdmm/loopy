@@ -9,9 +9,9 @@ from test_install import HerdrProfile, installer
 
 
 WINDOWS = ("python 3.12\ngit git version 2.48.1.windows.1\nsh\nrg ripgrep 14.1.0\n"
-           "node v22.4.0\nsoffice\nmutool\ncsc\ndone\n")
+           "node v22.4.0\nmutool\ncsc\ndone\n")
 WSL = ("python3 Python 3.10.12\ngit git version 2.34.1\nrg ripgrep 13.0.0\n"
-       "node v20.0.0\nffmpeg\nffprobe\nlibreoffice\npdfinfo\npdftoppm\ndone\n")
+       "node v20.0.0\nffmpeg\nffprobe\npdfinfo\npdftoppm\ndone\n")
 
 
 class DependencyTests(HerdrProfile):
@@ -122,7 +122,7 @@ class DependencyTests(HerdrProfile):
     def test_check_all_in_native_mode_uses_current_wsl_and_reports_separate_tools(self):
         installer.os.name = "posix"
         installer.os.environ = {"WSL_DISTRO_NAME": "Current"}
-        self.commands.side_effect = ["python 3.8\nsh\ndone\n", "python3 Python 3.9.0\nffmpeg\npdfinfo\nsoffice\ndone\n"]
+        self.commands.side_effect = ["python 3.8\nsh\ndone\n", "python3 Python 3.9.0\nffmpeg\npdfinfo\ndone\n"]
         installer.main(["--check", "--all"])
         host, guest = self.output.getvalue().split("WSL · Current")
         self.assertIn("Python 3.8", host)
@@ -133,6 +133,10 @@ class DependencyTests(HerdrProfile):
         self.assertIn("[OK] Python 3.9.0", guest)
         self.assertIn("ffprobe", guest)
         self.assertIn("sudo apt install git ripgrep nodejs ffmpeg poppler-utils", guest)
+        self.assertIn("PDF 分页预览不可用", guest)
+        self.assertNotIn("office", self.output.getvalue().lower())
+        for call in self.commands.call_args_list:
+            self.assertNotIn("office", call.args[0][-1].lower())
         self.assertNotIn("winget", guest)
         self.assertEqual(self.commands.call_args.args[0][:3], ["wsl.exe", "--distribution", "Current"])
         self.install.assert_not_called()

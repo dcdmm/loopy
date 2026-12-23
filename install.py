@@ -464,11 +464,8 @@ if ($git) {
     if ($base) { $shells += "$base\..\..\..\usr\bin\sh.exe","$base\..\..\..\bin\sh.exe" }
 }
 if ((Find-Program 'sh.exe') -or ($shells | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })) { 'sh' }
-foreach ($name in 'soffice','libreoffice','pdfinfo','pdftoppm','mutool') {
+foreach ($name in 'pdfinfo','pdftoppm','mutool') {
     if (Find-Program $name) { $name }
-}
-foreach ($root in 'C:\Program Files','C:\Program Files (x86)') {
-    if (Test-Path -LiteralPath "$root\LibreOffice\program\soffice.com" -PathType Leaf) { 'soffice' }
 }
 """ + WINDOWS_HOST
 
@@ -477,7 +474,7 @@ for name in python3 git rg node; do
     version=$("$name" --version 2>/dev/null) || continue
     printf '%s %s\n' "$name" "$version" | head -n 1
 done
-for name in ffmpeg ffprobe soffice libreoffice pdfinfo pdftoppm mutool; do
+for name in ffmpeg ffprobe pdfinfo pdftoppm mutool; do
     command -v "$name" >/dev/null 2>&1 && printf '%s\n' "$name"
 done
 echo done
@@ -538,11 +535,9 @@ def report_tools(tools, windows, host_only=False):
     if not windows:
         report("FFmpeg (ffmpeg + ffprobe)", {"ffmpeg", "ffprobe"} <= tools.keys(),
                "WSL 图片预览将使用备用方式", None, "ffmpeg")
-    report("LibreOffice", "soffice" in tools or "libreoffice" in tools, "部分 Office 文档只能预览文本",
-           "winget install TheDocumentFoundation.LibreOffice", "libreoffice")
     pdf = "Poppler" if {"pdfinfo", "pdftoppm"} <= tools.keys() else "MuPDF" if "mutool" in tools else None
     report(pdf or "Poppler 或 MuPDF", pdf,
-           "PDF 和 Office 文档的分页预览不可用",
+           "PDF 分页预览不可用",
            "将 Poppler 的 pdfinfo 和 pdftoppm 或 MuPDF 的 mutool 加入 PATH。", "poppler-utils")
     if not windows and missing:
         print("  Ubuntu / Debian 可按需安装以下软件包")
