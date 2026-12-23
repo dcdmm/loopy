@@ -269,6 +269,7 @@ export default class GitDiff extends View {
   }
 
   showGraph(repo, cx) {
+    this.splitDrag = null;
     const { root, on = null } = repo;
     if (this.graph?.repo.root !== root || this.graph?.repo.on !== on) {
       this.graph?.cards?.cancel();
@@ -1016,6 +1017,56 @@ export default class GitDiff extends View {
 
   diffWidth() { return this.width() - (this.listShown() ? LIST : 0); }
 
+  // Store the preferred proportion on this pane. A temporary lack of space
+  // (e.g. opening the file list) only constrains the displayed widths.
+  splitLayout() {
+    const pictures = this.doc.pictures;
+    const width = Math.max(0, this.diffWidth() - DIVIDER - (pictures ? 0 : RULER));
+    const min = Math.min(width / 2, pictures ? 72 : Math.ceil(NUMBER + 8 * CHAR + 10));
+    const left = Math.max(min, Math.min(width - min, width * (this.splitRatio ?? 0.5)));
+    const right = width - left;
+    const code = Math.min(left, right) - NUMBER;
+    // Both editors share one horizontal scroll handle. The narrower editor
+    // determines the range, and the wider editor gets matching trailing space.
+    const overflow = !pictures && !this.wrap && code > 0 ? Math.max(0, (this.doc.widest + 2) * CHAR - code) : 0;
+    return { width, min, left, right, overflow };
+  }
+
+  // One hit area over the viewport, independent of recycled virtual rows.
+  splitHandle(t, { width, min, left }) {
+    const drag = this.splitDrag;
+    const resize = (x, done, cx) => {
+      if (this.splitDrag !== drag || drag.doc !== this.doc) return;
+      if (x != null) {
+        const next = Math.max(min, Math.min(width - min, drag.left + (x - drag.x) / drag.zoom));
+        if (!done && next === drag.last) return;
+        if (next !== drag.last) this.splitRatio = next / width;
+        drag.last = next;
+      }
+      if (done) this.splitDrag = null;
+      cx.notify();
+    };
+    return div().id("gd-split-grip").absolute().top(0).bottom(0).left(left - 3).w(DIVIDER + 6)
+      .cursor_col_resize().tooltip("Drag to resize · Double-click for equal widths")
+      .hover(s => s.bg(t.accent + "55"))
+      .on_mouse_down("left", (e, cx) => {
+        cx.stop_propagation();
+        if (e.click_count > 1) {
+          this.splitRatio = 0.5;
+          this.splitDrag = null;
+        } else {
+          this.splitDrag = { doc: this.doc, x: e.position.x, left, last: left, width, zoom: Number(settings()?.zoom) || 1 };
+        }
+        cx.notify();
+      })
+      .when(drag, el => el.bg(t.accent + "66")
+        .on_window_mouse_move((e, cx) => {
+          if (e.pressed_button === "left") resize(e.position.x, false, cx);
+          else resize(null, true, cx);
+        })
+        .on_window_mouse_up("left", (e, cx) => resize(e.position.x, true, cx)));
+  }
+
   command(name, cx) {
     this.toolsOpen = false;
     if (name === "zoom" || name === "close-pane") {
@@ -1500,13 +1551,12 @@ export default class GitDiff extends View {
       .child(this.text(doc, row, t, part, ends));
   }
 
-  splitRow(doc, row, t, part, ends, scrollWidth, active) {
+  splitRow(doc, row, t, part, ends, split, active) {
     if (row.kind === "gap") return this.gap(doc, row, t);
     if (row.kind === "hunk") return this.hunk(doc, row, t);
-    const half = (side, cuts) => {
-      const el = h_flex().flex_1().flex_basis(0).min_w(0).h_full().overflow_hidden().items_center();
+    const half = (side, cuts, width) => {
+      const el = h_flex().w(width).flex_none().min_w(0).h_full().overflow_hidden().items_center();
       if (!side) {
-        const width = Math.max(1, Math.ceil(this.diffWidth() / 2));
         const hatch = PathBuilder.stroke(1);
         for (let x = 0; x < width + ROW; x += 8) hatch.move_to(x, 0).line_to(x - ROW, ROW);
         return el.bg(t.surface).child(globalThis.window.paint_path(hatch.build(), t.border).size_full());
@@ -1515,11 +1565,14 @@ export default class GitDiff extends View {
       const text = this.text(doc, side, t, part, cuts);
       // Every visible code cell has the same scroll range, even on a short line.
       // Keep the number outside the viewport. The zero-width child marks the start for a new file.
-      const code = scrollWidth ? h_flex().flex_1().min_w(0).h_full().items_center().overflow_scroll().track_scroll(this.splitScroll)
-        .child(div().w(0).flex_none()).child(text.w(scrollWidth)) : text;
+      const code = split.overflow ? h_flex().flex_1().min_w(0).h_full().items_center().overflow_scroll().track_scroll(this.splitScroll)
+        .child(div().w(0).flex_none()).child(text.w(width - NUMBER + split.overflow).flex_none()) : text;
       return el.when(Boolean(bg), (e) => e.bg(bg)).child(this.number(part ? null : side.n, t, side.kind, active)).child(code);
     };
-    return h_flex().w_full().h(ROW).flex_none().child(half(row.left, ends?.[0])).child(div().w(DIVIDER).h_full().flex_none().bg(t.border)).child(half(row.right, ends?.[1]));
+    return h_flex().w_full().h(ROW).flex_none()
+      .child(half(row.left, ends?.[0], split.left))
+      .child(div().w(DIVIDER).h_full().flex_none().bg(t.border))
+      .child(half(row.right, ends?.[1], split.right));
   }
 
   // Keep the logical row at the top when reflow changes its visual index.
@@ -1537,12 +1590,12 @@ export default class GitDiff extends View {
     this.scroll.scroll_to_item(plan?.starts[index] ?? index, "top");
   }
 
-  wrapPlan(rows, side, cx) {
+  wrapPlan(rows, side, cx, split = side && this.splitLayout()) {
     if (!this.wrap || !this.size) return null;
-    const room = this.diffWidth() - RULER;
-    const code = side ? (room - DIVIDER) / 2 - NUMBER : room - NUMBER * 2 - SIGN;
-    const columns = Math.max(2, Math.floor((code - 10) / CHAR));
-    const matches = (entry) => entry?.rows === rows && entry.columns === columns;
+    const fitColumns = width => Math.max(2, Math.floor((width - 10) / CHAR));
+    const columns = fitColumns(side ? split.left - NUMBER : this.diffWidth() - RULER - NUMBER * 2 - SIGN);
+    const rightColumns = side ? fitColumns(split.right - NUMBER) : columns;
+    const matches = (entry) => entry?.rows === rows && entry.columns === columns && entry.rightColumns === rightColumns;
     if (matches(this.wrapReady)) {
       this.wrapJob = null;
       return this.wrapReady.plan;
@@ -1551,20 +1604,24 @@ export default class GitDiff extends View {
     // suspends background tasks when its window isn't the foreground app.
     if (rows.length <= 240 && rows.length * this.doc.widest <= 80000) {
       const plan = { starts: [0], ends: [] };
-      for (const row of rows) wrap.appendRow(plan, row, side, columns);
+      for (const row of rows) wrap.appendRow(plan, row, side, columns, rightColumns);
       this.wrapJob = null;
-      this.wrapReady = { rows, columns, plan };
+      this.wrapReady = { rows, columns, rightColumns, plan };
       this.reflow(rows, plan);
       return plan;
     }
-    if (!matches(this.wrapJob) && !checking()) {
-      const doc = this.doc, job = this.wrapJob = { rows, columns };
+    // Large files keep their current row mapping during a drag. Rebuild it
+    // once at the final widths instead of starting a job per pointer move.
+    if (side && this.splitDrag) this.wrapJob = null;
+    else if (!matches(this.wrapJob) && !checking()) {
+      const doc = this.doc, job = this.wrapJob = { rows, columns, rightColumns };
       cx.spawn(async (cx) => {
         await cx.sleep(0);
+        if (this.wrapJob !== job || this.doc !== doc) return;
         const plan = { starts: [0], ends: [] };
         let since = Date.now();
         for (let i = 0; i < rows.length; i++) {
-          wrap.appendRow(plan, rows[i], side, columns);
+          wrap.appendRow(plan, rows[i], side, columns, rightColumns);
           if (i % 64 === 63 && Date.now() - since >= 12) {
             await cx.sleep(0);
             if (this.wrapJob !== job) return;
@@ -1619,32 +1676,39 @@ export default class GitDiff extends View {
 
   table(t, cx) {
     const doc = this.doc, f = this.file();
+    const mode = doc && this.layout(), side = mode === "split";
+    const split = side && (!doc.pictures || doc.pictures.length === 2) && this.splitLayout();
+    // A new file or a change of viewport can remove the grip before mouse-up.
+    if (this.splitDrag && (this.splitDrag.doc !== doc || this.splitDrag.width !== split?.width)) this.splitDrag = null;
     const say = (text) => div().p(16).text_color(t.dim).child(text);
     if (!doc) return say(this.error ?? (!this.req ? "Choose Open Diff or Git Graph below Files or Changes" : this.cur || !this.loaded ? "Reading…"
       : this.req.source.kind === "history" ? "No commit changed this file: Git doesn't have it yet, or it is not in this repository" : "Nothing changed here"));
     if (doc.note) return say(doc.note);
     if (doc.pictures) {
-      const mode = this.layout(), split = mode === "split";
       const available = this.diffWidth();
       const availableHeight = (this.size ? this.height() : 400) - TOOLBAR - (this.reviewKey ? 80 : 30);
       if (mode === "slider") return this.slider(t, doc.pictures, Math.max(1, available - 24), Math.max(1, availableHeight - 36));
-      const width = Math.max(1, available / (split ? doc.pictures.length : 1) - 24);
       const height = Math.max(1, availableHeight / (split ? 1 : doc.pictures.length) - 36);
-      return (split ? h_flex() : v_flex()).size_full().p(8).gap(8).children(doc.pictures.map(p => {
+      const picture = (p, paneWidth) => {
+        const width = Math.max(1, paneWidth - 24);
         const scale = Math.min(1, width / p.width, height / p.height);
-        return v_flex().flex_1().min_w(0).min_h(0).overflow_hidden().items_center().justify_center().gap(6)
-          .child(div().text_size(11).text_color(t.muted).child(p.error ? p.label : `${p.label} · ${p.width} × ${p.height}`))
+        return v_flex().min_w(0).min_h(0).overflow_hidden().items_center().justify_center().gap(6)
+          .when(split, e => e.w(paneWidth).flex_none().p(8)).when(!split, e => e.flex_1())
+          .child(div().max_w_full().truncate().text_size(11).text_color(t.muted).child(p.error ? p.label : `${p.label} · ${p.width} × ${p.height}`))
           .child(p.error ? say(p.error) : image(p.asset).w(Math.max(1, p.width * scale)).h(Math.max(1, p.height * scale)));
-      }));
+      };
+      if (!split) return v_flex().size_full().p(8).gap(8).children(doc.pictures.map(p => picture(p, available)));
+      return h_flex().size_full().relative().items_stretch()
+        .child(picture(doc.pictures[0], split.left))
+        .child(div().w(DIVIDER).flex_none().bg(t.border))
+        .child(picture(doc.pictures[1], split.right))
+        .when(split.width > split.min * 2, e => e.child(this.splitHandle(t, split)));
     }
     if (doc.binary) return say("A binary file: there are no lines to compare");
-    const side = this.layout() === "split", rows = side ? doc.split : doc.unified;
+    const rows = side ? doc.split : doc.unified;
     if (!rows.length) return say(f?.mark === "D" ? "The file was deleted, and it was empty" : f?.from ? `Renamed from ${f.from}, with no line changed` : "No lines changed (only the file's mode, or it is empty)");
-    const plan = this.wrapPlan(rows, side, cx);
+    const plan = this.wrapPlan(rows, side, cx, split);
     this.drawn = { rows, plan, height: ROW };
-    const textWidth = (doc.widest + 2) * CHAR;
-    const room = this.diffWidth() - RULER, codeRoom = (room - DIVIDER) / 2 - NUMBER;
-    const scrollSplit = side && !this.wrap && codeRoom > 0 && textWidth > codeRoom;
     const index = (i) => plan ? wrap.logicalRow(plan.starts, i) : i;
     const count = plan?.starts[rows.length] ?? rows.length;
     const current = this.changes()[doc.active];
@@ -1653,7 +1717,7 @@ export default class GitDiff extends View {
       for (let i = range.start; i < range.end; i++) {
         const n = index(i), part = plan ? i - plan.starts[n] : 0, ends = plan?.ends[n];
         const active = current && n >= current.start && n <= current.end;
-        out.push(side ? this.splitRow(doc, rows[n], t, part, ends, scrollSplit ? textWidth : 0, active)
+        out.push(side ? this.splitRow(doc, rows[n], t, part, ends, split, active)
           : this.unifiedRow(doc, rows[n], t, part, ends?.[0], active));
       }
       return out;
@@ -1673,15 +1737,16 @@ export default class GitDiff extends View {
       });
     const body = div().absolute().inset_0().right(RULER)
       .child(div().absolute().inset_0().child(side || this.wrap ? lines : div().id("gd-x").size_full().overflow_x_scrollbar()
-        .child(div().w_full().min_w(NUMBER * 2 + SIGN + textWidth).h_full().child(lines))))
+        .child(div().w_full().min_w(NUMBER * 2 + SIGN + (doc.widest + 2) * CHAR).h_full().child(lines))))
       .child(Scrollbar.vertical("gd-rows").viewport_from_layout().absolute().inset_0())
+      .when(split && split.width > split.min * 2, e => e.child(this.splitHandle(t, split)))
       .when(doc.cut, (e) => e.child(div().absolute().bottom(8).right(16).px(8).py(3).rounded(6).bg(t.raised).text_size(11).text_color(t.muted).child(`Only the first ${diff.MOST} lines are shown`)));
     return v_flex().size_full()
       .child(div().flex_1().relative().min_h(0).font_family(t.mono).text_size(SIZE)
         .child(body).child(this.overview(t, doc, plan, count).absolute().top(0).right(0)))
-      .when(scrollSplit, (e) => e.child(h_flex().id("gd-split-x").w_full().h(12).flex_none()
+      .when(split && split.overflow, (e) => e.child(h_flex().id("gd-split-x").w_full().h(12).flex_none()
         .overflow_x_scrollbar().mode("always").track_scroll(this.splitScroll)
-        .child(div().w(0).flex_none()).child(div().w(room + textWidth - codeRoom).h(1).flex_none())));
+        .child(div().w(0).flex_none()).child(div().w(this.diffWidth() + split.overflow).h(1).flex_none())));
   }
 
   refreshFromPanel(update, cx) {

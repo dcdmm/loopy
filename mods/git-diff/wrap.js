@@ -66,9 +66,11 @@ export function wrapEnds(text, columns) {
 
 // Each visual fragment keeps the identity of its logical diff row. A split
 // pair reserves enough fragments for its longer side before the next pair.
-export function appendRow(plan, row, split, columns) {
+export function appendRow(plan, row, split, columns, rightColumns = columns) {
   const left = wrapEnds(split ? row.left?.text : row.text, columns);
-  const right = split && row.right?.text !== row.left?.text ? wrapEnds(row.right?.text, columns) : left;
+  // Identical context lines can have different breaks after a divider drag.
+  const right = split && (rightColumns !== columns || row.right?.text !== row.left?.text)
+    ? wrapEnds(row.right?.text, rightColumns) : left;
   const size = Math.max(left?.length ?? 1, right?.length ?? 1);
   plan.ends.push(size > 1 ? [left, right] : null);
   plan.starts.push(plan.starts[plan.starts.length - 1] + size);

@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { events, functionsFrom, view } from "./mod-view.mjs";
 import * as git from "../mods/git-diff/git.js";
 import * as diff from "../mods/git-diff/diff.js";
+import * as wrap from "../mods/git-diff/wrap.js";
 import * as commitDiff from "../mods/git-diff/commit-diff.js";
 import * as review from "../mods/git-diff/review.js";
 import * as workflow from "../mods/git-diff/workflow.js";
@@ -24,6 +25,7 @@ function fixture({ zoom = 1, exec } = {}) {
       if (method === "id") nodes.set(value, node);
       if (method === "when" && value) fn(el);
       if (method === "child" && rendered.has(value)) node.children.push(rendered.get(value));
+      if (method === "children") for (const child of value) if (rendered.has(child)) node.children.push(rendered.get(child));
       if (method === "child" && typeof value === "string") {
         labels.push(value);
         textNodes.set(value, node);
@@ -35,12 +37,12 @@ function fixture({ zoom = 1, exec } = {}) {
         popups.push(node);
         node.content = rendered.get(value);
       }
-      if (["h", "w", "left", "top", "anchor", "max_w", "tooltip", "text_ellipsis_middle", "text_ellipsis_start"].includes(method))
+      if (["h", "w", "left", "top", "anchor", "max_w", "tooltip", "text_ellipsis_middle", "text_ellipsis_start", "cursor_col_resize"].includes(method))
         node[method] = value ?? true;
       if (method === "overflow_y_scrollbar") node.scrollable = true;
       if (method.startsWith("on_")) {
         assert.ok(!virtual, "no " + method + " handler in a virtual row");
-        node[method] = value;
+        node[method] = fn ?? value;
       }
       return el;
     } });
@@ -702,10 +704,11 @@ test("manually opening both file lists leaves the standalone review preference a
 });
 
 function diffPane(kind, zoom = 1) {
-  const { elements, graphHost, fileRows, nodes, labels, textNodes, cx } = fixture({ zoom });
+  const { elements, graphHost, fileRows, nodes, labels, textNodes, cx, settle } = fixture({ zoom });
   const panes = () => [{ tab: "a", mod: "git-diff" }, { tab: "a", mod: "terminal" }];
   const viewer = view(src("main"), {
-    ...elements, ...graphHost, ...fileRows, review, diff, panes, SIDEBAR_LIST, hasSidebarList, layout: () => null,
+    ...elements, ...graphHost, ...fileRows, review, diff, wrap, panes, SIDEBAR_LIST, hasSidebarList, layout: () => null,
+    checking: () => false,
     shared: () => null, theme: () => ({}), settings: () => ({ zoom }), localStorage: { setItem() {} },
   });
   const path = "src/components/index.ts", group = kind === "work" ? "unstaged" : "files";
@@ -727,7 +730,7 @@ function diffPane(kind, zoom = 1) {
     viewer.size = { width: width * zoom, height: 600 * zoom };
     viewer.render(cx);
   };
-  return { viewer, doc, draw, nodes, labels, textNodes, cx };
+  return { viewer, doc, draw, nodes, labels, textNodes, cx, settle };
 }
 
 test("Changes and Graph put the file, revisions and change controls on one toolbar above the code", () => {
@@ -821,6 +824,153 @@ test("image layout, file history and empty diffs keep their controls without a s
   draw(310);
   assert.equal(nodes.get("gd-toolbar").h, 36);
   assert.ok(nodes.has("gd-title") && nodes.has("gd-close-pane") && !nodes.has("gd-stage"));
+});
+
+function sideBySide(zoom = 1) {
+  const pane = diffPane("work", zoom);
+  const { doc, draw, nodes, cx } = pane;
+  const line = { text: "x".repeat(70), n: 1, kind: " " };
+  doc.split = [{ left: line, right: line }, ...doc.split];
+  doc.styles = new Map();
+  doc.widest = line.text.length;
+  const grip = () => nodes.get("gd-split-grip");
+  const paint = () => draw(1013); // 1000 content pixels, a 3px divider and a 10px ruler.
+  const press = (click_count = 1) => {
+    grip().on_mouse_down({ position: { x: 1500 }, click_count }, cx);
+    paint();
+  };
+  const move = (dx, pressed_button = "left") => {
+    grip().on_window_mouse_move({ position: { x: 1500 + dx }, pressed_button }, cx);
+    paint();
+  };
+  const release = dx => {
+    grip().on_window_mouse_up({ position: { x: 1500 + dx } }, cx);
+    paint();
+  };
+  return { ...pane, grip, paint, press, move, release };
+}
+
+test("the split grip follows a zoomed pointer and wraps identical lines independently", () => {
+  const { viewer, nodes, grip, draw, paint, press, move, release, cx } = sideBySide(2);
+  viewer.wrap = true;
+  const widths = () => nodes.get("gd-rows").children[0].children.map(c => c.w);
+  paint();
+  assert.deepEqual(widths(), [500, 3, 500]);
+  assert.ok(grip().cursor_col_resize);
+  assert.equal(grip().on_window_mouse_move, undefined);
+  assert.equal(viewer.drawn.plan.starts[1], 2);
+  let stopped = false;
+  cx.stop_propagation = () => { stopped = true; };
+  press();
+  assert.ok(stopped);
+  move(400);
+  assert.deepEqual(widths(), [700, 3, 300]);
+  assert.equal(grip().left + grip().w / 2, 701.5);
+  const [left, right] = viewer.drawn.plan.ends[0];
+  assert.equal(left, null);
+  assert.deepEqual(Array.from(right), [34, 68, 70]);
+  assert.equal(viewer.drawn.plan.starts[1], 3);
+  release(400);
+  assert.equal(grip().on_window_mouse_move, undefined);
+  draw(513);
+  assert.deepEqual(widths(), [350, 3, 150], "keep the ratio after a resize");
+  viewer.mode = "unified";
+  paint();
+  assert.ok(!grip());
+  viewer.mode = "split";
+  paint();
+  assert.deepEqual(widths(), [700, 3, 300]);
+  press(2);
+  assert.deepEqual(widths(), [500, 3, 500]);
+  assert.equal(viewer.drawn.plan.starts[1], 2);
+});
+
+test("both code panes share the narrower pane's scroll range and stay usable at the drag limits", () => {
+  const { viewer, doc, nodes, grip, paint, press, move, release } = sideBySide();
+  viewer.wrap = false;
+  doc.widest = 55;
+  paint();
+  assert.ok(!nodes.has("gd-split-x"));
+  press();
+  move(-200);
+  const [left, , right] = nodes.get("gd-rows").children[0].children;
+  const range = side => side.children.at(-1).children.at(-1).w - side.w + 44;
+  const overflow = nodes.get("gd-split-x").children.at(-1).w - 1013;
+  assert.ok(overflow > 0);
+  for (const side of [left, right]) assert.ok(Math.abs(range(side) - overflow) < 0.001);
+  move(-4000);
+  const min = viewer.splitLayout().min;
+  assert.equal(viewer.splitLayout().left, min);
+  assert.ok(min > 44);
+  release(4000);
+  assert.ok(Math.abs(viewer.splitLayout().right - min) < 0.001);
+  press();
+  move(-200);
+  const last = grip().left;
+  move(100, null);
+  assert.equal(grip().left, last, "a missed mouse-up ends the drag without jumping");
+  assert.ok(!viewer.splitDrag);
+});
+
+test("changing the file list during a drag cancels stale pointer events and preserves the preferred ratio", () => {
+  const { viewer, grip, draw, paint, press, move, cx } = sideBySide();
+  paint();
+  press();
+  move(100);
+  const stale = grip().on_window_mouse_move;
+  viewer.listHidden = false;
+  paint();
+  assert.equal(viewer.splitDrag, null);
+  assert.equal(grip().left, 447, "the 250px list is outside the two code columns");
+  stale({ position: { x: 2000 }, pressed_button: "left" }, cx);
+  assert.equal(viewer.splitRatio, 0.6);
+  draw(200);
+  assert.ok(!grip(), "the two minimum widths leave no room to drag");
+  draw(1263);
+  assert.equal(grip().left, 597);
+});
+
+test("large split diffs reflow once after release and keep the same logical row at the top", async () => {
+  const { viewer, doc, paint, press, move, release, settle } = sideBySide();
+  doc.split = Array(241).fill(doc.split[0]);
+  viewer.wrap = true;
+  const positions = [];
+  viewer.scroll.scroll_to_item = i => positions.push(i);
+  paint();
+  await settle();
+  paint();
+  const plan = viewer.drawn.plan;
+  assert.equal(plan.starts[10], 20);
+  viewer.scroll.y = plan.starts[10] * viewer.drawn.height;
+  positions.length = 0;
+  press();
+  for (const delta of [100, 150, 200]) {
+    move(delta);
+    assert.equal(viewer.wrapJob, null);
+    assert.equal(viewer.drawn.plan, plan);
+  }
+  release(200);
+  assert.ok(viewer.wrapJob);
+  await settle();
+  paint();
+  assert.equal(viewer.drawn.plan.starts[10], 30);
+  assert.deepEqual(positions, [30]);
+});
+
+test("split pictures can resize without changing the image slider", () => {
+  const { viewer, grip, paint, press, move, release, nodes } = sideBySide();
+  viewer.doc = { pictures: ["old", "new"].map(asset => ({ asset, width: 800, height: 400 })) };
+  viewer.reveal = 0.2;
+  paint();
+  const start = grip().left;
+  press();
+  move(100);
+  release(100);
+  assert.equal(grip().left, start + 100);
+  viewer.imageSlider = true;
+  paint();
+  assert.ok(nodes.has("gd-image-slider") && !grip());
+  assert.equal(viewer.reveal, 0.2);
 });
 
 test("automatic comparison leaves room for code after the gutters at the actual font size", () => {
