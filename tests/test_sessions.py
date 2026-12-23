@@ -517,6 +517,27 @@ class SessionRequests(unittest.TestCase):
         self.assertLessEqual(len(hit["messages"][1]["text"]), 3202)
         self.assertEqual(hit["messages"][1]["role"], "assistant")
 
+    def test_explicit_quotes_read_full_visible_text_and_skip_unanswered_prompts(self):
+        text = "结果 " + "a" * 5000 + " 最后一行"
+        self.pi(texts=["ask", text, "next question"])
+        row = ref(self.request()["rows"][0])
+        self.assertNotIn("最后一行", self.request("preview", **row)["messages"][1]["text"])
+        self.assertEqual(self.request("preview", **row, quote="select")["messages"][1]["text"], text)
+        newest = self.request("preview", **row, quote="latest")
+        self.assertEqual(newest, {"start": 1, "messages": [{"role": "assistant", "text": text}]})
+        self.assertIn("error", self.request("preview", **dict(row, id=sid(42)), quote="latest"))
+        self.pi(texts=["ask", "x" * 12001])
+        self.assertIn("error", self.request("preview", **row, quote="latest"))
+        self.assertTrue(self.request("preview", **row, quote="select")["messages"][1]["unavailable"])
+        self.pi(texts=["only question"])
+        self.assertIn("error", self.request("preview", **row, quote="latest"))
+
+    def test_latest_reply_never_includes_tool_or_reasoning_content(self):
+        self.claude()
+        row = ref(self.request()["rows"][0])
+        result = self.request("preview", **row, quote="latest")
+        self.assertEqual(result["messages"], [{"role": "assistant", "text": "Answer Straße 标签"}])
+
     def test_indexed_preview_uses_current_content_and_the_same_page_and_identity_checks(self):
         path = self.pi(texts=[f"turn {i}" for i in range(30)])
         index = sessions.ListIndex()
@@ -531,6 +552,8 @@ class SessionRequests(unittest.TestCase):
             return expected
 
         self.assertEqual(check()["start"], 20)
+        self.assertEqual(check(quote="latest")["messages"][0]["text"], "turn 29")
+        self.assertEqual(check(quote="select", start=4)["messages"][0]["text"], "turn 4")
         self.assertEqual(check(start=10)["earlier"], 0)
         self.assertEqual(check(query="turn 5")["start"], 4)
         self.assertIn("error", check(id=sid(2)))

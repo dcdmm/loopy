@@ -178,7 +178,7 @@ export default class Sessions extends View {
     this.cancelHover();
     this.pages = new Map();
     this.pressed = this.prefetch = this.warmJump = null;
-    this.preview = this.click = this.more = this.error = this.menu = null;
+    this.preview = this.click = this.more = this.error = this.menu = this.quoting = null;
     this.doneOpen = false;
     this.folded.clear();
     if (this.mode === "inbox") this.folded.add("inbox-handled");
@@ -933,17 +933,72 @@ export default class Sessions extends View {
     this.show(row, cx);
   }
 
-  show(row, cx, start) {
+  attachMessages(row, selected, cx) {
+    if (!selected.size || !this.current(this.generation)) return;
+    // Preserve chronological order across pages. Do not forward a thread
+    // title (often its first prompt) or any unselected neighbouring turns.
+    const provider = agents[row.agent].label;
+    const attachments = [...selected].sort(([a], [b]) => a - b).map(([index, msg]) => {
+      const role = msg.role === "user" ? "You" : provider;
+      return { label: role + " #" + (index + 1), text: msg.text,
+        source: provider + " session " + row.id.slice(0, 8) + " · " + role + " #" + (index + 1) };
+    });
+    if (this.preview?.selected === selected) {
+      this.preview = null;
+      this.expanded = false;
+    }
+    openOverlay({ mod: "loopy-sessions", kind: "dialog", modal: true, width: 520,
+      props: { agentMessage: { attachments } } });
+    cx.notify();
+  }
+
+  latestReply(row, cx) {
     const ticket = this.generation;
+    if (!this.current(ticket) || this.quoting) return;
+    this.error = null;
+    this.quoting = row;
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const page = await this.reader.request(this.where, { op: "preview", ...reference(row), quote: "latest" });
+        if (!this.current(ticket) || this.quoting !== row) return;
+        const reply = page.messages?.[0];
+        if (reply?.role !== "assistant" || !reply.text?.trim()) this.error = "No assistant reply available.";
+        else this.attachMessages(row, new Map([[page.start, reply]]), cx);
+      } catch (err) {
+        if (this.current(ticket)) this.error = err.message;
+      } finally {
+        if (this.quoting === row) { this.quoting = null; cx.notify(); }
+      }
+    });
+  }
+
+  show(row, cx, start, selected) {
+    const ticket = this.generation;
+    this.quoting = null;
     const index = this.rows.findIndex(item => item.key === row.key);
     const bottom = this.heights.slice(0, index + 1).reduce((n, h) => n + h, 0) - this.scroll.offset().y;
     const moved = !this.preview && bottom > this.scroll.viewport_size().height / 2 - 24;
-    const state = this.preview = { row, visible: true, moved };
+    const state = this.preview = { row, visible: true, moved, selected };
+    if (selected) this.expanded = true;
     this.error = null;
     if (moved && index >= 0) this.scroll.scroll_to_item(index, "center");
     cx.spawn(async cx => {
       try {
-        state.page = await this.page(row, start);
+        state.page = selected ? await this.reader.request(this.where, {
+          op: "preview", ...reference(row), start, query: this.query, quote: "select",
+        }) : await this.page(row, start);
+        if (selected && this.preview === state) {
+          // An append is fine. Never let a shifted history index silently
+          // change which message was checked on an earlier page.
+          state.page.messages.forEach((msg, offset) => {
+            const prior = selected.get(state.page.start + offset);
+            if (prior && (prior.role !== msg.role || prior.text !== msg.text)) {
+              selected.clear();
+              state.warning = "Session changed. Select the messages again.";
+            }
+          });
+        }
       } catch (err) { state.error = err.message; }
       if (this.current(ticket) && state === this.preview) cx.notify();
     });
@@ -1112,7 +1167,7 @@ export default class Sessions extends View {
     const entry = (id, glyph, label, action) => h_flex().id(id).h(26).px(7).gap(8).items_center()
       .rounded(4).cursor_pointer().hover(s => s.bg(t.hover)).child(icon(glyph, 14)).child(label)
       .on_click((_e, cx) => { cx.stop_propagation(); this.menu = this.click = null; action(cx); });
-    const menu = v_flex().id("session-menu").absolute().top(top).right(10).w(168).bg(t.popover)
+    const menu = v_flex().id("session-menu").absolute().top(top).right(10).w(184).bg(t.popover)
       .border_1().border_color(t.border).rounded(6).shadow_md().p(4).text_size(13)
       .on_mouse_down_out((_e, cx) => { this.menu = null; cx.notify(); });
     if (this.mode === "inbox") return menu.child(entry("inbox-toggle", row.acknowledged ? "clock" : "check",
@@ -1136,7 +1191,9 @@ export default class Sessions extends View {
       cx.notify();
     };
     return menu
-      .when(!row.terminal, el => el.child(entry("session-preview", "file-text", "Preview", cx => this.show(row, cx))))
+      .when(!row.terminal, el => el.child(entry("session-preview", "file-text", "Preview", cx => this.show(row, cx)))
+        .child(entry("session-attach", "plus", "Add to Agent…", cx => this.show(row, cx, undefined, new Map())))
+        .child(entry("session-latest", "plus", "Add Latest Reply", cx => this.latestReply(row, cx))))
       .when(!!live, el => el.child(entry("session-delegate", "branch", "Delegate…", delegate)))
       .when(!row.terminal, el => el
         .child(entry("session-pin", pinned ? "pin-off" : "pin", pinned ? "Unpin" : "Pin",
@@ -1189,7 +1246,7 @@ export default class Sessions extends View {
               this.cancelHover();
               const y = this.heights.slice(0, index + 1).reduce((n, h) => n + h, 0) - this.scroll.offset().y;
               const live = rows[index].terminal || this.live.get(key);
-              const bottom = this.scroll.viewport_size().height - (rows[index].terminal ? 40 : live ? 119 : 92);
+              const bottom = this.scroll.viewport_size().height - (rows[index].terminal ? 40 : live ? 170 : 144);
               this.menu = { row: rows[index], live, top: Math.max(0, Math.min(y - 5, bottom)) };
               cx.notify();
             })))
@@ -1209,11 +1266,11 @@ export default class Sessions extends View {
 
   details(t) {
     const preview = this.preview;
-    const { row, page, error } = preview;
+    const { row, page, error, selected } = preview;
     const done = this.done.has(sessionId(row));
     const compact = this.scroll.viewport_size().width < 274;
     const label = compact && row.agent === "claude" ? "Claude" : compact && row.agent === "agy" ? "agy" : agents[row.agent].label;
-    const go = start => cx => this.show(row, cx, start);
+    const go = start => cx => this.show(row, cx, start, selected);
     // The new split may cover the original row between the two presses.
     // Route only a native double-click back to that row, never to the
     // button that happened to appear underneath the pointer.
@@ -1233,25 +1290,45 @@ export default class Sessions extends View {
       .child(h_flex().gap(3).items_center().flex_none()
         .child(logo(row.agent, t))
         .child(div().flex_1().truncate().min_w(0).text_size(13).font_semibold().child(label))
-        .child(control("session-resume", this.starting ? "Opening…" : "Resume", cx => this.resume(row, cx), true)
+        .when(!!selected, el => el.child(control("session-collect", "Add (" + selected.size + ")",
+          cx => this.attachMessages(row, selected, cx), !!selected.size)))
+        .when(!selected, el => el.child(control("session-resume", this.starting ? "Opening…" : "Resume", cx => this.resume(row, cx), true)
           .tooltip("Resume or focus the running terminal"))
         .child(control("session-mark", icon(done ? "clock" : "check", 14), cx => this.mark(row, cx))
           .tooltip(done ? "Restore to Recent" : "Move to Done"))
         .child(control("session-expand", icon(this.expanded ? "minus" : "plus", 13),
-          cx => { this.expanded = !this.expanded; cx.notify(); }).tooltip(this.expanded ? "Collapse preview" : "Expand preview"))
+          cx => { this.expanded = !this.expanded; cx.notify(); }).tooltip(this.expanded ? "Collapse preview" : "Expand preview")))
         .child(control("session-close", icon("x", 13), cx => {
           this.preview = this.click = null; this.expanded = false; cx.notify();
         }).tooltip("Close preview")))
       .child(div().flex_none().id("session-cwd").truncate().text_size(12).text_color(t.muted)
         .tooltip(row.cwd).child(row.cwd))
+      .when(!!selected, el => el.child(div().text_size(12).text_color(preview.warning ? t.blocked : t.muted)
+        .child(preview.warning || "Select messages to add to the draft")))
       .child(v_flex().id("session-" + row.key + "-" + page?.start).flex_1().min_h(0).gap(9)
         .overflow_y_scrollbar().pr(6).py(5)
         .when(!page || !page.total, el => el.child(div().text_color(t.muted).child(error || (page ? "No messages" : "Loading…"))))
         .when(page?.earlier != null, el => el.child(control("session-earlier", "Earlier messages", go(page.earlier))))
-        .children((page?.messages ?? []).map(msg => v_flex().flex_none().gap(4).w_full()
-          .child(div().text_size(12).font_semibold().text_color(msg.role === "user" ? t.accent : t.muted)
-            .child(msg.role === "user" ? "You" : agents[row.agent].label))
-          .child(div().w_full().text_size(14).line_height("20px").child(msg.text))))
+        .children((page?.messages ?? []).map((msg, offset) => {
+          const index = page.start + offset, checked = selected?.has(index);
+          const unavailable = msg.unavailable || msg.text.length > 12000;
+          const text = selected && msg.text.length > 600 ? msg.text.slice(0, 600) + "…" : msg.text;
+          return v_flex().flex_none().gap(4).w_full()
+            .when(!!selected, el => el.id("session-select-" + index).p(6).rounded(5)
+              .when(checked, cell => cell.bg(t.selected))
+              .when(!unavailable, cell => cell.cursor_pointer().hover(s => s.bg(t.hover))
+                .on_click((_e, cx) => {
+                  if (!selected.delete(index)) selected.set(index, msg);
+                  preview.warning = null;
+                  cx.notify();
+                })))
+            .child(h_flex().gap(6).items_center().text_size(12).font_semibold()
+              .text_color(msg.role === "user" ? t.accent : t.muted)
+              .when(!!selected, el => el.child(icon(checked ? "check" : "plus", 12)))
+              .child(msg.role === "user" ? "You" : agents[row.agent].label)
+              .when(!!selected && unavailable, el => el.child(div().text_color(t.blocked).child("Too long"))))
+            .child(div().w_full().text_size(14).line_height("20px").child(text));
+        }))
         .when(page?.later != null, el => el.child(control("session-later", "Later messages", go(page.later)))));
   }
 
@@ -1280,6 +1357,7 @@ export default class Sessions extends View {
       .child(this.header(t))
       .when(!this.expanded, el => el.child(this.filters(t)))
       .when(!!card, el => el.child(card))
+      .when(!!this.quoting, el => el.child(div().px(12).py(5).text_size(12).text_color(t.muted).child("Reading reply…")))
       .when(!!this.error, el => el.child(div().px(12).py(5).text_size(13).text_color(t.blocked).child(this.error)))
       .when(!this.expanded, el => el.child(this.list(t, glance)))
       .when(!!this.preview?.visible, el => el.child(glance ? this.glance(t, glance, true) : this.details(t)));

@@ -1511,3 +1511,56 @@ test("partial scans advance their cursor and Show more adds distinct rows", asyn
   assert.equal(f.nodes.has("session-more"), false);
   f.mod.close();
 });
+
+test("Add to Agent collects only the checked turns across pages in order, without a cached excerpt", async () => {
+  const answer = "x".repeat(3400) + " end of answer";
+  const f = fixture(req => {
+    if (req.op !== "preview") return;
+    if (!req.quote) return { messages: [{ role: "assistant", text: "cached excerpt" }], start: 1, total: 3 };
+    assert.equal(req.quote, "select");
+    return req.start === 0 ? { messages: [{ role: "user", text: "review this" }], total: 3, start: 0, later: 1 }
+      : { messages: [{ role: "assistant", text: answer }, { role: "user", text: "private next question" }],
+        total: 3, start: 1, earlier: 0 };
+  });
+  f.paint(); await f.settle(); f.paint();
+  f.pick(first.key); await f.settle(); f.paint();
+  f.right(first.key); f.click("session-attach"); await f.settle(); f.paint();
+  assert.equal(f.mod.expanded, true);
+  f.click("session-collect");
+  assert.equal(f.overlays.length, 0);
+  f.click("session-select-1");
+  f.click("session-select-2"); f.click("session-select-2");
+  f.click("session-earlier"); await f.settle(); f.paint();
+  f.click("session-select-0");
+  assert.ok(f.labels.includes("Add (2)"));
+  f.click("session-collect");
+  const items = f.overlays[0].props.agentMessage.attachments;
+  assert.deepEqual(Array.from(items, i => i.text), ["review this", answer]);
+  assert.match(items[1].source, /Codex #2/);
+  assert.doesNotMatch(JSON.stringify(f.overlays), /cached excerpt|private next|新的对话/);
+  assert.equal(f.mod.expanded, false);
+  assert.deepEqual(f.launches, []);
+  f.mod.close();
+});
+
+test("Add Latest Reply reads only on demand and drops changed locations or missing answers", async () => {
+  for (const mode of ["ok", "move", "no answer"]) {
+    const gate = pending();
+    const f = fixture(req => req.quote === "latest" ? gate.promise : undefined);
+    f.paint(); await f.settle(); f.paint(); f.right(first.key);
+    assert.ok(f.requests.every(req => !req.quote));
+    f.click("session-latest");
+    assert.equal(f.requests.at(-1).id, first.id);
+    if (mode === "move") f.move({ key: "elsewhere", cwd: "/new" });
+    gate.resolve({ start: 9, messages: [{ role: mode === "no answer" ? "user" : "assistant", text: "complete reply" }] });
+    await f.settle();
+    assert.equal(f.overlays.length, mode === "ok" ? 1 : 0);
+    if (mode === "ok") {
+      const [item] = f.overlays[0].props.agentMessage.attachments;
+      assert.equal(item.text, "complete reply");
+      assert.equal(item.label, "Codex #10");
+    }
+    if (mode === "no answer") assert.match(f.mod.error, /No assistant/);
+    f.mod.close();
+  }
+});

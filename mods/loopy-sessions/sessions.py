@@ -399,6 +399,19 @@ def preview(item, req):
     messages = [m for m in item.get("messages", []) if m.get("role") in ("assistant", "user")
                 and isinstance(m.get("text"), str) and m["text"].strip()]
     total = len(messages)
+    quote = req.get("quote")
+    if quote == "latest":
+        # The newest item can be an unanswered prompt. Only a visible
+        # assistant reply is eligible, never the one-line list summary.
+        for i in range(total - 1, -1, -1):
+            if messages[i]["role"] == "assistant":
+                text = clean(messages[i]["text"].replace("\r\n", "\n"))
+                if not text:
+                    continue
+                if len(text) > 12000:
+                    return {"error": "Latest reply exceeds 12,000 characters. Select a shorter excerpt."}
+                return {"start": i, "messages": [{"role": "assistant", "text": text}]}
+        return {"error": "No assistant reply in this session yet."}
     first = req.get("start")
     query = req.get("query", "").casefold()
     if first is None:
@@ -408,11 +421,16 @@ def preview(item, req):
     turns = []
     for msg in messages[first:first + TURNS]:
         text = clean(msg["text"].replace("\r\n", "\n"))
+        # Only an explicit selection page can carry complete messages.
+        # Never pass a shortened hover preview off as the original.
+        if quote == "select" and text and len(text) <= 12000:
+            turns.append({"role": msg["role"], "text": text})
+            continue
         if len(text) > 3200:
             match = text.casefold().find(query) if query else 0
             pos = max(0, match - 240)
             text = ("…" if pos else "") + text[pos:pos + 3200] + ("…" if len(text) > pos + 3200 else "")
-        turns.append({"role": msg["role"], "text": text})
+        turns.append({"role": msg["role"], "text": text, **({"unavailable": True} if quote == "select" else {})})
     return {"messages": turns, "start": first, "total": total,
             "earlier": max(0, first - TURNS) if first else None,
             "later": first + TURNS if first + TURNS < total else None}
