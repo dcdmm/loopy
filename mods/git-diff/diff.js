@@ -129,16 +129,17 @@ function groups(hunk) {
     const del = [], add = [];
     while (i < lines.length && lines[i].kind === "-") del.push({ text: lines[i++].text, n: old++ });
     while (i < lines.length && lines[i].kind === "+") add.push({ text: lines[i++].text, n: next++ });
-    out.push({ del, add, pairs: align(del, add) });
+    out.push({ del, add });
   }
   return out;
 }
 
 // An inserted line above an edit should leave a blank on the left, not
 // misalign every subsequent pair. Bound the dynamic program for big rewrites.
-function align(del, add) {
+const ALIGN_LIMIT = 1600;
+function align(del, add, ignoreWhitespace = false) {
   const m = del.length, n = add.length;
-  if (!m || !n || m === n || m * n > 1600) {
+  if (!m || !n || (!ignoreWhitespace && m === n) || m * n > ALIGN_LIMIT) {
     return Array.from({ length: Math.max(m, n) }, (_, i) => [del[i], add[i]]);
   }
   const keys = line => new Set(line.text.slice(0, 400).match(/[\p{L}\p{N}_]+/gu));
@@ -149,7 +150,8 @@ function align(del, add) {
     const k = a * stride + b;
     let common = 0;
     for (const token of left[a]) if (right[b].has(token)) common++;
-    const together = 0.08 + 2 * common / Math.max(1, left[a].size + right[b].size) + score[k + stride + 1];
+    const same = ignoreWhitespace && del[a].key != null && del[a].key === add[b].key;
+    const together = (same ? 3 : 0.08 + 2 * common / Math.max(1, left[a].size + right[b].size)) + score[k + stride + 1];
     const remove = score[k + stride], insert = score[k + 1];
     score[k] = Math.max(together, remove, insert);
     path[k] = score[k] === together ? 0 : remove > insert ? 1 : 2;
@@ -188,40 +190,110 @@ function heading(rows, hunks, i, expanded, same) {
 const unifiedSame = (line) => ({ kind: " ", ...line });
 const splitSame = (line) => ({ left: { n: line.old, text: line.text, kind: " " }, right: { n: line.next, text: line.text, kind: " " } });
 
-// Rows, one under the other: hunk and gap headers, and { kind: " " |
-// "+" | "-", old?, next?, text, pair? }. `pair` is the text of the line this one replaced or
-// was replaced by: what words() compares it with.
-export function unified(d, expanded) {
-  const rows = [];
-  d.hunks.forEach((hunk, i) => {
-    heading(rows, d.hunks, i, expanded, unifiedSame);
-    for (const g of groups(hunk)) {
-      if (g.same) { rows.push(unifiedSame(g.same)); continue; }
-      for (const [a, b] of g.pairs) if (a) rows.push({ kind: "-", old: a.n, text: a.text, pair: b?.text ?? null });
-      for (const [a, b] of g.pairs) if (b) rows.push({ kind: "+", next: b.n, text: b.text, pair: a?.text ?? null });
-    }
-  });
-  return rows;
+// Never infer equality from a truncated line or a decoding replacement.
+function whitespaceKey(line) {
+  return line.text.length > LONG || line.text.includes("\ufffd") ? null : line.text.replace(/\s+/gu, "");
 }
 
-// Rows, side by side: hunk and gap headers, and { left, right }, each { n, text, kind,
-// pair } or null where that side has no line.
-export function split(d, expanded) {
-  const rows = [];
+// A single insertion in a reformatted file can offset thousands of pairs.
+// Anchor large runs on unique normalized lines, keeping the alignment table bounded.
+function alignContent(del, add) {
+  if (del.length * add.length <= ALIGN_LIMIT) return align(del, add, true);
+  const positions = new Map();
+  add.forEach(({ key }, i) => positions.set(key, positions.has(key) ? -1 : i));
+  const pairs = [];
+  let left = 0, right = 0;
+  const gap = (i, j) => {
+    if (i === left && j === right) return;
+    for (const pair of align(del.slice(left, i), add.slice(right, j), true)) pairs.push(pair);
+  };
+  for (let i = 0; i < del.length; i++) {
+    const key = del[i].key;
+    if (key == null) continue;
+    const at = right + i - left;
+    const j = key === add[at]?.key ? at : positions.get(key);
+    if (j == null || j < right) continue;
+    gap(i, j);
+    pairs.push([del[i], add[j]]);
+    left = i + 1;
+    right = j + 1;
+  }
+  gap(del.length, add.length);
+  return pairs;
+}
+
+// Align the nonblank lines first so an inserted blank cannot offset a whole rewrite.
+// Keep blank lines in their original positions in whole-file mode.
+function filteredPairs(del, add, whole) {
+  for (const line of del) line.key = whitespaceKey(line);
+  for (const line of add) line.key = whitespaceKey(line);
+  const content = line => line.key !== "";
+  const pairs = alignContent(del.filter(content), add.filter(content));
+  if (!whole) return pairs;
+  const out = [];
+  let i = 0, j = 0;
+  const blanks = () => {
+    while (del[i]?.key === "" || add[j]?.key === "")
+      out.push([del[i]?.key === "" ? del[i++] : null, add[j]?.key === "" ? add[j++] : null]);
+  };
+  for (const [a, b] of pairs) {
+    blanks();
+    out.push([a, b]);
+    if (a) i++;
+    if (b) j++;
+  }
+  blanks();
+  return out;
+}
+
+// Both layouts use the same pairing and original hunk indices. Only the display
+// changes: patch construction, review anchors and viewed hashes use the raw hunks.
+export function displayRows(d, expanded, ignoreWhitespace = false) {
+  const unified = [], split = [], hiddenWhitespace = new Set();
+  const changed = pairs => {
+    for (const [a, b] of pairs) if (a) unified.push({ kind: "-", old: a.n, text: a.text, pair: b?.text ?? null });
+    for (const [a, b] of pairs) if (b) unified.push({ kind: "+", next: b.n, text: b.text, pair: a?.text ?? null });
+    for (const [a, b] of pairs) {
+      split.push({
+        left: a ? { n: a.n, text: a.text, kind: "-", pair: b?.text ?? null } : null,
+        right: b ? { n: b.n, text: b.text, kind: "+", pair: a?.text ?? null } : null,
+      });
+    }
+  };
   d.hunks.forEach((hunk, i) => {
-    heading(rows, d.hunks, i, expanded, splitSame);
-    for (const g of groups(hunk)) {
-      if (g.same) { rows.push(splitSame(g.same)); continue; }
-      for (const [a, b] of g.pairs) {
-        rows.push({
-          left: a ? { n: a.n, text: a.text, kind: "-", pair: b?.text ?? null } : null,
-          right: b ? { n: b.n, text: b.text, kind: "+", pair: a?.text ?? null } : null,
-        });
+    const u = unified.length, s = split.length;
+    heading(unified, d.hunks, i, expanded, unifiedSame);
+    heading(split, d.hunks, i, expanded, splitSame);
+    let visible = false;
+    for (const { same, del, add } of groups(hunk)) {
+      if (same) { unified.push(unifiedSame(same)); split.push(splitSame(same)); continue; }
+      if (!ignoreWhitespace) { changed(align(del, add)); continue; }
+      const pairs = filteredPairs(del, add, d.whole);
+      if (del.some(l => l.key === "") || add.some(l => l.key === "")) hiddenWhitespace.add(i);
+      let run = [];
+      for (const [a, b] of pairs) {
+        if (a?.key === "" || b?.key === "" || (a?.key != null && a.key === b?.key)) {
+          hiddenWhitespace.add(i);
+          if (run.length) { changed(run); run = []; }
+          unified.push({ kind: " ", old: a?.n, next: b?.n, text: (b ?? a).text });
+          split.push({ left: a ? { n: a.n, text: a.text, kind: " " } : null, right: b ? { n: b.n, text: b.text, kind: " " } : null });
+        } else {
+          visible = true;
+          run.push([a, b]);
+        }
       }
+      if (run.length) changed(run);
+    }
+    if (!visible && hiddenWhitespace.has(i) && !d.whole && !d.cut) {
+      unified.length = u;
+      split.length = s;
     }
   });
-  return rows;
+  return { unified, split, hiddenWhitespace };
 }
+
+export const unified = (d, expanded) => displayRows(d, expanded).unified;
+export const split = (d, expanded) => displayRows(d, expanded).split;
 
 // The longest displayed line, in monospace cells.
 export function widest(d) {
@@ -238,7 +310,7 @@ const WORDS = 300;
 
 // Which parts of `text` are not in `other`: [[start, end]], or null when the two lines have
 // too little in common for that to say anything (then the whole line changed).
-export function words(text, other) {
+export function words(text, other, ignoreWhitespace = false) {
   if (other === null || other === undefined || text === other) return null;
   const a = tokens(text), b = tokens(other);
   if (!a.length || !b.length || a.length > WORDS || b.length > WORDS) return null;
@@ -259,7 +331,7 @@ export function words(text, other) {
     const len = a[i].length, blank = !a[i].trim();
     if (j < b.length && a[i] === b[j]) { if (!blank) { kept += len; total += len; } i++; j++; }
     else if (j < b.length && table[i * w + j + 1] >= table[(i + 1) * w + j]) { j++; continue; }
-    else { mark(at, at + len); if (!blank) total += len; i++; }
+    else { if (!blank || !ignoreWhitespace) mark(at, at + len); if (!blank) total += len; i++; }
     at += len;
   }
   // Too little in common: the marks would be most of the line, and say nothing.
@@ -269,7 +341,13 @@ export function words(text, other) {
   while (first < end && text[first] === other[first]) first++;
   while (end > first && otherEnd > first && text[end - 1] === other[otherEnd - 1]) { end--; otherEnd--; }
   if (first === end) return null;
-  if (!total || kept / total < 0.3) return end - first < text.length * 0.7 ? [[first, end]] : null;
+  if (!total || kept / total < 0.3) {
+    if (ignoreWhitespace) {
+      while (first < end && /\s/u.test(text[first])) first++;
+      while (end > first && /\s/u.test(text[end - 1])) end--;
+    }
+    return first < end && end - first < text.length * 0.7 ? [[first, end]] : null;
+  }
   return out.map(([a, b]) => [Math.max(a, first), Math.min(b, end)]).filter(([a, b]) => a < b);
 }
 

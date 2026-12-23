@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { events, functionsFrom, view } from "./mod-view.mjs";
 import * as git from "../mods/git-diff/git.js";
 import * as diff from "../mods/git-diff/diff.js";
+import * as syntax from "../mods/git-diff/syntax.js";
 import * as wrap from "../mods/git-diff/wrap.js";
 import * as commitDiff from "../mods/git-diff/commit-diff.js";
 import * as review from "../mods/git-diff/review.js";
@@ -707,7 +708,7 @@ function diffPane(kind, zoom = 1) {
   const { elements, graphHost, fileRows, nodes, labels, textNodes, cx, settle } = fixture({ zoom });
   const panes = () => [{ tab: "a", mod: "git-diff" }, { tab: "a", mod: "terminal" }];
   const viewer = view(src("main"), {
-    ...elements, ...graphHost, ...fileRows, review, diff, wrap, panes, SIDEBAR_LIST, hasSidebarList, layout: () => null,
+    ...elements, ...graphHost, ...fileRows, review, diff, wrap, syntax, panes, SIDEBAR_LIST, hasSidebarList, layout: () => null,
     checking: () => false,
     shared: () => null, theme: () => ({}), settings: () => ({ zoom }), localStorage: { setItem() {} },
   });
@@ -802,6 +803,69 @@ test("narrow and zoomed diffs keep uncommon actions in the menu and preserve sta
   doc.active = 0;
   draw(1100);
   assert.ok(!nodes.has("gd-up") && !nodes.has("gd-down") && !nodes.has("gd-stage"));
+});
+
+test("Changes and Graph filter whitespace in the menu and restore all rows without reloading a patch", () => {
+  for (const kind of ["work", "commit", "compare"]) {
+    const { viewer, doc, draw, nodes, labels, cx } = diffPane(kind);
+    Object.assign(doc, diff.parse("@@ -1 +1 @@\n-\treturn 1\n+    return 1  \n"),
+      { expanded: new Map(), styles: new Map(), baseWidth: 18 });
+    viewer.buildRows(doc);
+    const original = doc.unified;
+    viewer.gitOf = viewer.open = () => assert.fail("toggling a display option must not read Git");
+    for (const [mode, width] of [["unified", 460], ["split", 1100]]) {
+      viewer.mode = mode;
+      draw(width);
+      assert.ok(nodes.has("gd-rows") && !nodes.has("gd-ignore-whitespace"));
+      nodes.get("gd-more").on_open_change(true, cx);
+      draw(width);
+      nodes.get("gd-ignore-whitespace").on_click({}, cx);
+      draw(width);
+      assert.ok(viewer.ignoreWhitespace && !viewer.toolsOpen);
+      assert.ok(labels.includes("Only whitespace changed.") && !nodes.has("gd-rows"));
+      assert.ok(!nodes.has("gd-stage") && !nodes.has("gd-overview"));
+      assert.match(nodes.get("gd-more-button").tooltip, /Ignoring whitespace/);
+      nodes.get("gd-show-all").on_click({}, cx);
+      draw(width);
+      assert.equal(viewer.ignoreWhitespace, false);
+      assert.deepEqual(doc.unified, original);
+      assert.ok(nodes.has("gd-rows"));
+    }
+  }
+});
+
+test("filtered navigation tracks original lines and staging is available only for fully visible hunks", () => {
+  const { viewer, doc, draw, nodes, cx } = diffPane("work");
+  Object.assign(doc, diff.parse("@@ -1 +1 @@\n-x\n+ x\n@@ -10,3 +10,3 @@\n-a\n+ a\n b\n-c\n+d\n@@ -22 +22 @@\n-y\n+z\n"),
+    { expanded: new Map(), styles: new Map(), baseWidth: 10, active: 2 });
+  doc.stage.patches = [true, true, true];
+  const staged = [];
+  viewer.stageHunk = (_, hunk, _cx, selected) => staged.push([hunk, selected]);
+  viewer.buildRows(doc);
+  draw(1100);
+  viewer.command("ignore-whitespace", cx);
+  draw(1100);
+  assert.equal(doc.active, 0);
+  assert.deepEqual(viewer.changes().map(e => e.hunk), [1, 2]);
+  for (const reverse of [false, true]) {
+    doc.stage.staged = reverse;
+    draw(1100);
+    assert.ok(nodes.has("gd-show-whitespace") && !nodes.has("gd-stage") && !nodes.has("gd-stage-edit"));
+    viewer.command("stage-edit", cx);
+    viewer.command("stage-change", cx);
+    assert.deepEqual(staged, []);
+  }
+  viewer.command("next-change", cx);
+  draw(1100);
+  nodes.get("gd-stage").on_click({}, cx);
+  assert.deepEqual(staged, [[2, null]]);
+  viewer.command("prev-change", cx);
+  draw(1100);
+  nodes.get("gd-show-whitespace").on_click({}, cx);
+  draw(1100);
+  assert.equal(doc.active, 2);
+  nodes.get("gd-stage-edit").on_click({}, cx);
+  assert.deepEqual(staged, [[2, null], [1, 1]]);
 });
 
 test("image layout, file history and empty diffs keep their controls without a second file bar", () => {

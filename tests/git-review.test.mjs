@@ -346,6 +346,62 @@ test("paired rows align past new lines, preserve inline order and find each edit
   assert.equal(diff.words("let x = a", "let x = ab"), null);
 });
 
+test("ignoring whitespace filters display rows only, preserving patch bytes, anchors and line numbers", () => {
+  const doc = diff.parse([
+    "diff --git a/a.py b/a.py", "index 1234..abcd 100644", "--- a/a.py", "+++ b/a.py",
+    "@@ -1 +1,2 @@", "-\tif x:\r", "+    if x:  \r", "+\t\r",
+    "@@ -11,4 +12,5 @@", "-a = 1", "-call(x)", "-b = 2", "+a=3", "+ ", "+  call( x )", "+b=4", " end",
+    "@@ -24 +26 @@", "-old", "+new", "",
+  ].join("\n"), true, true);
+  const before = structuredClone(doc), raw = diff.displayRows(doc);
+  const { unified, split, hiddenWhitespace } = diff.displayRows(doc, null, true);
+  assert.deepEqual([...hiddenWhitespace], [0, 1]);
+  assert.deepEqual(unified.filter(r => r.kind === "hunk").map(r => r.hunk), [1, 2]);
+  for (const rows of [unified, split]) {
+    assert.deepEqual(diff.changesIn(rows).map(e => [e.hunk, e.del, e.add]), [[1, 1, 1], [1, 1, 1], [2, 1, 1]]);
+  }
+  assert.deepEqual(unified.find(r => r.old === 12), { kind: " ", old: 12, next: 14, text: "  call( x )" });
+  assert.deepEqual(split.find(r => r.left?.n === 12), {
+    left: { kind: " ", n: 12, text: "call(x)" }, right: { kind: " ", n: 14, text: "  call( x )" },
+  });
+  assert.equal(unified.find(r => r.old === 13).pair, "b=4");
+  assert.deepEqual(diff.words("  const a = 2 ", "const a=1", true), [[12, 13]]);
+  assert.deepEqual(doc, before);
+  assert.deepEqual(diff.displayRows(doc), raw);
+  assert.equal(diff.hunkPatch(doc, 0), diff.hunkPatch(before, 0));
+  assert.match(diff.hunkPatch(doc, 0), /\tif x:\r\n/);
+});
+
+test("whitespace-only changes collapse, while whole files preserve both sides and incomplete lines stay visible", () => {
+  const doc = diff.parse("@@ -1,3 +1,3 @@\n-  \n-\ta = 1\n-b\t= 2\n+a=1\n+\t\n+ b = 2 \n");
+  const filtered = diff.displayRows(doc, null, true);
+  assert.deepEqual(filtered.unified, []);
+  assert.deepEqual(filtered.split, []);
+  const whole = diff.displayRows({ ...doc, whole: true }, null, true);
+  assert.deepEqual(diff.changesIn(whole.unified), []);
+  assert.deepEqual(diff.changesIn(whole.split), []);
+  for (const side of ["left", "right"]) assert.deepEqual(whole.split.flatMap(r => r[side]?.n ?? []), [1, 2, 3]);
+  assert.ok(diff.displayRows({ ...doc, cut: true }, null, true).unified.length);
+  assert.deepEqual(diff.displayRows(diff.added(" \n\t\n"), null, true).unified, []);
+  const long = "x".repeat(diff.LONG);
+  for (const prefix of [long, "\ufffd"]) {
+    const raw = diff.parse("@@ -1 +1 @@\n-" + prefix + "a\n+" + prefix + (prefix === long ? "b" : " a") + "\n");
+    assert.equal(diff.changesIn(diff.displayRows(raw, null, true).split).length, 1);
+  }
+});
+
+test("large reindents keep isolated inserts and deletions aligned beyond the pairing table limit", () => {
+  const old = Array.from({ length: 500 }, (_, i) => "item" + i + "()");
+  const next = old.map(line => "    " + line);
+  next.splice(350, 1);
+  next.splice(100, 0, "    inserted()");
+  const doc = diff.parse(["@@ -1,500 +1,500 @@", ...old.map(l => "-" + l), ...next.map(l => "+" + l)].join("\n"));
+  const { unified, split } = diff.displayRows(doc, null, true);
+  assert.deepEqual(unified.filter(r => r.kind === "+" || r.kind === "-").map(r => r.text), ["    inserted()", "item350()"]);
+  assert.deepEqual(diff.changesIn(split).map(e => [e.add, e.del]), [[1, 0], [0, 1]]);
+  assert.equal(split.find(r => r.left?.n === 150).right.n, 151);
+});
+
 test("split mode follows available width, wraps long lines together and navigates individual edits", () => {
   const calls = [], p = view(src("git-diff/main"), { diff, wrap, review, syntax, settings: () => ({zoom: 1}) });
   const doc = { ...diff.parse(patch), active: 0, expanded: new Map(), baseWidth: 160 };

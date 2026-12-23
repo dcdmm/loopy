@@ -168,6 +168,7 @@ export default class GitDiff extends View {
     this.seen = 0; this.req = null; this.groups = []; this.cur = null; this.doc = null; this.whole = false;
     this.mode = ["split", "unified"].includes(localStorage.getItem("mode")) ? localStorage.getItem("mode") : "auto";
     this.imageSlider = localStorage.getItem("imageSlider") === "true";
+    this.ignoreWhitespace = false;
     this.wrap = localStorage.getItem("wrap") !== "false";
     this.listHidden = localStorage.getItem("listHidden") === "true";
     try { this.viewed = JSON.parse(localStorage.getItem("viewed") ?? "{}") ?? {}; } catch { this.viewed = {}; }
@@ -737,8 +738,7 @@ export default class GitDiff extends View {
   }
 
   buildRows(doc) {
-    doc.unified = diff.unified(doc, doc.expanded);
-    doc.split = diff.split(doc, doc.expanded);
+    Object.assign(doc, diff.displayRows(doc, doc.expanded, this.ignoreWhitespace));
     doc.edits = { unified: diff.changesIn(doc.unified), split: diff.changesIn(doc.split) };
     doc.active = Math.max(0, Math.min(doc.active, doc.edits.unified.length - 1));
     doc.widest = doc.baseWidth;
@@ -749,22 +749,50 @@ export default class GitDiff extends View {
 
   styleRows(doc) {
     let spent = 0;
-    for (const row of doc.unified) {
-      if (typeof row.text !== "string" || doc.styles.has(lineKey(row))) continue;
+    const style = row => {
+      if (typeof row.text !== "string" || doc.styles.has(lineKey(row))) return;
       let marks = null, colors = [];
       if (row.pair != null) {
         spent += Math.min(row.text.length, 600) * Math.min(row.pair.length, 600);
-        if (spent <= WORDS) marks = diff.words(row.text, row.pair);
+        if (spent <= WORDS) marks = diff.words(row.text, row.pair, this.ignoreWhitespace);
       }
       if (doc.grammar && row.text.length <= 400 && row.text.length <= doc.colorLeft) {
         doc.colorLeft -= row.text.length;
         colors = syntax.spans(row.text, doc.grammar);
       }
       doc.styles.set(lineKey(row), syntax.colorPieces(row.text, marks, colors));
+    };
+    for (const row of doc.unified) style(row);
+    // A neutral row can have different indentation on the left.
+    if (doc.hiddenWhitespace?.size) {
+      for (const { left, right } of doc.split) if (left?.kind === " " && left.text !== right?.text) style(left);
     }
   }
 
   changes() { return this.doc?.edits?.[this.layout()] ?? []; }
+
+  toggleWhitespace() {
+    const doc = this.doc;
+    if (!doc?.hunks?.length) return;
+    const edit = doc.edits.unified[doc.active], line = doc.unified[edit?.start];
+    this.ignoreWhitespace = !this.ignoreWhitespace;
+    this.wrapJob = this.wrapReady = this.scrollGoal = this.drawn = null;
+    this.buildRows(doc);
+    doc.styles.clear();
+    doc.colorLeft = COLOR_CHARS;
+    this.styleRows(doc);
+    // A filtered run can split or disappear. Follow the original line, then
+    // fall forward to the next visible change if the line itself was hidden.
+    const edits = doc.edits.unified;
+    if (!edits.length) return this.scroll.scroll_to_item(0, "top");
+    const side = line?.old != null ? "old" : "next";
+    const at = line ? edits.findIndex(e => {
+      if (e.hunk !== edit.hunk) return e.hunk > edit.hunk;
+      for (let i = e.start; i <= e.end; i++) if (doc.unified[i][side] >= line[side]) return true;
+      return false;
+    }) : 0;
+    this.gotoChange(at < 0 ? edits.length - 1 : at);
+  }
 
   gotoChange(at) {
     const doc = this.doc, edits = this.changes();
@@ -815,6 +843,8 @@ export default class GitDiff extends View {
   }
 
   stageHunk(doc, index, cx, selected = null) {
+    // The visible edit ordinal may no longer refer to the same raw patch.
+    if (doc.hiddenWhitespace?.has(index)) return;
     const req = this.req, cur = this.cur, stage = doc.stage, full = stage?.patches[index];
     const patch = selected === null ? full : diff.changePatch(full, selected, stage?.staged);
     if (this.doc !== doc || this.whole || req?.source.kind !== "work" || !patch || this.hunkBusy) return;
@@ -1087,13 +1117,14 @@ export default class GitDiff extends View {
       return;
     }
     if (this.graphOpen) return this.graph.command(name, cx, this);
+    if (name === "ignore-whitespace") return this.toggleWhitespace();
     if (name === "work" && this.req) return this.take({ ...this.req, source: { kind: "work" } }, cx);
     if (name === "next-change" || name === "prev-change") {
       return this.gotoChange((this.doc?.active ?? 0) + (name === "next-change" ? 1 : -1));
     }
     if ((name === "stage-change" || name === "stage-edit") && this.doc) {
       const edits = this.changes(), change = edits[this.doc.active];
-      if (!change) return;
+      if (!change || this.doc.hiddenWhitespace?.has(change.hunk)) return;
       const selected = name === "stage-edit" ? this.doc.active - edits.findIndex(e => e.hunk === change.hunk) : null;
       this.stageHunk(this.doc, change.hunk, cx, selected);
       return;
@@ -1311,6 +1342,7 @@ export default class GitDiff extends View {
   head(t) {
     const s = this.req?.source, f = this.file(), step = this.step(), past = s?.kind === "history";
     const width = this.width(), mode = this.layout(), doc = this.doc;
+    const filtering = this.ignoreWhitespace && Boolean(doc?.hunks?.length);
     const row = h_flex().id("gd-toolbar").flex_none().h(TOOLBAR).px(7).gap(3).items_center()
       .border_b(1).border_color(t.border).bg(t.surface);
     const menu = this.toolsOpen ? v_flex().id("gd-actions").w(248).max_h(420).overflow_y_scrollbar()
@@ -1343,7 +1375,10 @@ export default class GitDiff extends View {
       if (canStage) {
         const verb = stage.staged ? "Unstage" : "Stage";
         if (this.hunkBusy) row.child(div().flex_none().text_color(t.muted).child("Updating…"));
-        else {
+        else if (doc.hiddenWhitespace?.has(change.hunk)) {
+          action(width >= 550, "show-whitespace", null, "Show all changes before " + (stage.staged ? "unstaging" : "staging"),
+            { name: "ignore-whitespace", label: "Show whitespace" });
+        } else {
           const together = edits.reduce((n, e) => n + Number(e.hunk === change.hunk), 0);
           if (together > 1) action(width >= 680, "stage-edit", null, verb + " highlighted change", { label: verb + " Change" });
           action(width >= 550, "stage", null, `${verb} Hunk · ${together} ${together === 1 ? "change" : "changes"}`,
@@ -1359,6 +1394,8 @@ export default class GitDiff extends View {
         if (this.canSlide()) action(true, "slider", null, "Drag to compare images (S)", { label: "Slider", on: mode === "slider" });
       }
       if (this.mode !== "auto" || mode === "slider") action(false, "auto", null, "Fit layout automatically");
+      if (doc?.hunks?.length) action(false, "ignore-whitespace", filtering ? CHROME("check") : null,
+        "Ignore Whitespace", { on: filtering });
       if (!doc?.pictures) action(width >= 600, "whole", ICON("whole"), this.whole ? "Collapse unchanged lines (W)" : "Show whole file (W)", { on: this.whole });
       if (f.mark !== "D") action(width >= 980, "edit", ICON("edit"), "Open in editor (O)");
       if (menu && this.historyOf(f)) action(false, "history", CHROME("clock"), "File history (H)");
@@ -1381,7 +1418,8 @@ export default class GitDiff extends View {
       row.child(Popover.new("gd-more").anchor("top_right").open(Boolean(menu))
         .on_open_change((open, cx) => { this.toolsOpen = open; cx.notify(); })
         .trigger(h_flex().id("gd-more-button").size(24).rounded(4).items_center().justify_center().cursor_pointer()
-          .tooltip("More diff actions").accessibility_label("More diff actions").text_color(t.muted)
+          .tooltip(filtering ? "More diff actions · Ignoring whitespace" : "More diff actions")
+          .accessibility_label("More diff actions").text_color(filtering ? t.accent : t.muted)
           .hover(e => e.bg(t.hover).text_color(t.foreground)).child(svg(ICON("more")).size(15)))
         .content(menu ?? div()));
     }
@@ -1706,6 +1744,9 @@ export default class GitDiff extends View {
     }
     if (doc.binary) return say("A binary file: there are no lines to compare");
     const rows = side ? doc.split : doc.unified;
+    if (!rows.length && doc.hiddenWhitespace?.size) return h_flex().p(16).gap(8).items_center().text_color(t.dim)
+      .child("Only whitespace changed.")
+      .child(this.button(t, "gd-show-all", null, "Show all changes", "ignore-whitespace", { label: "Show all changes" }));
     if (!rows.length) return say(f?.mark === "D" ? "The file was deleted, and it was empty" : f?.from ? `Renamed from ${f.from}, with no line changed` : "No lines changed (only the file's mode, or it is empty)");
     const plan = this.wrapPlan(rows, side, cx, split);
     this.drawn = { rows, plan, height: ROW };
@@ -1723,7 +1764,7 @@ export default class GitDiff extends View {
       return out;
     }).track_scroll(this.scroll).size_full()
       .on_item_click((key, cx) => {
-        if (doc !== this.doc) return;
+        if (doc !== this.doc || rows !== doc[this.layout()]) return;
         const index = parseInt(key, 10), row = rows[index];
         this.handle.focus();
         if (row?.kind === "gap") this.expand(doc, row, cx);
