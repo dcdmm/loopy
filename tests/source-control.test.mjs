@@ -82,6 +82,9 @@ test("WSL worktree snapshots preserve the staged side, literal paths and HEAD wi
       assert.deepEqual(got.head, plain.head);
       const args = [...review.PATCH, "-U3", ...(group === "staged" ? ["--cached"] : []), "--", name];
       assert.equal(got.preview.stdout, (await direct(args)).stdout);
+      const selected = await exec("sh", ["-c", workDiff.SCRIPT, "work-diff", group, name, "patch"], { cwd: root });
+      assert.equal(selected.code, 0);
+      assert.equal(selected.stdout, got.preview.stdout);
       assert.ok(got.preview.stdout.includes(group === "staged" ? "+index" : "+working"));
       assert.equal(existsSync(join(root, "surprise")), false);
       assert.deepEqual(readFileSync(join(root, ".git/index")), before);

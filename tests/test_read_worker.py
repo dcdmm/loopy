@@ -31,7 +31,9 @@ class ReadWorker(unittest.TestCase):
         read = reader.worktree('printf "%s" "$2"')
         name = "--output=bad\n$(echo bad) 中国"
         self.assertEqual(read(["staged", name]), name)
+        self.assertEqual(read(["unstaged", name, "patch"]), name)
         for bad in [["unstaged", "../outside"], ["staged", "/etc/hosts"], ["commit", "file"], [],
+                    ["", "", "patch"], ["unstaged", "file", "patch", "extra"],
                     ["", "file"], ["staged", "a", "--cached"], ["staged", "a\0b"], {"op": "push"}]:
             with self.assertRaises(ValueError):
                 read(bad)

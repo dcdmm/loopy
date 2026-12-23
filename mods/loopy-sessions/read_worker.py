@@ -12,18 +12,20 @@ LIMIT = 8 * 1024 * 1024
 
 def worktree(script, timeout=25):
     # The program and cwd are fixed by the mod at launch, never supplied by
-    # the socket. Only a side and a literal path can vary between reads.
+    # the socket. A selection within an existing list can skip the list.
     root = os.getcwd()
 
     def read(args):
-        if not isinstance(args, list) or len(args) != 2:
+        if not isinstance(args, list) or len(args) not in (2, 3):
             raise ValueError
-        side, path = args
+        side, path = args[:2]
+        if len(args) == 3 and (not side or args[2] != "patch"):
+            raise ValueError
         if (side not in ("", "staged", "unstaged") or not isinstance(path, str)
                 or bool(side) != bool(path) or path.startswith("/") or ".." in path.split("/")
                 or "\0" in path or os.getcwd() != root or not os.path.samefile(".", root)):
             raise ValueError
-        with subprocess.Popen(["/bin/sh", "-c", script, "work-diff", side, path], start_new_session=True,
+        with subprocess.Popen(["/bin/sh", "-c", script, "work-diff", *args], start_new_session=True,
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL) as child:
             # Bound both the pipe read and the shell's wait for Git. A stalled
@@ -46,8 +48,6 @@ def worktree(script, timeout=25):
                 signal.setitimer(signal.ITIMER_REAL, 0)
                 signal.signal(signal.SIGALRM, previous)
             if code:
-                raise ValueError
-            if child.wait():
                 raise ValueError
         return data.decode("utf-8", "replace")
 

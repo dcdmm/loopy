@@ -15,14 +15,17 @@ const reads = [
 const git = "git " + READ.join(" ");
 const patch = git + " " + PATCH.join(" ") + " -U" + CONTEXT;
 const end = "printf '\\000\\000\\n'";
-export const SCRIPT = reads.map((args, i) =>
+const list = reads.map((args, i) =>
   git + " " + args.join(" ") + (i < 5 ? " || exit 1" : " || :") + "\n" + end
-).join("\n") + `
+).join("\n");
+export const SCRIPT = `if [ "$3" != patch ]; then
+${list}
+fi
 case "$1" in
   staged) ${patch} --cached -- "$2" || exit 1 ;;
   unstaged) ${patch} -- "$2" || exit 1 ;;
 esac
-${end}`;
+if [ "$3" != patch ]; then ${end}; fi`;
 
 export function group(label, id, names, stats) {
   if (names.code !== 0) throw new Error(names.stderr.trim() || "git diff failed");

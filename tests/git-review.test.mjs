@@ -249,6 +249,36 @@ test("only a local WSL request starts a reader, refreshes cannot extend its life
   assert.deepEqual(reads, [[["Ubuntu", "/repo"], "/repo", "work", ["unstaged", "a.ts"]]]);
 });
 
+test("next and previous worktree files request only a patch and fall back to the right side", async () => {
+  const { cx, settle } = events(), requests = [], direct = [];
+  const p = commitPane("Ubuntu", async (_, args) => {
+    direct.push(args);
+    return { code: 0, stdout: patch };
+  });
+  p.workReader = { async read(_cx, scope, root, launch, args) {
+    requests.push(Array.from(args));
+    return requests.length === 1 ? patch : undefined;
+  } };
+  p.req = { root: "/repo", source: { kind: "work" } };
+  const path = "same.ts", files = [{ path, mark: "M" }];
+  p.groups = [{ id: "staged", files }, { id: "unstaged", files }];
+  p.cur = { group: "staged", path };
+  p.stepFile(1, cx);
+  await settle();
+  assert.equal(p.doc.hunks.length, 1);
+  assert.equal(direct.length, 0);
+  p.stepFile(-1, cx);
+  await settle();
+  assert.equal(p.doc.hunks.length, 1);
+  assert.ok(direct[0].includes("--cached"));
+  assert.equal(direct[0].at(-1), path);
+  p.req.on = "ssh";
+  p.stepFile(1, cx);
+  await settle();
+  assert.equal(direct[1].includes("--cached"), false);
+  assert.deepEqual(requests, [["unstaged", path, "patch"], ["staged", path, "patch"]]);
+});
+
 test("a warmed commit opens before the previous request finishes and whole-file mode still reads Git", async () => {
   const { cx, settle } = events(), wsl = "Ubuntu", calls = [], path = "new.js";
   const req = { root: "/fast", source: graph.source(commits[0]), path };

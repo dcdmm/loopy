@@ -231,6 +231,14 @@ export default class GitDiff extends View {
     return exec("git", [...READ, ...args], { cwd: req.root, on: req.on });
   }
 
+  async workRequest(cx, req, args) {
+    const wsl = !req.on && settings()?.wsl;
+    if (!wsl || !this.workReader) return;
+    const scope = JSON.stringify([wsl, req.root]);
+    const stdout = await this.workReader.read(cx, scope, req.root, ["work", workDiff.SCRIPT], args);
+    if (typeof stdout === "string") return { code: 0, stdout };
+  }
+
   // A request from the Git panel, or the one kept from last time.
   take(o, cx) {
     if (o.source.kind !== "work" || o.on || o.root !== this.req?.root) this.workReader?.close();
@@ -381,13 +389,9 @@ export default class GitDiff extends View {
     } else if (s.kind === "work") {
       const wsl = !req.on && settings()?.wsl;
       // Polling must never start a reader or keep an idle reader alive.
-      const reader = this.want && this.workReader;
       const batch = wsl ? async (side, path) => {
-        if (reader) {
-          const scope = JSON.stringify([wsl, req.root]);
-          const stdout = await reader.read(cx, scope, req.root, ["work", workDiff.SCRIPT], [side, path]);
-          if (typeof stdout === "string") return { code: 0, stdout };
-        }
+        const result = this.want && await this.workRequest(cx, req, [side, path]);
+        if (result) return result;
         return sh(["-c", workDiff.SCRIPT, "work-diff", side, path], { cwd: req.root, on: req.on });
       } : null;
       const target = this.whole ? null : this.want?.path ? this.want : this.cur;
@@ -439,7 +443,7 @@ export default class GitDiff extends View {
     }
     // A commit's file never changes; an uncommitted one is read again every time, since the
     // same line can be edited twice and the list would look the same.
-    if (other || !this.doc || s.kind === "work") await this.open(cx, other, preview);
+    if (other || !this.doc || s.kind === "work") await this.open(cx, other, { preview });
   }
 
   // ---- one file's history
@@ -630,7 +634,7 @@ export default class GitDiff extends View {
   }
 
   // Reads the diff of the file shown. `fresh`: another file than before, so from its top.
-  async open(cx, fresh, preview) {
+  async open(cx, fresh, { preview, selected } = {}) {
     const req = this.req, s = req.source, cur = this.cur, f = this.file(), from = this.from;
     if (!f) return;
     const turn = this.opening = (this.opening ?? 0) + 1;
@@ -664,11 +668,15 @@ export default class GitDiff extends View {
         const range = s.kind === "work" ? (cur.group === "staged" ? ["--cached"] : [])
           : s.kind === "history" ? (step?.sha ? [step.parent ?? await this.emptyTree(req), step.sha] : ["HEAD"])
           : [from, this.range?.tip ?? review.sourceEnds(s)[1]];
-        let r = step?.from ? await this.gitOf(req, renamedArgs(range, context, step.from, f.path)) : null;
-        // Not paired as a rename after all: the file as that commit added it.
-        if (s.kind === "work" && !whole && preview?.path === f.path && preview.group === cur.group)
-          r = { code: 0, stdout: preview.stdout };
-        else if (!r || r.code !== 0 || !history.paired(r.stdout)) r = await this.gitOf(req, patchArgs(range, context, f.path));
+        let r;
+        if (step?.from) {
+          const pair = await this.gitOf(req, renamedArgs(range, context, step.from, f.path));
+          if (!pair.code && history.paired(pair.stdout)) r = pair;
+        } else if (s.kind === "work" && !whole) {
+          if (preview?.path === f.path && preview.group === cur.group) r = { code: 0, stdout: preview.stdout };
+          else if (selected) r = await this.workRequest(cx, req, [cur.group, f.path, "patch"]);
+        }
+        r ??= await this.gitOf(req, patchArgs(range, context, f.path));
         if (r.code !== 0) throw new Error(r.stderr.trim() || "git diff failed");
         raw = r.stdout;
         parsed = diff.parse(raw, s.kind === "branch", editable);
@@ -847,7 +855,7 @@ export default class GitDiff extends View {
     if (!f || (this.cur && this.cur.path === f.path && this.cur.group === f.group)) return;
     this.cur = { group: f.group, path: f.path }; this.whole = false; this.doc = null; this.actionError = null;
     this.remember("last", JSON.stringify({ ...this.req, path: f.path, group: f.group }));
-    cx.spawn(async (cx) => { await this.open(cx, true); cx.notify(); });
+    cx.spawn(async (cx) => { await this.open(cx, true, { selected: true }); cx.notify(); });
   }
 
   stepFile(by, cx) {
