@@ -1,7 +1,7 @@
 // One dialog owns one draft. It never goes through shared storage, the
 // system clipboard or a shell command line.
 import { div, image, svg } from "gpui-kit";
-import { Textarea, TextareaState, h_flex, v_flex } from "gpui-base";
+import { ScrollHandle, Textarea, TextareaState, h_flex, v_flex } from "gpui-base";
 import { checking, closeOverlay, hc, notify } from "herdr";
 import { agents, environment, identities, liveRows, localTerminals, projectAddresses, read } from "./reader.js";
 import { collapseDraft, compose, receiveDraft } from "./draft.js";
@@ -10,6 +10,7 @@ import { delegation, remember } from "./delegations.js";
 import { sendToAgent, startRelay, supervisorPrompt } from "./relay.js";
 
 const LIMIT = 12000;
+const WRAP_LIMIT = 6, ATTACHMENT_ROW = 31;
 const changed = "This agent changed or closed. Select it again.";
 const changedTurns = "The selected turns changed. Review the sessions before sending.";
 const uncertain = "Delivery unconfirmed. Check the terminal before resending.";
@@ -188,6 +189,7 @@ export class AgentMessage {
       return;
     }
     this.items = draft.items;
+    if (this.items.length > WRAP_LIMIT) this.attachmentScroll = ScrollHandle.new();
     this.links = draft.links ?? agentMessage.links;
     this.selected = new Map();
     this.results = draft.results ?? new Map();
@@ -217,6 +219,7 @@ export class AgentMessage {
 
   close() {
     this.closed = true;
+    this.attachmentScroll?.release();
     this.input?.release();
   }
 
@@ -474,20 +477,52 @@ export class AgentMessage {
     cx.notify();
   }
 
+  chip(t, item, i) {
+    return h_flex().flex_none().items_center().h(26).max_w(225)
+      .rounded(5).border_1().border_color(this.preview?.item === item ? t.accent : t.input).bg(t.surface)
+      .child(div().id("attachment-" + i).min_w(0).px(7).truncate().text_ellipsis_middle().child(item.name)
+        .tooltip(item.body.split("\n", 1)[0]).when(!this.busy, el => el.cursor_pointer()
+          .hover(s => s.text_color(t.accent)).on_click((_e, cx) => {
+            this.preview = this.preview?.item === item ? null : { item, body: item.body };
+            cx.notify();
+          })))
+      .child(div().id("remove-attachment-" + i).flex_none().px(6).text_color(t.muted)
+        .tooltip("Remove " + item.name).child("×").when(!this.busy, el => el.cursor_pointer()
+          .hover(s => s.text_color(t.foreground)).on_click((_e, cx) => this.remove(item, cx))));
+  }
+
   attachments(t) {
-    return h_flex().id("message-attachments").w_full().flex_wrap().gap(5)
-      .max_h(60).overflow_y_scrollbar().pr(8)
-      .children(this.items.map((item, i) => h_flex().flex_none().items_center().h(26).max_w(225)
-        .rounded(5).border_1().border_color(this.preview?.item === item ? t.accent : t.input).bg(t.surface)
-        .child(div().id("attachment-" + i).min_w(0).px(7).truncate().child(item.name)
-          .tooltip(item.body.split("\n", 1)[0]).when(!this.busy, el => el.cursor_pointer()
-            .hover(s => s.text_color(t.accent)).on_click((_e, cx) => {
-              this.preview = this.preview?.item === item ? null : { item, body: item.body };
-              cx.notify();
-            })))
-        .child(div().id("remove-attachment-" + i).flex_none().px(6).text_color(t.muted)
-          .tooltip("Remove " + item.name).child("×").when(!this.busy, el => el.cursor_pointer()
-            .hover(s => s.text_color(t.foreground)).on_click((_e, cx) => this.remove(item, cx))))));
+    const items = this.items;
+    if (items.length <= WRAP_LIMIT)
+      return h_flex().id("message-attachments").w_full().flex_wrap().gap(5)
+        .max_h(60).overflow_y_scrollbar().pr(8)
+        .children(items.map((item, i) => this.chip(t, item, i)));
+
+    // GPUI virtual rows don't allow separate preview and remove handlers.
+    // Keep a few ordinary rows either side of the viewport and use spacers
+    // so even a large draft only builds a handful of chips per keystroke.
+    const scroll = this.attachmentScroll, rows = Math.ceil(items.length / 2);
+    const top = () => Math.min(rows - 2, Math.floor(scroll.offset().y / ATTACHMENT_ROW));
+    const first = top(), start = Math.max(0, first - 4), end = Math.min(rows, first + 7);
+    const scrolled = (_e, cx) => {
+      if (this.pendingScroll || (start === 0 && end === rows)) return;
+      this.pendingScroll = true;
+      cx.timer.after(12, cx => {
+        this.pendingScroll = false;
+        if (!this.closed && first !== top()) cx.notify();
+      });
+    };
+    const box = v_flex().id("message-attachment-rows").w_full().h(ATTACHMENT_ROW * 2)
+      .overflow_y_scrollbar().mode("always").track_scroll(scroll).pr(10)
+      .on_scroll_wheel(scrolled).on_mouse_up("left", scrolled)
+      .on_mouse_move((e, cx) => { if (e.pressed_button === "left") scrolled(e, cx); });
+    if (start) box.child(div().flex_none().h(start * ATTACHMENT_ROW));
+    for (let i = start * 2; i < end * 2; i += 2)
+      box.child(h_flex().flex_none().h(ATTACHMENT_ROW).gap(5)
+        .child(this.chip(t, items[i], i))
+        .when(i + 1 < items.length, el => el.child(this.chip(t, items[i + 1], i + 1))));
+    if (end < rows) box.child(div().flex_none().h((rows - end) * ATTACHMENT_ROW));
+    return box;
   }
 
   composer(t, text, invalid) {
@@ -530,9 +565,11 @@ export class AgentMessage {
     const label = from ? "Delegate" : retry ? (count > 1 ? "Retry " + count : "Retry")
       : count > 1 ? "Send to " + count : "Send";
     return v_flex().id("agent-message").w_full().p(16).gap(10).text_size(13).text_color(t.foreground)
-      .child(h_flex().items_center().gap(12).justify_between()
+      .child(h_flex().items_center().gap(10)
         .child(div().text_size(14).font_semibold().flex_none().child(from ? "Delegate Task" : "Add to Agent"))
-        .when(!!this.source, el => el.child(div().min_w(0).truncate().text_size(12).text_color(t.muted).child(this.source)))
+        .when(this.items.length > 4, el => el.child(div().flex_none().text_size(12).text_color(t.muted)
+          .child(this.items.length + " attachments")))
+        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(this.source))
         .when(!this.busy, el => el.child(div().id("message-collapse").text_color(t.accent).cursor_pointer()
           .tooltip("Keep this draft and add more from other panels").on_click(() => this.collapse()).child("Collapse"))))
       .child(this.composer(t, text, invalid))

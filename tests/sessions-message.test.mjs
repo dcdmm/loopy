@@ -30,6 +30,7 @@ function dialog(options = {}) {
       if (method === "id") id = args[0];
       if (method === "when" && args[0]) args[1](el);
       if (method === "on_click") clicks.set(id, args[0]);
+      if (method === "on_scroll_wheel") state.wheel = args[0];
       if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
       return el;
     } });
@@ -63,6 +64,9 @@ function dialog(options = {}) {
       return options.send?.(args.at(-2)) ?? { code: 0, stdout: JSON.stringify({ turn, started: true }) };
     },
     TextareaState: { new: opts => { state.text = opts.value ?? ""; return input; } },
+    ScrollHandle: { new: () => ({
+      offset: () => ({ y: state.scrollY ?? 0 }), release: () => { state.scrollReleased = true; },
+    }) },
     Textarea: { new: element }, div: element, image: element, svg: element, h_flex: element, v_flex: element,
   };
   const opened = [];
@@ -596,6 +600,37 @@ test("explicitly removing and moving quotes to editable text updates the total l
   f.click("attachment-edit"); f.paint();
   assert.equal(f.view.items.length, 0);
   assert.equal(f.state.text, "Explain\n\nfirst\n```\n💡");
+});
+
+test("large drafts draw only nearby attachments and keep every offscreen path in order", async () => {
+  const attachments = Array.from({ length: 201 }, (_, i) =>
+    ({ label: i + ".js", source: "File · /src/" + i + ".js" }));
+  const f = dialog({ message: { attachments } });
+  f.click("message-to-t7");
+  f.type("Review");
+  assert.ok(f.labels.includes("201 attachments"));
+  assert.ok(f.clicks.has("attachment-0"));
+  assert.ok(!f.clicks.has("attachment-100"));
+  const frames = [], cx = { timer: { after: (_, cb) => frames.push(cb) }, notify: f.paint };
+  f.state.wheel({}, cx);
+  f.state.wheel({}, cx);
+  assert.equal(frames.length, 1);
+  f.state.scrollY = 99 * 31;
+  frames.pop()(cx);
+  assert.ok(!f.clicks.has("attachment-0"));
+  f.click("attachment-200"); f.paint();
+  assert.ok(f.labels.includes(attachments[200].source));
+  f.click("remove-attachment-199"); f.paint();
+  assert.ok(f.labels.includes("200 attachments"));
+  assert.ok(f.labels.includes("200.js"));
+  const expected = ["Review", "Reference material", ...attachments.filter((_, i) => i !== 199)
+    .map(item => item.source)].join("\n\n");
+  f.click("message-preview"); f.paint();
+  assert.ok(f.labels.includes(expected));
+  f.click("message-send"); await f.settle();
+  assert.equal(f.cli.at(-1).at(-1), expected);
+  f.view.close();
+  assert.ok(f.state.scrollReleased);
 });
 
 test("a collapsed draft collects across dialogs without persisting text or retargeting sessions", async () => {
