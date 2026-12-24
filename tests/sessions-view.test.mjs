@@ -1471,7 +1471,8 @@ test("Recent delays the first card, then follows each row immediately without re
     assert.deepEqual(cards(), []);
   }
   assert.deepEqual(f.requests.map(r => r.op), ["list"]);
-  f.hover(16 + 11 * 44); f.elapse(90);
+  // Ten milliseconds have already elapsed over this row.
+  f.hover(16 + 11 * 44); f.elapse(70);
   assert.deepEqual(cards(), ["11"]);
   for (let i = 10; i >= 0; i--) {
     f.hover(15 + i * 44);
@@ -1575,7 +1576,7 @@ test("wheel motion retargets in GPUI, keeps its buffer bounded and leaves pixel 
   f.paint(); await f.settle(); f.paint();
   const { scroll } = f.mod;
   assert.equal(f.host.motion[0], "top");
-  assert.ok(f.host.motion[1].duration > 0 && f.host.motion[1].duration <= 125);
+  assert.ok(f.host.motion[1].duration > 0 && f.host.motion[1].duration <= 100);
   f.wheel(20, 39, false, -3); f.paint();
   assert.equal(f.host.glideTop, -39);
   f.elapse(25); f.wheel(20, 78, false, -3); f.paint();

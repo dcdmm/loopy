@@ -21,8 +21,8 @@ const logo = (agent, t) => {
 };
 const pad = value => String(value).padStart(2, "0");
 const GROUP_HEIGHT = 30, ROW_HEIGHT = 44, HISTORY_HEIGHT = 62, RECENT_LIMIT = 12, HISTORY_PAGE = 100;
-const GLANCE_OPEN = 90, GLANCE_SETTLE = 60, WARM_PAGE = 160;
-const WHEEL_LINE = 13, GLIDE_MS = 110;
+const GLANCE_OPEN = 80, GLANCE_SETTLE = 60, WARM_PAGE = 160;
+const WHEEL_LINE = 13, GLIDE_MS = 95, WHEEL_SETTLE = 90;
 const sessionId = row => row.agent + "/" + row.id;
 // The hover card is a native popup that can paint above a modal. Overlay
 // instances share only their live IDs with this window's sidebar.
@@ -883,7 +883,7 @@ export default class Sessions extends View {
     this.browsingUntil = Date.now() + 500;
     this.scroll.wheel(event, cx);
     // History shows snippets even when the pointer is over a date heading.
-    if (this.mode === "history") this.queueMessages(cx, GLANCE_OPEN);
+    if (this.mode === "history") this.queueMessages(cx, WHEEL_SETTLE);
     if (this.preview) return;
     if (!event.local_position) return this.cancelHover(cx);
     this.hoverRow(event, cx, true);
@@ -920,7 +920,7 @@ export default class Sessions extends View {
     // Like VS Code's grouped hovers, only the first card waits. Once open,
     // update its content in this frame and debounce only the disk reads.
     if (this.hoverCard && hit) this.showGlance(hit, cx);
-    const delay = scrolling || !this.hoverCard ? GLANCE_OPEN : GLANCE_SETTLE;
+    const delay = scrolling ? WHEEL_SETTLE : this.hoverCard ? GLANCE_SETTLE : GLANCE_OPEN;
     const ticket = this.generation;
     this.hoverTimer = cx.timer.after(delay, cx => {
       if (!this.hoverEvent || this.closed || ticket !== this.generation) return;
@@ -1434,7 +1434,7 @@ export default class Sessions extends View {
           // Anchor the heading so a late or longer summary grows downwards.
           const top = Math.max(0, Math.min(this.hoverCard.middle - 44, this.scroll.viewport_size().height - 150));
           return el.child(div().id("session-glance-anchor").absolute().right(-12).top(top)
-            .transition("top", { duration: 45, easing: "ease-out" })
+            .transition("top", { duration: 40, easing: "ease-out" })
             .child(Popup.new("sessions-glance", div().size(1)).anchor("top_left")
               .content(this.glance(t, glance))));
         })
