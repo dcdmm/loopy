@@ -151,9 +151,10 @@ function fixture(read, storage = new Map(), prepareJump) {
       scroll.offset = () => ({ y: offset });
       if (!deferred) wheel(event, cx);
     },
-    press(y) {
+    press(y, fromRight) {
       const event = pointer(y + mod.scroll.buffer);
       event.bounds.height += 4 * mod.scroll.buffer;
+      if (fromRight != null) event.local_position.x = event.bounds.width - 2 * fromRight;
       down.get("session-glide")(event, cx);
     },
     pressDetails(count) { down.get("session-details")({ click_count: count }, cx); },
@@ -1809,6 +1810,47 @@ test("wheel follows a fixed pointer immediately and corrects deferred layout wit
   assert.ok(f.requests.every(req => ["list", "latest"].includes(req.op)));
   assert.deepEqual(f.launches, []);
   assert.deepEqual(f.jumps, []);
+  f.mod.close();
+});
+
+test("the hovered ellipsis opens the row menu without picking, warming or replacing a locked preview", async () => {
+  const f = fixture();
+  f.paint(); await f.settle(); f.paint();
+  f.hover(15); f.elapse(85); await f.settle(); f.paint();
+  const count = f.requests.length;
+  f.press(15, 49); f.pick("one"); f.paint();
+  assert.equal(f.mod.menu.row.key, "one");
+  assert.ok(f.nodes.has("session-attach") && f.nodes.has("session-toggle"));
+  assert.equal(f.mod.preview, null);
+  assert.equal(f.requests.length, count);
+  f.click("session-preview"); await f.settle(); f.paint();
+  const locked = f.mod.preview;
+  f.hover(63); f.paint();
+  assert.equal(f.mod.hoverCard, null);
+  assert.equal(f.mod.actionKey, "two");
+  f.press(63, 49); f.pick("one"); f.paint();
+  assert.equal(f.mod.preview, locked);
+  assert.equal(f.mod.menu, null, "discard a release on a different row");
+  f.hover(63); f.paint(); f.press(63, 49); f.pick("two"); f.paint();
+  assert.equal(f.mod.menu.row.key, "two");
+  assert.equal(f.mod.preview, locked);
+  assert.deepEqual(f.requests.filter(r => r.op === "preview").map(r => r.key), ["one"]);
+  assert.deepEqual(f.launches, []);
+  f.mod.close();
+});
+
+test("the ellipsis accounts for the address and status, and only handles the title line", async () => {
+  const f = fixture(req => req.op === "running" ? { running } : undefined);
+  f.terminals.push({ ...liveTerminal, created: 300 });
+  f.paint(); await f.settle(); f.paint();
+  f.hover(45); f.elapse(85); f.paint();
+  f.press(45, 67); f.pick("one"); f.paint();
+  assert.ok(f.nodes.has("session-delegate"));
+  assert.deepEqual(f.jumps, []);
+  f.click("session-preview"); await f.settle(); f.paint();
+  f.hover(145); f.paint(); f.press(145, 49); f.pick("two"); await f.settle(); f.paint();
+  assert.equal(f.mod.preview.row.key, "two");
+  assert.equal(f.mod.menu, null);
   f.mod.close();
 });
 

@@ -24,6 +24,7 @@ const GROUP_HEIGHT = 30, ROW_HEIGHT = 48, RECENT_LIMIT = 12, HISTORY_PAGE = 100;
 const GLANCE_OPEN = 80, GLANCE_SETTLE = 60, WARM_PAGE = 160;
 const WHEEL_LINE = 13, GLIDE_MS = 95, WHEEL_SETTLE = 90;
 const GRIP_HEIGHT = 14;
+const MORE_WIDTH = 22, ROW_PAD = 8, META_GAP = 6;
 function splitLayout(height, ratio = 0.45) {
   const space = Math.max(0, height - GRIP_HEIGHT);
   const min = Math.min(108, space / 2);
@@ -878,9 +879,9 @@ export default class Sessions extends View {
   cancelHover(cx) {
     this.hoverTimer?.cancel();
     this.wheelFrame?.cancel();
-    if (this.hoverCard && cx) cx.notify();
+    if ((this.hoverCard || this.actionKey) && cx) cx.notify();
     this.wheelFrame = this.hoverTimer = this.hoverEvent = this.waitingRow = null;
-    this.hoverCard = this.hoverKey = this.hoverMiddle = null;
+    this.hoverCard = this.hoverKey = this.hoverMiddle = this.actionKey = null;
   }
 
   showGlance({ row, middle }, cx) {
@@ -896,7 +897,7 @@ export default class Sessions extends View {
     this.scroll.wheel(event, cx);
     // History shows snippets even when the pointer is over a date heading.
     if (this.mode === "history") this.queueMessages(cx, WHEEL_SETTLE);
-    if (this.preview) return;
+    if (this.preview) return this.cancelHover(cx);
     if (!event.local_position) return this.cancelHover(cx);
     this.hoverRow(event, cx, true);
     // Some platforms apply the wheel offset at layout. Check the last
@@ -913,11 +914,14 @@ export default class Sessions extends View {
   hoverRow(event, cx, scrolling = false) {
     // A click owns the preview until another explicit action. Don't start
     // hover reads or warm a terminal jump while the user is reading.
-    if (this.preview) return;
     if (this.picker || messaging()) return this.cancelHover(cx);
     if (event.pressed_button) return;
     const hit = this.pointerHit(event);
     const key = hit?.row.key ?? null;
+    if (this.preview) {
+      if (this.actionKey !== key) { this.actionKey = key; cx.notify(); }
+      return;
+    }
     if (!scrolling && key === this.hoverKey && hit?.middle === this.hoverMiddle) {
       if (this.hoverEvent) this.hoverEvent = event;
       return;
@@ -1000,10 +1004,22 @@ export default class Sessions extends View {
 
   pressRow(event, cx) {
     this.browsingUntil = Date.now() + 500;
+    const action = this.preview ? this.actionKey : this.hoverCard?.key;
     this.cancelHover(cx);
     this.pressed = null;
     if (this.starting) return;
-    const row = this.pointerHit(event, this.scroll.buffer)?.row;
+    const hit = this.pointerHit(event, this.scroll.buffer), row = hit?.row;
+    // Virtual rows cannot own handlers. Only arm the painted ellipsis here;
+    // the native release key must still identify the same conversation.
+    if (action && row?.key === action) {
+      const scale = (this.scroll.viewport_size().height + this.scroll.buffer * 2) / event.bounds.height;
+      const x = (event.bounds.width - event.local_position.x) * scale - ROW_PAD - META_GAP - this.meta(row).width;
+      const y = event.local_position.y * scale - this.scroll.buffer - hit.middle;
+      if (x >= 0 && x <= MORE_WIDTH && y >= -21 && y <= 2) {
+        this.pressed = { menu: action };
+        return;
+      }
+    }
     if (!row || row.terminal) return;
     if (!this.live.has(row.key)) {
       if (!this.query && row.key !== this.preview?.row.key)
@@ -1026,6 +1042,10 @@ export default class Sessions extends View {
     this.cancelHover();
     const press = this.pressed;
     this.pressed = null;
+    if (press?.menu) {
+      if (press.menu === key) this.openMenu(key, cx);
+      return;
+    }
     const row = this.rows.find(item => item.key === key);
     if (!row || this.starting) return;
     if (row.group) {
@@ -1349,6 +1369,15 @@ export default class Sessions extends View {
     return row.terminal ? row.title : live?.name || this.aliases[sessionId(row)] || row.title;
   }
 
+  meta(row) {
+    const live = row.terminal || this.live.get(row.key);
+    const running = !!live && this.mode === "recent" && !this.query;
+    const text = running ? live.address : row.when || (row.updated ? elapsed(row.updated) : "");
+    // Keep the trailing columns fixed when the action appears next to them.
+    const width = Math.max(22, text.length * 8) + (live ? 14 + META_GAP : 0);
+    return { live, running, text, width };
+  }
+
   row(t, row) {
     if (row.group) {
       const closed = row.key === "done" ? !this.doneOpen : this.folded.has(row.key);
@@ -1361,10 +1390,9 @@ export default class Sessions extends View {
     }
     const inbox = this.mode === "inbox";
     const active = (this.menu?.row.key || this.starting || this.preview?.row.key) === row.key || (inbox && row.terminal.focused);
-    const live = row.terminal || this.live.get(row.key);
+    const { live, running, text, width } = this.meta(row);
     const folder = inbox ? row.project : row.cwd.split(/[\\/]/).filter(Boolean).pop() || row.cwd;
     const history = this.mode === "history";
-    const running = !!live && !history && !this.query;
     const flags = !row.terminal && (history || !!this.query || running);
     const last = this.snippets.get(row.key);
     const needsYou = live?.status === "blocked";
@@ -1372,25 +1400,40 @@ export default class Sessions extends View {
       running && needsYou ? "Needs you" : "");
     const subtitle = inbox ? [folder, row.label, live.address].filter(Boolean).join(" · ") :
       summary && folder && this.listScope() === "all" ? folder + " · " + summary : summary || folder;
-    return h_flex().h(ROW_HEIGHT).w_full().items_center().px(8).gap(8).rounded(5).cursor_pointer()
+    return h_flex().h(ROW_HEIGHT).w_full().items_center().px(ROW_PAD).gap(8).rounded(5).cursor_pointer()
       .when(active, el => el.relative().bg(t.list_selection ?? t.selected)
         .child(div().absolute().left(0).top(3).bottom(3).w(2).rounded(1).bg(t.accent)))
       .when(!active, el => el.hover(s => s.bg(t.hover)))
       .child(h_flex().size(19).items_center().justify_center().flex_none().child(logo(row.agent, t)))
       .child(v_flex().flex_1().min_w(0).gap(2)
-        .child(h_flex().gap(6).items_center()
+        .child(h_flex().gap(META_GAP).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(14).line_height("20px").text_color(t.foreground)
             .child(this.rowName(row, live)))
           .when(flags && this.done.has(sessionId(row)),
             el => el.child(icon("check", 12).text_color(t.dim)))
           .when(flags && this.pinned.has(sessionId(row)),
             el => el.child(icon("pin", 12).text_color(t.muted)))
-          .when(history && !!live, el => el.child(indicator(t, live.status)))
-          .child(div().flex_none().text_size(12).text_color(running ? t.muted : t.dim)
-            .when(running, el => el.text_right().min_w(24))
-            .child(inbox ? (row.updated ? elapsed(row.updated) : "") : running ? live.address : row.when || elapsed(row.updated)))
-          .when(!history && !!live, el => el.child(indicator(t, live.status))))
+          .when((this.preview ? this.actionKey : this.hoverCard?.key) === row.key, el => el.child(
+            h_flex().flex_none().w(MORE_WIDTH).h(20).items_center().justify_center().rounded(4)
+              .accessibility_label("More session actions").hover(s => s.bg(t.raised))
+              .child(svg("mods/git-diff/more.svg").size(16).text_color(t.foreground))))
+          .child(h_flex().flex_none().w(width).items_center().gap(META_GAP).justify_end()
+            .when(history && !!live, el => el.child(indicator(t, live.status)))
+            .child(div().flex_none().text_size(12).text_color(running ? t.muted : t.dim).child(text))
+            .when(!history && !!live, el => el.child(indicator(t, live.status)))))
         .child(div().truncate().text_size(12.5).line_height("17px").text_color(needsYou ? t.blocked : t.muted).child(subtitle)));
+  }
+
+  openMenu(key, cx) {
+    const index = this.rows.findIndex(row => row.key === key);
+    if (index < 0 || this.rows[index].group || this.starting) return;
+    this.cancelHover();
+    this.pressed = this.click = null;
+    const row = this.rows[index], live = row.terminal || this.live.get(key);
+    const y = this.heights.slice(0, index + 1).reduce((n, h) => n + h, 0) - this.scroll.offset().y;
+    const bottom = this.scroll.viewport_size().height - (row.terminal ? 40 : live ? 170 : 144);
+    this.menu = { row, live, top: Math.max(0, Math.min(y - 5, bottom)) };
+    cx.notify();
   }
 
   contextMenu(t) {
@@ -1463,16 +1506,8 @@ export default class Sessions extends View {
         .on_mouse_up("left", (_e, cx) => this.queueMessages(cx))
         .when(!rows.length, el => el.child(div().px(10).pt(14).text_size(13).text_color(t.dim).child(empty)))
         .when(rows.length > 0, el => el.child(this.scroll.list(rows, row => this.row(t, row),
-          (e, cx) => this.pressRow(e, cx), (key, cx) => this.pick(key, cx), (key, _e, cx) => {
-            const index = rows.findIndex(r => r.key === key);
-            if (index < 0 || rows[index].group || this.starting) return;
-            this.cancelHover();
-            const y = this.heights.slice(0, index + 1).reduce((n, h) => n + h, 0) - this.scroll.offset().y;
-            const live = rows[index].terminal || this.live.get(key);
-            const bottom = this.scroll.viewport_size().height - (rows[index].terminal ? 40 : live ? 170 : 144);
-            this.menu = { row: rows[index], live, top: Math.max(0, Math.min(y - 5, bottom)) };
-            cx.notify();
-          })))
+          (e, cx) => this.pressRow(e, cx), (key, cx) => this.pick(key, cx),
+          (key, _e, cx) => this.openMenu(key, cx))))
         .when(!!glance, el => {
           // Anchor the heading so a late or longer summary grows downwards.
           const top = Math.max(0, Math.min(this.hoverCard.middle - 44, this.scroll.viewport_size().height - 150));
