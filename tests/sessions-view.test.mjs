@@ -94,7 +94,8 @@ function fixture(read, storage = new Map(), prepareJump) {
         return host.editor;
       } },
     }, ["SourceView"]),
-    window: () => host, openOverlay: spec => overlays.push(spec), Date: class extends Date { static now() { return now; } },
+    window: () => host, reportedAgents: () => host.agents || [], openOverlay: spec => overlays.push(spec),
+    Date: class extends Date { static now() { return now; } },
     props: () => host.props ?? {}, savedNames: () => ({}), prepareJump,
     AgentMessage: class { constructor({ overlay }) { this.overlay = overlay; } close() {} },
     ...functionsFrom(new URL("./list-reader.js", main), {}, ["ListReader"]),
@@ -191,6 +192,30 @@ test("Inbox groups live local agents across projects without loading history, sn
   f.click("sessions-recent"); await f.settle(); f.paint();
   assert.equal(f.mod.recentScope, "project");
   assert.ok(f.nodes.has("sessions-scope"));
+  f.mod.close();
+});
+
+test("Inbox badge follows results, acknowledgments and filters across tabs without new reads", async () => {
+  const f = fixture();
+  const waiting = report("t1", "waiting", "pi"), reply = report("t2", "done");
+  f.host.agents = [waiting, reply, report("t3", "working"), report("remote/t4", "done")];
+  const badge = () => f.labels[f.labels.indexOf("Inbox") + 1];
+  f.paint(); await f.settle(); f.paint();
+  assert.equal(badge(), "2");
+  f.click("sessions-inbox");
+  f.right(f.mod.rows[1].key); f.click("inbox-toggle");
+  assert.equal(badge(), "1");
+  f.click("sessions-history"); await f.settle(); f.paint();
+  assert.equal(badge(), "1");
+  const count = f.requests.length;
+  waiting.seq++; f.paint();
+  assert.equal(badge(), "2");
+  assert.equal(f.requests.length, count);
+  f.click("sessions-filter"); f.click("filter-pi"); await f.settle(); f.paint();
+  assert.equal(badge(), "1");
+  waiting.status = "working"; f.paint();
+  assert.equal(f.mod.pendingCount, 0);
+  assert.notEqual(badge(), "0");
   f.mod.close();
 });
 

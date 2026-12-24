@@ -127,9 +127,9 @@ export function projectAddresses() {
 
 // Keep arbitrary argv (which may contain prompts) and remote terminals out
 // of the request. The reader confirms identities, never just the folder.
-export function localTerminals() {
+export function localTerminals(events = reportedAgents()) {
   const visible = new Map(panes().filter(p => p.terminal).map(p => [p.terminal, p]));
-  const reports = new Map(reportedAgents().map(r => [r.address, r]));
+  const reports = new Map(events.map(r => [r.address, r]));
   const named = new Map(spaces().filter(s => !s.machine).flatMap(s => s.tabs)
     .filter(tab => tab.named).map(tab => [tab.id, tab.name]));
   const counts = new Map();

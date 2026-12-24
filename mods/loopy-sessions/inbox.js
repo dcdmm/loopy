@@ -12,12 +12,12 @@ const sections = [
 
 // Herdr already reports agents across projects, including sub-agents. Using
 // these reports avoids any dependency on history, Python or a process scan.
-export function snapshot(query = "", filter = null) {
+export function snapshot(query = "", filter = null, events = reports()) {
   const host = settings()?.wsl || null;
   const { handled } = state();
   const groups = { blocked: [], done: [], working: [], handled: [] };
   const current = new Set(), needle = query.toLowerCase();
-  for (const a of reports()) {
+  for (const a of events) {
     if (!/^t[0-9a-z]+$/i.test(a.address)) continue;
     const status = ["waiting", "error"].includes(a.status) ? "blocked" : a.status;
     if (status !== "blocked" && status !== "done" && status !== "working") continue;

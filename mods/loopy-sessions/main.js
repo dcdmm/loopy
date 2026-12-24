@@ -2,7 +2,7 @@
 // separate identity check in names.js without loading the conversation list.
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popup, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
-import { checking, openOverlay, props, theme, window } from "herdr";
+import { agents as reportedAgents, checking, openOverlay, props, theme, window } from "herdr";
 import { AgentMessage, eligible } from "./message.js";
 import { DraftButton, draftBudget } from "./draft.js";
 import { SourceView } from "./source.js";
@@ -327,7 +327,14 @@ export default class Sessions extends View {
   }
 
   observe(cx) {
-    const terminals = localTerminals(), refs = identities(terminals);
+    // Share the host snapshot. Inbox includes other projects and omits
+    // acknowledged replies, so counting the visible running rows is wrong.
+    const events = reportedAgents();
+    const terminals = localTerminals(events), refs = identities(terminals);
+    if (!this.expanded) {
+      const { blocked, done } = snapshot(this.query, this.agent, events);
+      this.pendingCount = blocked.length + done.length;
+    }
     this.aliases = savedNames(this.where);
     const signature = JSON.stringify(refs);
     const statuses = JSON.stringify(terminals.map(t => [t.status, t.name]));
@@ -1268,7 +1275,7 @@ export default class Sessions extends View {
   filters(t) {
     const tab = (mode, label) => {
       const selected = this.mode === mode;
-      return h_flex().id("sessions-" + mode).h(30).px(3).items_center().cursor_pointer()
+      return h_flex().id("sessions-" + mode).h(31).px(3).gap(5).items_center().cursor_pointer()
         .text_size(13).text_color(selected ? t.foreground : t.muted)
         .hover(s => s.text_color(t.foreground))
         .when(selected, el => el.font_semibold().border_b(2).border_color(t.accent))
@@ -1277,19 +1284,24 @@ export default class Sessions extends View {
           this.mode = mode;
           this.search(cx);
           cx.notify();
-        }).child(label);
+        }).child(label)
+        .when(mode === "inbox" && this.pendingCount > 0, el => el.child(
+          h_flex().items_center().justify_center().h(16).min_w(16).px(4).rounded(8)
+            .text_size(11).font_semibold().bg(t.raised).text_color(t.accent)
+            .accessibility_label(this.pendingCount + " pending agents")
+            .child(this.pendingCount > 99 ? "99+" : String(this.pendingCount))));
     };
-    return v_flex().flex_none().px(10).gap(4).pb(4)
-      .child(h_flex().h(28).items_center().px(8).gap(7).rounded(5).bg(t.background)
+    return v_flex().flex_none().px(10).pt(2).gap(4).pb(4)
+      .child(h_flex().h(29).items_center().px(8).gap(7).rounded(5).bg(t.background)
         .border_1().border_color(t.input)
-        .child(icon("search", 16).text_color(t.dim))
+        .child(icon("search", 15).text_color(t.dim))
         .child(Input.new(this.input).flex_1().min_w(0).text_size(14).text_color(t.foreground))
         .when(!!this.input.value(), el => el.child(button(t, "sessions-clear", icon("x", 12), cx => {
           this.input.set_value(""); this.input.focus();
           if (this.query) this.search(cx); // set_value may already have fired change
           cx.notify();
         }))))
-      .child(h_flex().items_center().gap(6).border_b(1).border_color(t.border)
+      .child(h_flex().items_center().gap(9).border_b(1).border_color(t.border)
         .child(tab("recent", "Recent")).child(tab("history", "History")).child(tab("inbox", "Inbox")).child(div().flex_1())
         .child(button(t, "sessions-filter", this.agent ? logo(this.agent, t) : svg("mods/file-explorer/filter.svg").size(14),
           cx => { this.picker = !this.picker; cx.notify(); }, this.picker || !!this.agent)
