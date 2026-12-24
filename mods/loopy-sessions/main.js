@@ -21,7 +21,7 @@ const logo = (agent, t) => {
 };
 const pad = value => String(value).padStart(2, "0");
 const GROUP_HEIGHT = 30, ROW_HEIGHT = 44, HISTORY_HEIGHT = 62, RECENT_LIMIT = 12, HISTORY_PAGE = 100;
-const GLANCE_OPEN = 90, GLANCE_SWITCH = 60, WARM_PAGE = 160;
+const GLANCE_OPEN = 90, GLANCE_SETTLE = 60, WARM_PAGE = 160;
 const sessionId = row => row.agent + "/" + row.id;
 // The hover card is a native popup that can paint above a modal. Overlay
 // instances share only their live IDs with this window's sidebar.
@@ -787,9 +787,18 @@ export default class Sessions extends View {
 
   cancelHover(cx) {
     this.hoverTimer?.cancel();
+    this.wheelFrame?.cancel();
     if (this.hoverCard && cx) cx.notify();
-    this.hoverTimer = this.hoverEvent = this.waitingRow = null;
+    this.wheelFrame = this.hoverTimer = this.hoverEvent = this.waitingRow = null;
     this.hoverCard = this.hoverKey = this.hoverMiddle = null;
+  }
+
+  showGlance({ row, middle }, cx) {
+    this.hoverKey = row.key;
+    this.hoverMiddle = middle;
+    if (this.hoverCard?.key === row.key && this.hoverCard.middle === middle) return;
+    this.hoverCard = { key: row.key, middle };
+    cx.notify();
   }
 
   wheel(event, cx) {
@@ -799,6 +808,15 @@ export default class Sessions extends View {
     if (this.preview) return;
     if (!event.local_position) return this.cancelHover(cx);
     this.hoverRow(event, cx, true);
+    // Some platforms apply the wheel offset at layout. Check the last
+    // pointer once on the next frame without starting another read.
+    if (this.hoverCard && !this.wheelFrame) {
+      this.wheelFrame = cx.timer.after(16, cx => {
+        this.wheelFrame = null;
+        const hit = this.hoverEvent && this.pointerHit(this.hoverEvent);
+        if (hit && this.hoverCard) this.showGlance(hit, cx);
+      });
+    }
   }
 
   hoverRow(event, cx, scrolling = false) {
@@ -809,8 +827,6 @@ export default class Sessions extends View {
     if (event.pressed_button) return;
     const hit = this.pointerHit(event);
     const key = hit?.row.key ?? null;
-    // Native row highlighting stays immediate. Keep one card in place while
-    // crossing other rows or date headings, even if another render happens.
     if (!scrolling && key === this.hoverKey && hit?.middle === this.hoverMiddle) {
       if (this.hoverEvent) this.hoverEvent = event;
       return;
@@ -822,7 +838,10 @@ export default class Sessions extends View {
     this.hoverKey = key;
     this.hoverMiddle = hit?.middle;
     this.hoverEvent = event;
-    const delay = scrolling || !this.hoverCard ? GLANCE_OPEN : GLANCE_SWITCH;
+    // Like VS Code's grouped hovers, only the first card waits. Once open,
+    // update its content in this frame and debounce only the disk reads.
+    if (this.hoverCard && hit) this.showGlance(hit, cx);
+    const delay = scrolling || !this.hoverCard ? GLANCE_OPEN : GLANCE_SETTLE;
     const ticket = this.generation;
     this.hoverTimer = cx.timer.after(delay, cx => {
       if (!this.hoverEvent || this.closed || ticket !== this.generation) return;
@@ -832,13 +851,8 @@ export default class Sessions extends View {
       const target = this.pointerHit(this.hoverEvent);
       this.hoverEvent = null;
       if (!target || this.preview || messaging()) return this.cancelHover(cx);
-      const { row, middle } = target;
-      this.hoverKey = row.key;
-      this.hoverMiddle = middle;
-      if (this.hoverCard?.key !== row.key || this.hoverCard.middle !== middle) {
-        this.hoverCard = { key: row.key, middle };
-        cx.notify();
-      }
+      this.showGlance(target, cx);
+      const { row } = target;
       if (row.terminal || this.query) return;
       if (this.mode === "recent" && !row.match && needsSnippet(this.snippets, row.key)) this.queueMessages(cx, 0);
       this.hoverTimer = cx.timer.after(WARM_PAGE - delay, cx => {
@@ -1348,7 +1362,7 @@ export default class Sessions extends View {
           // Anchor the heading so a late or longer summary grows downwards.
           const top = Math.max(0, Math.min(this.hoverCard.middle - 44, this.scroll.viewport_size().height - 150));
           return el.child(div().id("session-glance-anchor").absolute().right(-12).top(top)
-            .transition("top", { duration: 70, easing: "ease-out" })
+            .transition("top", { duration: 45, easing: "ease-out" })
             .child(Popup.new("sessions-glance", div().size(1)).anchor("top_left")
               .content(this.glance(t, glance))));
         })

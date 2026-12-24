@@ -1447,7 +1447,7 @@ test("the native hover card stays behind a message dialog and returns on the nex
   f.mod.close();
 });
 
-test("sweeping across Recent skips transient rows and keeps the previous card until the next one settles", async () => {
+test("Recent delays the first card, then follows each row immediately without reading skipped pages", async () => {
   const rows = Array.from({ length: 12 }, (_, i) => ({ ...first, id: String(i), key: String(i), title: "Row " + i }));
   const f = fixture(req => req.op === "list" ? { rows } : req.op === "latest" ? { latest: {} } : undefined);
   f.mod.scroll.height = 600;
@@ -1464,8 +1464,9 @@ test("sweeping across Recent skips transient rows and keeps the previous card un
   f.hover(16 + 11 * 44); f.elapse(90);
   assert.deepEqual(cards(), ["11"]);
   for (let i = 10; i >= 0; i--) {
-    f.hover(15 + i * 44); f.elapse(15);
-    assert.deepEqual(cards(), ["11"]);
+    f.hover(15 + i * 44);
+    assert.deepEqual(cards(), [String(i)]);
+    f.elapse(15);
   }
   f.elapse(55);
   assert.deepEqual(cards(), ["0"]);
@@ -1473,6 +1474,26 @@ test("sweeping across Recent skips transient rows and keeps the previous card un
   assert.deepEqual(f.requests.filter(r => r.op === "preview").map(r => r.key), ["0"]);
   f.leave(); f.elapse(200);
   assert.deepEqual(cards(), []);
+  f.mod.close();
+});
+
+test("an open card follows a stationary pointer during scrolling without waiting for a summary", async () => {
+  const batch = pending();
+  const rows = Array.from({ length: 12 }, (_, i) => ({ ...first, id: String(i), key: String(i), title: "Row " + i }));
+  const f = fixture(req => req.op === "list" ? { rows } : req.op === "latest" ? batch.promise : undefined);
+  f.paint(); await f.settle(); f.paint();
+  f.hover(20); f.elapse(95); f.paint();
+  for (const i of [1, 3, 6, 8]) {
+    f.wheel(20, 44 * i); f.paint();
+    assert.equal(f.labels.filter(s => s === "Row " + i).length, 2);
+    f.elapse(20);
+  }
+  assert.deepEqual(f.requests.map(r => r.op), ["list", "latest"]);
+  f.wheel(20, 44, true); f.elapse(20); f.paint();
+  assert.equal(f.labels.filter(s => s === "Row 1").length, 2);
+  f.leave(); batch.resolve({ latest: {} }); await f.settle(); f.elapse(200); f.paint();
+  assert.equal(f.mod.hoverCard, null);
+  assert.equal(f.requests.length, 2);
   f.mod.close();
 });
 
