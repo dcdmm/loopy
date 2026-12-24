@@ -48,7 +48,7 @@ function fixture(read, storage = new Map(), prepareJump) {
   const input = { on(name, fn) { inputEvents[name] = fn; }, value: () => query, focus() {}, release() {},
     set_value(text) { query = text; inputEvents.change({}, cx); } };
   function element() {
-    let id, focus;
+    let id, focus, open;
     const el = new Proxy({}, { get: (_, method) => (...args) => {
       if (method === "id") id = args[0];
       if (method === "track_focus") focus = args[0];
@@ -57,6 +57,8 @@ function fixture(read, storage = new Map(), prepareJump) {
       };
       if (method === "when" && args[0]) args[1](el);
       if (method === "on_click") nodes.set(id, args[0]);
+      if (method === "open") open = args[0];
+      if (method === "on_open_change") nodes.set(id, (_e, cx) => args[0](!open, cx));
       if (method === "on_item_click") pick = args[0];
       if (method === "on_item_secondary_click") right = args[0];
       if (method === "line_height" && id === "session-list") host.wheelLine = args[0];
@@ -108,6 +110,7 @@ function fixture(read, storage = new Map(), prepareJump) {
       { ready: true } : { total: 1, messages: [{ role: "user", text: req.id }] }); },
     InputState: { new: () => input }, Input: { new: element }, theme: () => ({}),
     VirtualListScrollHandle: { new: () => scroll }, Scrollbar: { vertical: element }, Popup: { new: element },
+    Popover: { new: id => element().id(id) },
     v_virtual_list: (id, n, keyHeight, key, render) => {
       assert.equal(keyHeight.length, n);
       assert.equal(render({ start: 0, end: n }).length, n);
@@ -1331,6 +1334,27 @@ test("a hidden panel stays idle, reopens after a cancelled load and does not res
   assert.equal(f.requests.length, 2);
   assert.equal(f.mod.loading, false);
   assert.equal(f.mod.items.length, 2);
+  f.mod.close();
+});
+
+test("the agent popover clears the hover card and leaves the list and selection intact on dismissal", async () => {
+  const f = fixture();
+  f.paint(); await f.settle(); f.paint();
+  const rows = f.mod.rows;
+  f.hover(20); f.elapse(85); f.paint();
+  assert.ok(f.mod.hoverCard);
+  f.click("sessions-filter");
+  assert.ok(f.nodes.has("filter-null") && f.nodes.has("filter-agy"));
+  f.hover(55); f.elapse(90); f.paint();
+  assert.equal(f.mod.hoverCard, null);
+  f.click("sessions-filter");
+  assert.ok(!f.nodes.has("filter-agy"));
+  f.pick("one"); await f.settle(); f.paint();
+  const state = f.mod.preview;
+  f.click("sessions-filter"); f.click("filter-null");
+  assert.equal(f.mod.rows, rows);
+  assert.equal(f.mod.preview, state);
+  assert.equal(f.requests.filter(r => r.op === "list").length, 1);
   f.mod.close();
 });
 

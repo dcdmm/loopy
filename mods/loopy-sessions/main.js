@@ -1,7 +1,7 @@
 // History loads only in the visible stack child. Rename events use the
 // separate identity check in names.js without loading the conversation list.
 import { View, div, image, svg } from "gpui-kit";
-import { h_flex, v_flex, Input, InputState, Popup, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
+import { h_flex, v_flex, Input, InputState, Popover, Popup, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { agents as reportedAgents, checking, openOverlay, props, theme, window } from "herdr";
 import { AgentMessage, eligible } from "./message.js";
 import { DraftButton, draftBudget } from "./draft.js";
@@ -907,7 +907,7 @@ export default class Sessions extends View {
     // A click owns the preview until another explicit action. Don't start
     // hover reads or warm a terminal jump while the user is reading.
     if (this.preview) return;
-    if (messaging()) return this.cancelHover(cx);
+    if (this.picker || messaging()) return this.cancelHover(cx);
     if (event.pressed_button) return;
     const hit = this.pointerHit(event);
     const key = hit?.row.key ?? null;
@@ -1272,6 +1272,36 @@ export default class Sessions extends View {
       }).tooltip("Refresh sessions"));
   }
 
+  agentFilter(t) {
+    const filter = () => svg("mods/file-explorer/filter.svg").size(14);
+    const trigger = h_flex().id("sessions-filter-trigger").h(25).px(5).gap(4).items_center().rounded(5)
+      .cursor_pointer().text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+      .when(this.picker || !!this.agent, el => el.bg(t.raised))
+      .tooltip("Filter by agent · " + (agents[this.agent]?.label || "All agents")).accessibility_label("Filter by agent")
+      .child(this.agent ? logo(this.agent, t) : filter()).child(icon("chevron-down", 10));
+    const menu = v_flex().w(172).gap(1).bg(t.popover).text_color(t.foreground).p(4).rounded(6)
+      .border_1().border_color(t.border).shadow_md();
+    if (this.picker) for (const id of [null, ...Object.keys(agents)]) {
+      menu.child(button(t, "filter-" + id, id ? logo(id, t) : filter(), cx => {
+        this.picker = false;
+        if (id !== this.agent) {
+          this.agent = id;
+          this.search(cx);
+        }
+        cx.notify();
+      }, id === this.agent).gap(8)
+        .child(div().flex_1().child(id ? agents[id].label : "All agents"))
+        .when(id === this.agent, el => el.child(icon("check", 13).text_color(t.accent))));
+    }
+    return Popover.new("sessions-filter").anchor("top_right").open(!!this.picker)
+      .on_open_change((open, cx) => {
+        this.picker = open;
+        this.menu = null;
+        this.cancelHover();
+        cx.notify();
+      }).trigger(trigger).content(menu);
+  }
+
   filters(t) {
     const tab = (mode, label) => {
       const selected = this.mode === mode;
@@ -1303,15 +1333,7 @@ export default class Sessions extends View {
         }))))
       .child(h_flex().items_center().gap(9).border_b(1).border_color(t.border)
         .child(tab("recent", "Recent")).child(tab("history", "History")).child(tab("inbox", "Inbox")).child(div().flex_1())
-        .child(button(t, "sessions-filter", this.agent ? logo(this.agent, t) : svg("mods/file-explorer/filter.svg").size(14),
-          cx => { this.picker = !this.picker; cx.notify(); }, this.picker || !!this.agent)
-          .tooltip("Filter by agent · " + (agents[this.agent]?.label || "All agents")).accessibility_label("Filter by agent")
-          .child(icon("chevron-down", 11))))
-      .when(this.picker, el => el.child(v_flex().gap(1).bg(t.popover).p(4).rounded(6)
-        .children([null, ...Object.keys(agents)].map(id =>
-          button(t, "filter-" + id, id ? agents[id].label : "All agents", cx => {
-            this.agent = id; this.search(cx); cx.notify();
-          }, id === this.agent)))));
+        .child(this.agentFilter(t)));
   }
 
   rowName(row, live) {
