@@ -1309,10 +1309,11 @@ export default class Sessions extends View {
   row(t, row) {
     if (row.group) {
       const closed = row.key === "done" ? !this.doneOpen : this.folded.has(row.key);
-      return h_flex().h(GROUP_HEIGHT).items_center().gap(5).px(7).rounded(4)
-        .cursor_pointer().text_size(13).text_color(t.muted).hover(s => s.bg(t.hover))
-        .child(icon(closed ? "chevron-right" : "chevron-down", 12))
-        .child(div().font_semibold().child(row.group))
+      return h_flex().h(GROUP_HEIGHT).w_full().items_center().gap(6).px(8).rounded(4)
+        .cursor_pointer().text_size(12.5).text_color(t.dim).hover(s => s.bg(t.hover))
+        .child(icon(closed ? "chevron-right" : "chevron-down", 11))
+        .child(div().min_w(0).truncate().font_semibold().text_color(t.muted).child(row.group))
+        .child(div().flex_1().h(1).mx(4).bg(t.border))
         .when(row.count != null, el => el.child(div().text_size(12).child(String(row.count))));
     }
     const inbox = this.mode === "inbox";

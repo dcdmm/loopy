@@ -849,6 +849,8 @@ test("folding a group preserves its count and the virtual list's hit targets", a
   f.pick("pinned"); f.paint();
   assert.deepEqual(keys(), ["pinned", "recent", "two"]);
   assert.equal(f.mod.rows[0].count, 1);
+  assert.deepEqual(f.labels.slice(f.labels.indexOf("Pinned"), f.labels.indexOf("Recent", f.labels.indexOf("Pinned")) + 2),
+    ["Pinned", "1", "Recent", "1"]);
   f.hover(70); assert.equal(f.mod.hoverKey, "two");
   f.pick("pinned"); f.paint();
   assert.deepEqual(keys(), ["pinned", "one", "recent", "two"]);
@@ -857,6 +859,7 @@ test("folding a group preserves its count and the virtual list's hit targets", a
   f.pick("group-Today"); f.paint();
   assert.deepEqual(keys(), ["group-Today"]);
   assert.equal(f.mod.rows[0].count, 2);
+  assert.deepEqual(f.labels.slice(-2), ["Today", "2"]);
   f.pick("group-Today"); f.paint();
   assert.deepEqual(keys(), ["group-Today", "one", "two"]);
   f.mod.close();
