@@ -501,10 +501,28 @@ test("History search glances use the matching text and never prefetch the full s
   f.paint(); f.click("sessions-history"); await f.settle(); f.paint();
   f.input.set_value("matching"); f.expire(); await f.settle(); f.paint();
   f.hover(45); f.expire(); await f.settle(); f.paint();
-  assert.equal(f.labels.filter(s => s === "matching line").length, 2);
+  assert.ok(f.labels.includes("matching") && f.labels.includes(" line"), "highlight only the hit in the row");
+  assert.equal(f.labels.filter(s => s === "matching line").length, 1, "plain text in the glance");
   assert.ok(f.requests.every(req => req.op === "list"));
   f.click("sessions-recent"); f.expire(); await f.settle(); f.paint();
   assert.equal(f.mod.hoverKey, null);
+  f.mod.close();
+});
+
+test("search highlights literal Unicode hits in aliases, underlying titles, paths and IDs", async () => {
+  const row = { ...first, title: "整理🙂对话", id: "qa-test-123", cwd: "C:\\Development\\Demo" };
+  const f = fixture(() => ({ rows: [row] }));
+  f.host.aliases = { "codex/qa-test-123": "Fix [A.*] now" };
+  f.paint(); await f.settle(); f.paint();
+  for (const [query, visible] of [["[a.*]", "[A.*]"], ["🙂对", "🙂对"], ["\\dev", "\\Dev"], ["test-1", "test-1"]]) {
+    f.input.set_value(query); f.expire(); await f.settle(); f.paint();
+    assert.ok(f.labels.includes(visible), visible);
+    assert.deepEqual(f.host.sizes.slice(1, -1), [48]);
+  }
+  f.input.set_value(""); await f.settle(); f.paint();
+  assert.ok(f.labels.includes("Fix [A.*] now"));
+  assert.equal(row.title, "整理🙂对话");
+  assert.ok(f.requests.every(req => req.op === "list"));
   f.mod.close();
 });
 

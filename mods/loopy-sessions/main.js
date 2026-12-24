@@ -71,6 +71,19 @@ function grouped(items, now = new Date(), folded = new Set()) {
 
 const needsSnippet = (cache, key) => !cache.has(key) || cache.get(key)?.stale;
 
+// Keep the first literal hit visible even if its prefix is a long path.
+// Ordinary rows stay plain text. Never parse conversation text as markup.
+function markedText(t, pattern, text) {
+  const match = pattern?.exec(text);
+  if (!match) return text;
+  return h_flex().w_full().min_w(0).overflow_hidden().whitespace_nowrap()
+    .when(match.index > 0, el => el.child(div().min_w(0).max_w("40%").truncate().text_ellipsis_start()
+      .child(text.slice(0, match.index))))
+    .child(div().flex_none().max_w("60%").truncate().rounded(3).bg(t.selection).text_color(t.foreground)
+      .font_semibold().child(match[0]))
+    .child(div().flex_1().min_w(0).truncate().child(text.slice(match.index + match[0].length)));
+}
+
 // The native list owns scrolling, clipping and hit testing. Its offset jumps
 // immediately on a wheel tick. Keep a few extra rows painted on both sides
 // so the whole list can ease into that offset without exposing a blank strip.
@@ -526,6 +539,8 @@ export default class Sessions extends View {
     this.live.clear();
     this.scroll.scroll_to_item(0);
     this.query = this.input.value().trim();
+    this.pattern = this.query && this.query.length <= 512
+      ? new RegExp(this.query.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&"), "iu") : null;
     this.root = null;
     if (this.mode === "inbox") {
       this.watch = null;
@@ -1398,8 +1413,14 @@ export default class Sessions extends View {
     const needsYou = live?.status === "blocked";
     const summary = row.match || (last ? (last.role === "user" ? "You · " : "") + last.text :
       running && needsYou ? "Needs you" : "");
-    const subtitle = inbox ? [folder, row.label, live.address].filter(Boolean).join(" · ") :
+    const name = this.rowName(row, live);
+    let subtitle = inbox ? [folder, row.label, live.address].filter(Boolean).join(" · ") :
       summary && folder && this.listScope() === "all" ? folder + " · " + summary : summary || folder;
+    if (this.pattern && !inbox && !this.pattern.test(name) && !this.pattern.test(subtitle)) {
+      // The reader also matches the original title behind an alias, parent
+      // directories and the session ID. Show what made this result match.
+      subtitle = [row.title, row.cwd, row.id].find(s => s && this.pattern.test(s)) || subtitle;
+    }
     return h_flex().h(ROW_HEIGHT).w_full().items_center().px(ROW_PAD).gap(8).rounded(5).cursor_pointer()
       .when(active, el => el.relative().bg(t.list_selection ?? t.selected)
         .child(div().absolute().left(0).top(3).bottom(3).w(2).rounded(1).bg(t.accent)))
@@ -1408,7 +1429,7 @@ export default class Sessions extends View {
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(h_flex().gap(META_GAP).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(14).line_height("20px").text_color(t.foreground)
-            .child(this.rowName(row, live)))
+            .child(markedText(t, this.pattern, name)))
           .when(flags && this.done.has(sessionId(row)),
             el => el.child(icon("check", 12).text_color(t.dim)))
           .when(flags && this.pinned.has(sessionId(row)),
@@ -1421,7 +1442,8 @@ export default class Sessions extends View {
             .when(history && !!live, el => el.child(indicator(t, live.status)))
             .child(div().flex_none().text_size(12).text_color(running ? t.muted : t.dim).child(text))
             .when(!history && !!live, el => el.child(indicator(t, live.status)))))
-        .child(div().truncate().text_size(12.5).line_height("17px").text_color(needsYou ? t.blocked : t.muted).child(subtitle)));
+        .child(div().truncate().text_size(12.5).line_height("17px").text_color(needsYou ? t.blocked : t.muted)
+          .child(markedText(t, this.pattern, subtitle))));
   }
 
   openMenu(key, cx) {
