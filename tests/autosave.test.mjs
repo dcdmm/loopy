@@ -52,6 +52,132 @@ function editor(host = {}) {
   return { ed, cx, tick, settle, disk, writes, notices, open, type, stored: () => stored.open };
 }
 
+async function sourceEditor(path, text, parseMs = 0) {
+  let time = 10000;
+  const states = [];
+  const f = editor({
+    Date: { now: () => time },
+    EditorState: { new(options) {
+      if (options.language !== "txt") time += parseMs;
+      const state = {
+        options, text: options.value, handlers: {}, range: { start: 0, end: 0 },
+        on(event, handle) { this.handlers[event] = handle; },
+        selected_range() { return this.range; }, set_selected_range(range) { this.range = range; },
+        value() { assert.ok(!this.released); return this.text; },
+        set_value(text) { this.text = text; }, set_tab_size() {},
+        set_soft_wrap(wrap) { this.wrap = wrap; }, focus() { this.focused = true; },
+        release() { assert.ok(!this.released); this.released = true; },
+      };
+      states.push(state);
+      return state;
+    } },
+  });
+  f.disk.set(path, text);
+  f.ed.load({ path }, f.cx);
+  await f.settle();
+  const d = f.ed.doc();
+  assert.equal(d.error, null);
+  return { ...f, d, states, toggle() { f.ed.command("toggle-syntax", f.cx); } };
+}
+
+test("long scripts avoid the first full parse and keep one native buffer through a typing burst", async () => {
+  const text = await readFile(new URL("../install.py", import.meta.url), "utf8");
+  const { d, states, type, tick, settle, writes } = await sourceEditor("install.py", text);
+  assert.equal(states.length, 1);
+  assert.equal(states[0].options.language, "txt");
+  assert.equal(d.language, "py");
+  assert.equal(d.fast, true);
+  let value = text;
+  for (const ch of "中文 🐍 abcdefghijklmnopqrstuvwxyz") {
+    type(d, value += ch);
+    tick(20);
+  }
+  assert.equal(states.length, 1);
+  assert.equal(writes.length, 0);
+  tick(1000);
+  await settle();
+  assert.deepEqual(writes, [["install.py", value, text]]);
+  assert.equal(d.state, states[0]);
+});
+
+test("keep normal highlighting for small, cheap and read-only files, and respect language aliases", async () => {
+  for (const [name, length, cost, language, fast] of [
+    ["small.py", 500, 70, "py", false],
+    ["large.ts", 34000, 0, "txt", true],
+    ["data.json", 18000, 4, "json", false],
+    ["large.rs", 26000, 38, "txt", true],
+    ["notes.txt", 22000, 42, "txt", false],
+    ["readonly.py", 400001, 90, "py", false],
+  ]) {
+    const { d, states, toggle } = await sourceEditor(name, "x".repeat(length), cost);
+    assert.equal(d.state.options.language, language, name);
+    assert.equal(Boolean(d.fast), fast, name);
+    if (name === "large.rs") {
+      assert.equal(states[0].released, true);
+      toggle();
+      assert.equal(d.state.options.language, "rs");
+    }
+    if (d.readonly || name === "notes.txt") {
+      toggle();
+      assert.equal(states.length, 1);
+    }
+  }
+});
+
+test("a syntax switch carries a pending native edit and the selection, and a peek retains undo", async () => {
+  const base = "x".repeat(16000);
+  const { d, states, toggle, tick, writes, settle, ed, cx } = await sourceEditor("app.ts", base);
+  const first = d.state, range = { start: 1, end: 4 };
+  first.text = "中文字符" + base;
+  first.range = range;
+  toggle();
+  const highlighted = d.state;
+  assert.equal(highlighted.options.language, "js");
+  assert.equal(highlighted.text, first.text);
+  assert.deepEqual(highlighted.range, range);
+  assert.ok(highlighted.focused && d.dirty);
+  ed.command("wrap", cx);
+  toggle();
+  assert.equal(d.state, first);
+  assert.equal(first.wrap, false);
+  assert.equal(states.length, 2);
+  assert.equal(highlighted.released, undefined);
+  highlighted.handlers.change({}, cx);
+  tick(1000);
+  await settle();
+  assert.deepEqual(writes, [["app.ts", first.text, base]]);
+  ed.releaseDoc(d);
+  assert.ok(first.released && highlighted.released);
+});
+
+test("a new edit or reload invalidates an alternate buffer so it can never restore stale text", async () => {
+  for (const external of [false, true]) {
+    const { d, ed, type, cx, toggle } = await sourceEditor("demo.py", "x".repeat(11000));
+    const first = d.state;
+    toggle();
+    if (external) ed.take(d, "new on disk", cx);
+    else type(d, "new local draft");
+    assert.equal(first.released, true);
+    toggle();
+    assert.notEqual(d.state, first);
+    assert.equal(d.state.value(), external ? "new on disk" : "new local draft");
+    assert.equal(d.dirty, !external);
+  }
+});
+
+test("the toolbar offers faster typing when a small script grows without switching under the cursor", async () => {
+  const { d, ed, type, cx, states } = await sourceEditor("demo.py", "print(1)");
+  ed.button = (_t, _id, label, _tip, click) => ({ label, click });
+  const button = () => ed.acts({}, d.side, d)[0];
+  assert.equal(button(), undefined);
+  type(d, "x".repeat(15000));
+  assert.equal(button().label, "Fast typing");
+  assert.equal(d.state, states[0]);
+  button().click(cx);
+  assert.equal(button().label, "Highlight");
+  assert.equal(d.state.options.language, "txt");
+});
+
 test("each file saves one second after its last edit, even in a background tab", async () => {
   const memory = {};
   const { open, type, tick, settle, writes } = editor({ globalThis: memory });

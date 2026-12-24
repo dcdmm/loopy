@@ -117,6 +117,7 @@ WSL 下，Loopy 顶部 **+** 和右键菜单支持加速启动 Bash 和常用 Ag
 - 在 Files 中单击 **PDF** 可只读预览 50 MiB 以内的文件。滚轮连续翻页，**Pages** 切换缩略图，点击缩略图可跳页。`Ctrl + 滚轮` 或 `+`、`-` 缩放，`0` 适应窗口。将鼠标悬停在底部的预览尺寸上可查看渲染引擎。
 - Windows x64 和 WSL 共用随 Loopy 安装的 PDFium。WSL 需能启动 Windows 程序。预览在本机按页生成，原文件保持不变。内置引擎无法打开时会尝试当前环境已有的 Poppler 或 MuPDF。需要密码的 PDF 可用 **Open externally** 打开。
 - `Ctrl + F` 在文件内查找。`Ctrl + Shift + P` 搜索 `Toggle Line Wrap` 切换换行。与编辑器或 Git 并排时，鼠标移到终端上边缘可显示分屏按钮。
+- 较长的 Python、JS/TS 和其他高亮耗时的文件会优先流畅输入。点 **Highlight** 开启语法高亮，点 **Fast typing** 关闭。也可在命令面板搜索 `Toggle Syntax Highlighting`。切换后只查看再切回会保留撤销记录，在新模式里编辑会重新开始记录。
 
 ### 文件操作
 

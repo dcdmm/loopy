@@ -28,6 +28,12 @@
       "words": "url browser website"
     },
     {
+      "title": "Editor: Toggle Syntax Highlighting",
+      "command": "file-editor.toggle-syntax",
+      "group": "Editor",
+      "words": "code color fast typing plain text performance"
+    },
+    {
       "title": "Editor: Toggle Line Wrap",
       "command": "file-editor.wrap",
       "group": "Editor",

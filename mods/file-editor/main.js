@@ -155,6 +155,14 @@ function openWeb(url, cx) {
 // At most this many of the find bar's matches are lit in the preview: each is a call in render().
 const LIT_MOST = 300;
 const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", cjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html", markdown: "md", mdx: "md" };
+// Herdr 0.1.21 reparses the entire document on every edit. Avoid the initial
+// parse too for known slow grammars. Other grammars vary widely in cost.
+const HIGHLIGHT_MS = 25;
+function slowScript(language, length) {
+  if (language === "py" || language === "pyw" || language === "python") return length >= 10000;
+  return (language === "js" || language === "javascript") && length >= 16000;
+}
+
 // The step a task begun in render() waits before it does anything: out of the draw, and
 // still this pane's. Not `await null`: that continuation waits in the one job queue every mod
 // shares, and runs in whichever view's drain comes first, under that mod's scope. What it then
@@ -499,19 +507,9 @@ export default class FileEditor extends View {
         d.dirty = draft !== null && draft !== text;
         // The file moved on while the unsaved text waited.
         if (draft !== null && (text === null || text !== d.base)) { if (text === null) { d.base = null; d.notice = "gone"; } else { d.notice = "changed"; d.disk = text; } }
-        const t = theme(), ext = d.name.includes(".") ? d.name.split(".").pop().toLowerCase() : "txt";
-        const indent = indentOf(d);
-        d.state = EditorState.new({
-          language: LANG[ext] ?? ext, value: shown, readonly: Boolean(d.readonly), soft_wrap: d.wrap,
-          font_family: settings().font_family, font_size: textSize(), tab_size: indent.size, hard_tabs: indent.hard,
-          syntax: editorSyntax(t),
-        });
-        d.state.on("change", (_e, cx) => this.changed(d, cx));
-        d.state.on("submit", (e, cx) => this.entered(d, e, cx));
-        d.state.on("focus", (_e, cx) => {
-          if (this.cur !== d.side) { this.enter(d.side); cx.notify(); }
-          this.look(d, cx); this.head(d, cx);
-        });
+        const ext = d.name.includes(".") ? d.name.split(".").pop().toLowerCase() : "txt";
+        d.language = LANG[ext] ?? ext;
+        d.state = this.editorState(d);
         if (this.shown(d)) this.found(d.side);
         if (show && this.want?.id === id && this.want.grab && this.shown(d) && d.side === this.cur) this.focus();
         reveal(d);
@@ -527,6 +525,54 @@ export default class FileEditor extends View {
     });
   }
 
+  editorState(d, fast) {
+    const auto = fast == null && !d.readonly && d.language !== "txt";
+    if (auto && slowScript(d.language, d.text.length)) fast = true;
+    const indent = indentOf(d);
+    const options = {
+      language: fast ? "txt" : d.language, value: d.text, readonly: Boolean(d.readonly), soft_wrap: d.wrap,
+      font_family: settings().font_family, font_size: textSize(), tab_size: indent.size, hard_tabs: indent.hard,
+      syntax: editorSyntax(theme()),
+    };
+    const start = Date.now();
+    let state = EditorState.new(options);
+    if (auto && !fast && d.text.length >= 12000 && Date.now() - start >= HIGHLIGHT_MS) {
+      state.release();
+      state = EditorState.new({ ...options, language: "txt" });
+      fast = true;
+    }
+    // Ignore queued events from the other mode, including a delayed submit.
+    state.on("change", (_e, cx) => { if (d.state === state) this.changed(d, cx); });
+    state.on("submit", (e, cx) => { if (d.state === state) this.entered(d, e, cx); });
+    state.on("focus", (_e, cx) => {
+      if (d.state !== state) return;
+      if (this.cur !== d.side) { this.enter(d.side); cx.notify(); }
+      this.look(d, cx); this.head(d, cx);
+    });
+    d.fast = fast;
+    return state;
+  }
+
+  // Changing a native editor's language requires a new state. Never swap
+  // during typing. Keep the old undo stack until the other mode is edited.
+  toggleSyntax(d, cx) {
+    if (!d?.state || !d.language || d.language === "txt" || d.readonly || d.preview || this.closing) return;
+    this.changed(d, cx);
+    const previous = d.state, range = previous.selected_range(), fast = !d.fast;
+    let next;
+    try { next = d.alternate ?? this.editorState(d, fast); }
+    catch (e) {
+      notify({ title: "Couldn't switch syntax highlighting", body: String(e?.message ?? e), level: "error" });
+      return;
+    }
+    if (d.alternate) next.set_soft_wrap(d.wrap);
+    d.alternate = previous;
+    d.state = next;
+    d.fast = fast;
+    next.set_selected_range(range);
+    next.focus();
+  }
+
   // The keyboard comes here: to the text, or to the pane itself when there is none to type in.
   focus() {
     const d = this.doc();
@@ -539,6 +585,8 @@ export default class FileEditor extends View {
   syncText(d) {
     const text = d.state.value();
     if (text === d.text) return false;
+    d.alternate?.release();
+    d.alternate = null;
     d.prev = d.text;
     d.text = text;
     // A conflict snapshot may already be stale. Keep the draft until the conflict is resolved.
@@ -866,6 +914,8 @@ export default class FileEditor extends View {
   // The file's text, as it is on disk, becomes the editor's.
   take(d, text, cx) {
     this.cancelSave(d);
+    d.alternate?.release();
+    d.alternate = null;
     const sel = d.state.selected_range();
     d.base = d.text = d.prev = text;
     this.textStats(d);
@@ -1266,6 +1316,7 @@ export default class FileEditor extends View {
     const source = d.of ?? d;
     if (!d.of || !source.preview) this.clearMarkdown(source);
     d.state?.release();
+    d.alternate?.release();
     d.csvScroll?.release();
     if (d.media?.cacheKey && !d.mediaError && !(d.kind === "pdf" && d.previewJob)) previews.releaseMedia(d.media);
     else previews.discard(d.media?.dir);
@@ -1475,6 +1526,7 @@ export default class FileEditor extends View {
       return;
     }
     if (name === "reveal") return this.revealInFiles(d);
+    if (name === "toggle-syntax") return this.toggleSyntax(d, cx);
     if (name === "save") return this.save(d, cx);
     if ((name === "find" || name === "replace") && d?.state) {
       if (d.preview && !d.markdown) this.unpreview(d, null, cx);
@@ -1870,6 +1922,11 @@ export default class FileEditor extends View {
     // A button's command is for its own side, which the keyboard may not be on yet.
     const does = name => cx => { this.enter(side); this.command(name, cx); };
     if (d?.state) {
+      if (!d.preview && !d.readonly && (d.fast != null || slowScript(d.language, d.text.length))) {
+        const tip = d.fast ? "Enable syntax highlighting for this tab" : "Disable syntax highlighting for faster typing";
+        out.push(this.button(t, `fe-syntax-${k}`, d.fast ? "Highlight" : "Fast typing",
+          tip + ". Editing in the new mode starts a separate undo history.", does("toggle-syntax")));
+      }
       if (d.kind) out.push(this.button(t, `fe-preview-${k}`, d.preview ? "Edit" : "Preview", hint(d.preview ? "Back to the text" : "Show it rendered", "preview"), does("preview"), { on: d.preview }));
       if (d.diff.marks.length > 0 && !d.preview) out.push(this.button(t, `fe-changes-${k}`, `±${d.diff.marks.length}`,
         hint(`${d.diff.marks.length === 1 ? "1 change" : `${d.diff.marks.length} changes`} since the last commit: go to the next`, "next-change"), does("next-change")));
