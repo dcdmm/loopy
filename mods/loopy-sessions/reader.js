@@ -147,14 +147,14 @@ export function localTerminals() {
     const single = pane && counts.get(pane.tab) === 1;
     const manual = pane?.name || report?.pane_name || (single && named.get(pane.tab));
     const name = manual ? manual.trim().slice(0, 160) : single ? "" : null;
-    return { address: t.address, pid: t.pid, created: t.created_ms, agent, title, status, name, cwd: fg.cwd || pane?.cwd || t.cwd,
+    return { address: t.address, pid: t.pid, created: t.created_ms, agent, title, status, turn: t.turn, name, cwd: fg.cwd || pane?.cwd || t.cwd,
       argv: resumeArgs(t.argv), foreground: { pid: fg.pid, name: fg.name, cwd: fg.cwd, argv: resumeArgs(fg.argv) } };
   }).filter(t => t.agent || t.argv.length || t.foreground.argv.length);
 }
 
 // Activity is live Herdr state. Don't run Python again for a badge change.
 export function identities(terminals) {
-  return terminals.map(({ status, name, ...ref }) => ref);
+  return terminals.map(({ status, turn, name, ...ref }) => ref);
 }
 
 export function liveRows(items, terminals, running, windows) {

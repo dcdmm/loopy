@@ -10,10 +10,11 @@ assert.equal(HOME, "/tmp/" + HC_SESSION);
 assert.equal(process.cwd(), HOME);
 assert.ok(!HC_SOCKET && !HC_TERMINAL_ID);
 
-const [codex, claude, pi, draft, mode] = process.argv.slice(2);
-const roster = [codex, claude, pi].map(ref => {
+const [first, middle, last, draft, mode] = process.argv.slice(2);
+const roster = [first, middle, last].map((ref, index) => {
   const [address, agent, pid, created] = ref.split(".");
-  return { address, agent, pid: Number(pid), created: Number(created), status: "idle" };
+  const done = mode === "completed" && index !== 1;
+  return { address, agent, pid: Number(pid), created: Number(created), status: done ? "done" : "idle", turn: done ? 1 : 0 };
 });
 const selected = [roster[0].address, roster[2].address];
 const sent = [], closed = [];
@@ -28,7 +29,8 @@ const host = {
       const address = args.at(-2);
       sent.push(address);
       assert.ok(selected.includes(address));
-      assert.deepEqual([...args], ["send", "--json", "--if", "idle", "--", address, preview]);
+      const guard = mode === "completed" ? [] : ["--if", "idle"];
+      assert.deepEqual([...args], ["send", "--json", ...guard, "--", address, preview]);
     } else {
       assert.equal(args[0], "get");
     }

@@ -59,14 +59,19 @@ def fixture(agent, session, scenario):
         raise RuntimeError("Refusing to run outside the disposable core")
     tty.setraw(0)
     print("\033[?2004h", end="", flush=True)
-    report(agent, "idle")
+    app = "antigravity" if agent == "agy" else agent
+    report(app, "idle")
+    if scenario == "completed":
+        report(app, "working")
+        time.sleep(0.15)
+        report(app, "done")
     publish(home / f"{agent}.json", os.environ["HC_TERMINAL_ID"])
-    if scenario == "multi":
+    if scenario in ("multi", "completed"):
         message = receive()
-        report(agent, "working")
+        report(app, "working")
         publish(home / f"{agent}.inbox", message)
         time.sleep(0.15)
-        report(agent, "done")
+        report(app, "done")
     elif agent == "codex" and scenario == "direct":
         for action in ("list", "send", "ask"):
             request = home / f"{action}.request"
@@ -157,15 +162,15 @@ class PeerCoreTest(unittest.TestCase):
         ready = self.home / f"{agent}.json"
         wait_for(ready.exists)
         address = json.loads(ready.read_text())
-        term = self.idle(address)
+        term = self.in_state(address, "done" if scenario == "completed" else "idle")
         self.assertFalse(term.get("parent"))
         fg_pid = (term.get("foreground") or {}).get("pid") or term["pid"]
         return f"{address}.{agent}.{term['pid']}.{term['created_ms']}.{fg_pid}"
 
-    def idle(self, address):
+    def in_state(self, address, state):
         def check():
             term = self.cli("get", "--json", address)
-            return term if (term.get("status") or {}).get("state") == "idle" else None
+            return term if (term.get("status") or {}).get("state") == state else None
         return wait_for(check)
 
     def call(self, source, action, *args):
@@ -195,7 +200,7 @@ class PeerCoreTest(unittest.TestCase):
         self.assertTrue(sent["delivered"])
         log, = (self.home / ".pi/agent/sessions/project").glob("*.jsonl")
         wait_for(lambda: len(log.read_text().splitlines()) == 3)
-        self.idle(target.split(".")[0])
+        self.in_state(target.split(".")[0], "idle")
         token, since = uuid.uuid4().hex, time.time_ns() // 1_000_000
         reply = self.call(source, "ask", "--request-id", token, target, "--", "请给出检查结果")
         first, old, question, final = [json.loads(s)["message"] for s in log.read_text().splitlines()[1:]]
@@ -251,13 +256,18 @@ class PeerCoreTest(unittest.TestCase):
     def test_mixed_draft_delivers_the_preview_to_each_selected_terminal(self):
         self.broadcast("attachments")
 
+    def test_add_to_agent_accepts_completed_pi_and_agy(self):
+        self.broadcast("completed")
+
     def broadcast(self, mode):
         node = shutil.which("node")
         self.assertIsNotNone(node, "Install Node.js to run the multi-recipient test")
-        refs = [self.launch(agent, "multi") for agent in ("codex", "claude", "pi")]
+        agents = ("pi", "claude", "agy") if mode == "completed" else ("codex", "claude", "pi")
+        refs = [self.launch(agent, "completed" if mode == "completed" and agent != "claude" else "multi")
+                for agent in agents]
         addresses = [ref.split(".")[0] for ref in refs]
         self.assertEqual(len(set(addresses)), 3)
-        untouched = self.idle(addresses[1])
+        untouched = self.in_state(addresses[1], "idle")
         draft = "--检查 $HOME && 你好\n只读复核 ✅ " + uuid.uuid4().hex
         self.verify_core()
         run = subprocess.run([node, HERE.parent / "helpers/peer-multi.mjs", *refs, draft, mode],
@@ -266,12 +276,12 @@ class PeerCoreTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         if mode == "attachments":
             draft += "\n\nReference material\n\nFolder · /repo/src\n\nTerminal · t1\n```\ncheck\n失败\n```"
-        for agent in ("codex", "pi"):
+        for agent in (agents[0], agents[2]):
             inbox = self.home / f"{agent}.inbox"
             wait_for(inbox.exists)
             self.assertEqual(json.loads(inbox.read_text()), draft)
         self.assertFalse((self.home / "claude.inbox").exists())
-        self.assertEqual(self.idle(addresses[1])["turn"], untouched["turn"])
+        self.assertEqual(self.in_state(addresses[1], "idle")["turn"], untouched["turn"])
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ function dialog(options = {}) {
     cwd: "/repo", foreground: { name: "codex", pid: 456 } };
   const terminals = options.terminals ?? [term];
   const running = { t7: { agent: "codex", id: "session" } };
-  const core = { ...term, foreground: { ...term.foreground }, state: "live", created_ms: term.created,
+  const core = { ...term, foreground: { ...term.foreground }, state: "live", created_ms: term.created, turn: 0,
     status: { app: "codex", state: "idle" } };
   function element() {
     let id;
@@ -59,9 +59,12 @@ function dialog(options = {}) {
       cli.push(plain(args));
       if (args[0] === "get") {
         await Promise.resolve();
-        return { code: 0, stdout: JSON.stringify(options.cores?.[args[2]] ?? core) };
+        const raw = options.cores?.[args[2]] ?? core;
+        const stdout = JSON.stringify(raw);
+        options.afterGet?.(raw);
+        return { code: 0, stdout };
       }
-      const turn = options.cores?.[args.at(-2)]?.turn ?? 0;
+      const turn = options.cores?.[args.at(-2)]?.turn ?? core.turn;
       return options.send?.(args.at(-2)) ?? { code: 0, stdout: JSON.stringify({ turn, started: true }) };
     },
     TextareaState: { new: opts => { state.text = opts.value ?? ""; return input; } },
@@ -142,7 +145,8 @@ test("a changed session, process, host, status or foreground shell rejects deliv
     f => f.core.created_ms++, f => f.core.state = "finished", f => f.core.status.app = "pi",
     f => f.core.status = null, f => f.core.foreground = null,
     ...["bash", "pwsh.exe", "cmd.exe", "node", "zsh"].map(name => f => f.core.foreground.name = name),
-    ...["working", "blocked", "done", "error"].map(state => f => f.core.status.state = state),
+    ...["working", "blocked", "error"].map(state => f => f.core.status.state = state),
+    ...[undefined, -1, "1"].map(turn => f => { f.core.status.state = "done"; f.core.turn = turn; }),
   ]) {
     const f = dialog();
     f.type("do not send"); mutate(f); f.submit(); await f.settle();
@@ -480,12 +484,60 @@ function broadcast(send, windows = false, count = 4, options) {
       foreground: { name: agent, pid: 400 + i } };
   });
   const cores = Object.fromEntries(terminals.map(t => [t.address, { ...t, state: "live",
-    foreground: { ...t.foreground }, created_ms: t.created, status: { app: t.agent, state: "idle" } }]));
+    foreground: { ...t.foreground }, created_ms: t.created, turn: 0, status: { app: t.agent, state: "idle" } }]));
   const f = dialog({ message, windows, send, terminals, cores, ...options });
   return { ...f, cores, sends: () => f.cli.filter(a => a[0] === "send"), toggle(i) {
     f.click("message-to-t" + i); f.paint();
   } };
 }
+
+test("Add to Agent sends to a finished agy and Pi once, retaining the idle guard for other recipients", async () => {
+  const f = broadcast();
+  f.cores.t3.status.app = "antigravity";
+  for (const i of [1, 3]) {
+    f.terminals[i].status = f.cores["t" + i].status.state = "done";
+    f.terminals[i].turn = f.cores["t" + i].turn = 1;
+    f.toggle(i);
+  }
+  f.toggle(0);
+  f.click("message-preview"); f.paint();
+  assert.deepEqual(f.cli, []);
+  f.submit(); f.submit(); await f.settle();
+  assert.deepEqual(f.closed, ["sheet"]);
+  assert.equal(f.sends().length, 3);
+  for (const i of [0, 1, 3]) {
+    const address = "t" + i;
+    assert.deepEqual(f.sends().find(a => a.at(-2) === address),
+      ["send", "--json", ...(i ? [] : ["--if", "idle"]), "--", address, message.text]);
+  }
+});
+
+test("an unguarded completed-turn send requires two matching checks and an exact receipt", async () => {
+  const stale = dialog({ message });
+  stale.term.status = stale.core.status.state = "done";
+  stale.term.turn = 1;
+  stale.core.turn = 2;
+  stale.click("message-to-t7"); stale.submit(); await stale.settle();
+  assert.deepEqual(stale.cli.map(a => a[0]), ["get"]);
+  assert.match(stale.view.error, /turns changed/);
+  for (const afterGet of [raw => raw.turn++, raw => raw.foreground.pid++,
+    ...["working", "blocked", "idle"].map(state => raw => raw.status.state = state)]) {
+    const f = dialog({ message, afterGet });
+    f.term.status = f.core.status.state = "done";
+    f.term.turn = f.core.turn = 1;
+    f.click("message-to-t7"); f.submit(); await f.settle();
+    assert.deepEqual(f.cli.map(a => a[0]), ["get", "get"]);
+    assert.ok(f.view.error);
+    assert.equal(f.state.text, message.text);
+  }
+  const f = dialog({ message, send: () => ({ code: 0, stdout: '{"turn":2,"started":true}' }) });
+  f.term.status = f.core.status.state = "done";
+  f.term.turn = f.core.turn = 1;
+  f.click("message-to-t7"); f.submit(); await f.settle();
+  f.submit(); await f.settle();
+  assert.equal(f.cli.filter(a => a[0] === "send").length, 1);
+  assert.match(f.view.error, /unconfirmed/);
+});
 
 test("multiple checked agents get the edited draft concurrently once, excluding unchecked rows", async () => {
   for (const windows of [true, false]) {

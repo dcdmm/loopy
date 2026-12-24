@@ -70,19 +70,17 @@ function ownsInput(term, agent) {
     (agent === "claude" && /[\\/]claude-code[\\/]cli\.js$/i.test(script));
 }
 
-function readiness(target, term, allowDone) {
+function readiness(target, term) {
   if (term?.state !== "live" || term.address !== target.address || term.pid !== target.pid ||
       term.created_ms !== target.created || (target.foreground && term.foreground?.pid !== target.foreground) ||
       (term.status?.app && program(term.status.app) !== target.agent))
     return changed;
   if (!ownsInput(term, target.agent)) return "Cannot verify the foreground agent. Use its terminal instead.";
   switch (term.status?.state) {
-    case "idle": return null;
+    case "idle":
+    case "done": return null;
     case "working": return "Wait for the current reply to finish.";
     case "blocked": return "Resolve the prompt in the agent's terminal first.";
-    case "done":
-      if (allowDone) return null;
-      return "Check the latest reply and wait for the agent to become idle.";
     default: return "This agent hasn't reported that it is ready.";
   }
 }
@@ -106,9 +104,8 @@ async function checkTurns(targets, snapshots) {
     const info = await hc(["get", "--json", target.address]);
     if (info.code) return changed;
     const raw = JSON.parse(info.stdout);
-    const reason = readiness(target, raw, !!snapshots);
+    const reason = readiness(target, raw);
     if (reason) return reason;
-    if (!snapshots) continue;
     if (!Number.isSafeInteger(raw.turn) || raw.turn < 0) return changed;
     snapshots[target.address] = { turn: raw.turn, status: raw.status.state,
       relay: target.agent === "codex" && ![raw.foreground?.argv, raw.argv].some(argv => argv?.includes("--no-daemon")) };
@@ -327,9 +324,23 @@ export class AgentMessage {
         .children(rows.map(target => this.option(t, target))));
   }
 
-  async sendSelection(target, text) {
+  async sendSelection(target, text, turn) {
     try {
-      const reason = await verify(this.where, [target]);
+      const snapshots = {};
+      let reason = await verify(this.where, [target], snapshots);
+      if (this.closed) return;
+      const info = snapshots[target.address];
+      // Some agents stay done until their next prompt. Core offers --if
+      // idle but no --if done. Recheck the exact completed turn immediately
+      // before delivery and require a matching receipt, as for delegation.
+      const completed = info?.status === "done";
+      if (completed) {
+        if (turn != null && turn !== info.turn) return { state: "failed", reason: changedTurns };
+        const latest = {};
+        reason = await checkTurns([target], latest);
+        const current = latest[target.address];
+        if (!reason && (current.status !== "done" || current.turn !== info.turn)) reason = changedTurns;
+      }
       if (this.closed) return;
       if (reason || !sameHost(this.where) || !localTerminals().some(t => matches(target, t)))
         return { state: "failed", reason: reason || changed };
@@ -337,7 +348,7 @@ export class AgentMessage {
       if (expired) return { state: "failed", reason: expired };
       if (this.draft() !== text)
         return { state: "failed", reason: "Draft changed. Send again when ready." };
-      return deliver(target.address, text);
+      return deliver(target.address, text, completed ? info : undefined);
     } catch {
       return { state: "failed", reason: "Could not verify the agent. Nothing was sent." };
     }
@@ -346,6 +357,7 @@ export class AgentMessage {
   sendSelected(cx, text) {
     const targets = [...this.selected.values()];
     if (!targets.length) return;
+    const turns = new Map(localTerminals().map(t => [t.address, t.turn]));
     this.busy = true;
     this.error = null;
     for (const target of targets) this.results.delete(target.address);
@@ -362,7 +374,7 @@ export class AgentMessage {
       const worker = async () => {
         for (const target of queue) {
           if (this.closed) return;
-          const result = await this.sendSelection(target, text);
+          const result = await this.sendSelection(target, text, turns.get(target.address));
           if (this.closed) return;
           this.results.set(target.address, result);
           if (result.state !== "failed") this.selected.delete(target.address);
