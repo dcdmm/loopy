@@ -76,13 +76,13 @@ WSL 下，Loopy 顶部 **+** 和右键菜单支持加速启动 Bash 和常用 Ag
 
 ## 会话历史
 
-- **Sessions → Inbox** 跨项目列出等待处理（Needs Attention）、有新回复（New Results）和运行中（Working）的本机 Agent。点击会话可定位，支持按项目名、标题、终端编号或 Agent 筛选。
+- **Sessions → Inbox** 跨项目列出等待处理（Needs Attention）、有新回复（New Results）和运行中（Working）的本机 Agent。角标统计筛选后待处理和有新回复的数量。点会话定位，可按项目名、标题、终端编号或 Agent 筛选。
 - 右键 **Mark as Handled** 暂时收进 **Handled**，新动态会让会话自动返回，也可右键 **Return to Inbox** 手动恢复。标记只在本次运行中保留，不影响 **Done** 归档。
 - 点 **Next** 在筛选结果中跳转。侧栏收起时也能按 `Alt+F8` 跨项目跳转，先看等待处理的 Agent，再看新回复。快捷键已被占用时，可从命令面板运行 **Sessions: Next Pending Agent**。
-- 左侧时钟 **Sessions** 支持 Codex、Claude Code、Antigravity（agy）和 Pi。**Recent** 跨项目显示最近 12 条对话，沿用手动设置的终端名。右键 **Pin** 置顶或 **Unpin** 取消置顶，置顶不占 12 条名额。**Move to Done** 取消置顶并收纳，展开 **Done** 可恢复，不会结束终端或删除记录。
-- 在 **Recent** 和 **History** 中悬停可临时预览。单击未运行的会话可锁定预览，移动鼠标或滚动列表时内容保持不变。单击另一条会话可切换，点 **×** 或按 `Esc` 恢复悬停预览。
+- 左侧时钟 **Sessions** 支持 Codex、Claude Code、Antigravity（agy）和 Pi。**Recent** 跨项目显示最近 12 条对话，沿用手动设置的终端名。悬停后点行尾 **…** 或右键打开菜单。用 **Pin** 置顶，**Unpin** 取消置顶，置顶不占 12 条名额。**Move to Done** 取消置顶并收纳，展开 **Done** 可恢复，不会结束终端或删除记录。
+- 在 **Recent** 和 **History** 中悬停可临时预览。单击未运行的会话可锁定预览，单击另一条可切换。移动鼠标或滚动列表不影响预览。拖动分隔条调整预览高度，双击分隔条复位。点 **×** 或按 `Esc` 恢复悬停预览。
 - 单击运行中的会话可定位，双击历史会话或点 **Resume** 续聊。**History** 按日期分组，显示最近一条消息。点分组标题可折叠。
-- **Recent** 默认显示所有项目，**History** 默认显示当前项目。点右上角的项目名或 **All projects** 切换范围，两个标签独立筛选。都支持按 Agent 筛选和搜索标题、正文。
+- **Recent** 默认显示所有项目，**History** 默认显示当前项目。点右上角的项目名或 **All projects** 切换范围，两个标签独立筛选。点漏斗按 Agent 筛选。搜索时，列表会高亮匹配的标题或摘要。
 - **Recent** 和 **History** 打开时自动检查新会话和回复。滑动、右键操作时延后刷新，指针移出列表后再重排。搜索中、切走面板或最小化窗口时暂停自动检查。
 - **Recent → Running** 直接列出本机在线 Agent 和终端编号，尚无历史也可单击定位。
 - 会话需 Python 3.9+。Windows 和各 WSL 发行版分别显示，**All** 仅包含当前环境。长会话的搜索和预览有读取上限，点击右上角刷新可重读。
@@ -90,7 +90,7 @@ WSL 下，Loopy 顶部 **+** 和右键菜单支持加速启动 Bash 和常用 Ag
 ### 发送消息与跨会话委托
 
 - 在 **Files** 中右键本地文件或文件夹，选 **Add to Agent…** 添加路径，支持多选。编辑器选区会带上文件路径和行号，终端选区会带上终端名。Markdown 预览也可以选中文字。终端程序接管鼠标时用 `Shift+右键`。
-- 在 **Sessions → Recent / History** 右键会话，选 **Add to Agent…**。用 **Session → Add session** 让 Agent 按需查阅，或用 **Messages** 跨页勾选原文后点 **Add**。从搜索结果进入时默认打开 **Messages**。
+- 在会话预览中点 **Add to Agent**，或右键会话选 **Add to Agent…**。用 **Session → Add session** 让 Agent 按需查阅，或用 **Messages** 跨页勾选原文后点 **Add**。从搜索结果进入时默认打开 **Messages**。
 - **Open** 展开全文，选中文字后点 **Quote selection**。**Add turn** 一起添加问题和答复。右键 **Add Latest Reply** 只取最近的完整回复。点草稿里的引用，再点 **Open source** 核对上下文。
 - 整段会话引用从添加起 30 分钟有效，点击发送或委托才启用。只读添加时已有的用户消息和答复，排除工具输出。Agent 需能在同一环境运行本地 Python 命令，无法执行时可改用 **Messages**。
 - 持有命令且能访问同一用户环境的进程在有效期内可查询。临时记录不含对话正文，过期后拒绝读取，后续发送会话引用时清理。已发出的摘录和已读内容不会撤回。
