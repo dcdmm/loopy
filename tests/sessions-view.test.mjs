@@ -1591,6 +1591,14 @@ test("preview grip tracks zoom, clamps both panes, survives expand and resets wi
   f.mod.close();
 });
 
+test("the initial divider aligns with nearby row edges, including the footer, but a custom ratio stays exact", () => {
+  const { splitLayout } = functionsFrom(main, { View: class {} }, ["splitLayout"]);
+  const rows = [30, 48, 48, 48, 30, 48, 48];
+  assert.equal(splitLayout(593, undefined, rows).list, 252);
+  assert.equal(splitLayout(620, undefined, rows, 25).list, 277);
+  assert.equal(splitLayout(593, 0.45, rows).list, 261);
+});
+
 test("resizing never collapses a short panel and a double-click landing on the grip still resumes", async () => {
   const { splitLayout } = functionsFrom(main, { View: class {} }, ["splitLayout"]);
   for (const ratio of [0, 1]) {

@@ -25,10 +25,21 @@ const GLANCE_OPEN = 80, GLANCE_SETTLE = 60, WARM_PAGE = 160;
 const WHEEL_LINE = 13, GLIDE_MS = 95, WHEEL_SETTLE = 90;
 const GRIP_HEIGHT = 14;
 const MORE_WIDTH = 22, ROW_PAD = 8, META_GAP = 6;
-function splitLayout(height, ratio = 0.45) {
+function splitLayout(height, ratio, heights = [], footer = 0) {
   const space = Math.max(0, height - GRIP_HEIGHT);
   const min = Math.min(108, space / 2);
-  const list = Math.max(min, Math.min(space - min, Math.round(space * ratio)));
+  let list = Math.round(space * (ratio ?? 0.45));
+  // Avoid a sliver of the next row at the initial split. Never snap a
+  // manual drag or move the divider in response to the scroll offset.
+  if (ratio == null) {
+    let boundary = footer;
+    for (const h of heights) {
+      boundary += h;
+      if (Math.abs(boundary - list) <= ROW_HEIGHT / 3) { list = boundary; break; }
+      if (boundary > list) break;
+    }
+  }
+  list = Math.max(min, Math.min(space - min, list));
   return { list, details: space - list, space };
 }
 const sessionId = row => row.agent + "/" + row.id;
@@ -1224,6 +1235,10 @@ export default class Sessions extends View {
     });
   }
 
+  listFooter() {
+    return this.more && !this.loading && (this.mode === "history" || this.query) ? 25 : 0;
+  }
+
   show(row, cx, start, selected) {
     const ticket = this.generation;
     this.cancelHover();
@@ -1231,8 +1246,8 @@ export default class Sessions extends View {
     this.quoting = null;
     const index = this.rows.findIndex(item => item.key === row.key);
     const bottom = this.heights.slice(0, index + 1).reduce((n, h) => n + h, 0) - this.scroll.offset().y;
-    const list = splitLayout(this.bodyHeight || this.scroll.viewport_size().height, this.listRatio).list;
-    const footer = this.more && (this.mode === "history" || this.query) ? 25 : 0;
+    const footer = this.listFooter();
+    const { list } = splitLayout(this.bodyHeight || this.scroll.viewport_size().height, this.listRatio, this.heights, footer);
     const moved = !this.preview && bottom > list - footer;
     const state = this.preview = { row, visible: true, moved, selected };
     if (selected) this.expanded = true;
@@ -1557,7 +1572,7 @@ export default class Sessions extends View {
               .content(this.glance(t, glance))));
         })
         .when(!!this.menu, el => el.child(this.contextMenu(t))))
-      .when(!!this.more && !this.loading && (this.mode === "history" || !!this.query), el => el.child(button(t, "session-more", "Show more", cx => {
+      .when(!!this.listFooter(), el => el.child(button(t, "session-more", "Show more", cx => {
         if (!this.loading) { this.load(cx); cx.notify(); }
       })));
   }
@@ -1771,7 +1786,8 @@ export default class Sessions extends View {
       this.delegations.card(t, cx, this.where, this.watch?.terminals || []);
     const glance = !this.menu && !this.preview && this.hoverCard && this.rows.find(r => r.key === this.hoverCard.key);
     const split = !this.expanded && this.preview?.visible;
-    const layout = split && this.bodyHeight ? splitLayout(this.bodyHeight, this.listRatio) : null;
+    const layout = split && this.bodyHeight
+      ? splitLayout(this.bodyHeight, this.listRatio, this.heights, this.listFooter()) : null;
     return v_flex().id("loopy-sessions").size_full().min_h(0).min_w(0).text_size(14).text_color(t.foreground)
       .child(this.header(t))
       .when(!this.expanded, el => el.child(this.filters(t)))
