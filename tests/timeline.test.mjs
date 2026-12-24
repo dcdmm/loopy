@@ -1070,6 +1070,31 @@ test("paging keeps an expanding tool alive and releases it once its turn leaves 
   assert.equal(reader.folds.size, 0);
 });
 
+test("a moving sidebar wraps the visible Codex history only at the last width", async () => {
+  const { reader, session, cx, settle, render, wrapped } = await pagedReader();
+  const plan = reader.plan, waits = [];
+  cx.sleep = ms => ms ? new Promise(resolve => waits.push(resolve)) : Promise.resolve();
+  for (let i = 0; i < 28; i++) {
+    reader.width = 804 - i * 10;
+    render();
+    assert.equal(reader.plan, plan);
+    assert.equal(waits.length, i + 1);
+    if (i) waits[i - 1]();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(wrapped, []);
+  }
+  waits.at(-1)();
+  await settle();
+  assert.deepEqual(wrapped, [session.items.length]);
+  assert.equal(session.columns, 48);
+  reader.width += 30;
+  render();
+  reader.close();
+  waits.at(-1)();
+  await settle();
+  assert.equal(wrapped.length, 1);
+});
+
 test("a resize keeps the answer on screen and restores its text position at the new width", async () => {
   const { reader, session, cx, settle, render } = await pagedReader();
   session.items[5].answer = "abcdefghij".repeat(500);

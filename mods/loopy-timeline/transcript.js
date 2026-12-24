@@ -302,12 +302,15 @@ export class Transcript {
     }
     this.pending?.cancel();
     this.pending = null;
+    // A moving divider replaces the embedded view at each new width.
+    // Keep painting its existing rows until the width settles for two frames.
+    const settle = this.session.embedded && this.plan ? 36 : 0;
     cx.spawn(async cx => {
-      const pause = async () => {
-        await cx.sleep(0);
+      const pause = async (ms = 0) => {
+        await cx.sleep(ms);
         return this.layout === job;
       };
-      if (!await pause()) return;
+      if (!await pause(settle)) return;
       const base = await transcriptLines(items, columns, pause, this.session.cache).catch(() => null);
       if (this.layout !== job) return;
       this.layout = null;
