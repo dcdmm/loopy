@@ -2,7 +2,7 @@
 // separate identity check in names.js without loading the conversation list.
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popover, Popup, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
-import { agents as reportedAgents, checking, openOverlay, props, theme, window } from "herdr";
+import { agents as reportedAgents, checking, openOverlay, props, settings, theme, window } from "herdr";
 import { AgentMessage, eligible } from "./message.js";
 import { DraftButton, draftBudget } from "./draft.js";
 import { SourceView } from "./source.js";
@@ -23,6 +23,13 @@ const pad = value => String(value).padStart(2, "0");
 const GROUP_HEIGHT = 30, ROW_HEIGHT = 48, RECENT_LIMIT = 12, HISTORY_PAGE = 100;
 const GLANCE_OPEN = 80, GLANCE_SETTLE = 60, WARM_PAGE = 160;
 const WHEEL_LINE = 13, GLIDE_MS = 95, WHEEL_SETTLE = 90;
+const GRIP_HEIGHT = 14;
+function splitLayout(height, ratio = 0.45) {
+  const space = Math.max(0, height - GRIP_HEIGHT);
+  const min = Math.min(108, space / 2);
+  const list = Math.max(min, Math.min(space - min, Math.round(space * ratio)));
+  return { list, details: space - list, space };
+}
 const sessionId = row => row.agent + "/" + row.id;
 // The hover card is a native popup that can paint above a modal. Overlay
 // instances share only their live IDs with this window's sidebar.
@@ -624,7 +631,7 @@ export default class Sessions extends View {
   }
 
   refreshBusy() {
-    return this.menu || this.picker || this.starting || this.expanded || Date.now() < this.browsingUntil;
+    return this.menu || this.picker || this.starting || this.expanded || this.preview?.drag || Date.now() < this.browsingUntil;
   }
 
   scheduleRefresh(cx, soon = false) {
@@ -1171,7 +1178,9 @@ export default class Sessions extends View {
     this.quoting = null;
     const index = this.rows.findIndex(item => item.key === row.key);
     const bottom = this.heights.slice(0, index + 1).reduce((n, h) => n + h, 0) - this.scroll.offset().y;
-    const moved = !this.preview && bottom > this.scroll.viewport_size().height / 2 - 24;
+    const list = splitLayout(this.bodyHeight || this.scroll.viewport_size().height, this.listRatio).list;
+    const footer = this.more && (this.mode === "history" || this.query) ? 25 : 0;
+    const moved = !this.preview && bottom > list - footer;
     const state = this.preview = { row, visible: true, moved, selected };
     if (selected) this.expanded = true;
     this.error = null;
@@ -1444,7 +1453,7 @@ export default class Sessions extends View {
       : this.error ? "" : this.query || this.agent ? "No matching sessions" : this.mode === "inbox" ? "Inbox is empty" : "No sessions";
     return v_flex().flex_1().min_h(0).px(5)
       .child(div().id("sessions-viewport").relative().flex_1().min_h(0)
-        .on_size_change((_size, cx) => this.queueMessages(cx))
+        .on_size_change((_size, cx) => { if (!this.preview?.drag) this.queueMessages(cx); })
         .on_hover((inside, cx) => {
           this.overList = inside;
           if (!inside) this.cancelHover(cx);
@@ -1555,6 +1564,55 @@ export default class Sessions extends View {
           .when(page?.later != null, list => list.child(control("later", "Later messages", go(page.later))))));
   }
 
+  // The preview or its grip can cover the original row between presses.
+  // Keep that double-click on the conversation, not the new control.
+  secondPress(preview, e, cx) {
+    preview.secondPress = preview.moved && e.click_count === 2 &&
+      this.click?.key === preview.row.key && Date.now() - this.click.at < 400;
+    if (!preview.secondPress) return false;
+    this.click = null;
+    cx.stop_propagation();
+    this.resume(preview.row, cx);
+    return true;
+  }
+
+  splitter(t, layout) {
+    const preview = this.preview, drag = preview.drag;
+    const resize = (y, done, cx) => {
+      if (this.preview !== preview || drag !== preview.drag || this.expanded) return;
+      if (y != null && layout?.space) {
+        const target = drag.list + (y - drag.y) / drag.zoom;
+        const { list, space } = splitLayout(this.bodyHeight, target / layout.space);
+        if (!done && list === layout.list) return;
+        if (space && list !== layout.list) this.listRatio = list / space;
+      }
+      if (done) {
+        preview.drag = null;
+        this.queueMessages(cx);
+      }
+      cx.notify();
+    };
+    return h_flex().id("session-split").h(GRIP_HEIGHT).relative().flex_none().items_center().justify_center()
+      .cursor_row_resize().tooltip("Drag to resize · Double-click to reset")
+      .on_mouse_down("left", (e, cx) => {
+        if (this.secondPress(preview, e, cx)) return;
+        cx.stop_propagation();
+        if (e.click_count > 1) {
+          this.listRatio = undefined;
+          preview.drag = null;
+        } else if (layout?.space) {
+          preview.drag = { y: e.position.y, list: layout.list, zoom: Number(settings()?.zoom) || 1 };
+        }
+        cx.notify();
+      })
+      .when(!!drag, el => el.on_window_mouse_move((e, cx) => {
+        if (e.pressed_button === "left") resize(e.position.y, false, cx);
+        else resize(null, true, cx);
+      }).on_window_mouse_up("left", (e, cx) => resize(e.position.y, true, cx)))
+      .child(div().absolute().left(0).right(0).h(1).bg(drag ? t.accent : t.border))
+      .child(h_flex().px(6).bg(t.canvas).child(div().w(34).h(3).rounded(2).bg(drag ? t.accent : t.dim)));
+  }
+
   details(t) {
     const preview = this.preview;
     if (preview.selected) return this.collectView(t, preview);
@@ -1568,13 +1626,10 @@ export default class Sessions extends View {
       this.expanded = false;
       cx.notify();
     };
-    // The new split may cover the original row between the two presses.
-    // Route only a native double-click back to that row, never to the
-    // button that happened to appear underneath the pointer.
     const control = (id, label, action, active) => button(t, id, label, (cx, e) => {
       if (!preview.secondPress || e.click_count !== 2) action(cx);
     }, active);
-    return v_flex().id("session-details").flex_1().min_h(0).min_w(0).border_t(1).border_color(t.border).px(12).py(6).gap(5)
+    return v_flex().id("session-details").flex_1().min_h(0).min_w(0).px(12).pt(3).pb(6).gap(5)
       .track_focus(this.previewFocus)
       .on_key_down((e, cx) => {
         if (e.key !== "escape" || messaging()) return;
@@ -1584,13 +1639,7 @@ export default class Sessions extends View {
       })
       .on_mouse_down("left", (e, cx) => {
         this.previewFocus.focus();
-        preview.secondPress = preview.moved && e.click_count === 2 &&
-          this.click?.key === row.key && Date.now() - this.click.at < 400;
-        if (preview.secondPress) {
-          this.click = null;
-          cx.stop_propagation();
-          this.resume(row, cx);
-        }
+        this.secondPress(preview, e, cx);
       })
       .child(h_flex().gap(2).items_center().flex_none()
         .child(logo(row.agent, t))
@@ -1646,13 +1695,24 @@ export default class Sessions extends View {
     const card = !this.expanded && this.mode === "recent" && !this.query &&
       this.delegations.card(t, cx, this.where, this.watch?.terminals || []);
     const glance = !this.menu && !this.preview && this.hoverCard && this.rows.find(r => r.key === this.hoverCard.key);
+    const split = !this.expanded && this.preview?.visible;
+    const layout = split && this.bodyHeight ? splitLayout(this.bodyHeight, this.listRatio) : null;
     return v_flex().id("loopy-sessions").size_full().min_h(0).min_w(0).text_size(14).text_color(t.foreground)
       .child(this.header(t))
       .when(!this.expanded, el => el.child(this.filters(t)))
       .when(!!card, el => el.child(card))
       .when(!!this.quoting, el => el.child(div().px(12).py(5).text_size(12).text_color(t.muted).child("Reading reply…")))
       .when(!!this.error, el => el.child(div().px(12).py(5).text_size(13).text_color(t.blocked).child(this.error)))
-      .when(!this.expanded, el => el.child(this.list(t, glance)))
-      .when(!!this.preview?.visible, el => el.child(this.details(t)));
+      .child(v_flex().id("session-body").flex_1().min_h(0).min_w(0)
+        .on_size_change(({ height }, cx) => {
+          this.bodyHeight = height / (Number(settings()?.zoom) || 1);
+          if (split) cx.notify();
+        })
+        .when(!this.expanded, el => el.child(this.list(t, glance)))
+        .when(!!split, el => el.child(this.splitter(t, layout)))
+        .when(!!this.preview?.visible, el => el.child(v_flex().min_h(0).min_w(0).overflow_hidden()
+          .when(!layout, pane => pane.flex_1())
+          .when(!!layout, pane => pane.flex_none().h(layout.details))
+          .child(this.details(t)))));
   }
 }

@@ -19,7 +19,7 @@ function fixture(read, storage = new Map(), prepareJump) {
   const { cx, settle } = events();
   cx.stop_propagation = () => {};
   const timers = new Set(), nodes = new Map(), inputEvents = {}, requests = [], launches = [], jumps = [], terminals = [];
-  const down = new Map();
+  const down = new Map(), sizes = new Map(), moves = new Map(), releases = new Map();
   const labels = [], refresh = new Set(), host = { visible: true }, overlays = [];
   let now = Date.now();
   let hover, over, focused, keyDown;
@@ -69,6 +69,9 @@ function fixture(read, storage = new Map(), prepareJump) {
       if (method === "on_hover" && id === "sessions-viewport") over = args[0];
       if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
       if (method === "on_mouse_down" && args[0] === "left") down.set(id, args[1]);
+      if (method === "on_size_change") sizes.set(id, args[0]);
+      if (method === "on_window_mouse_move") moves.set(id, args[0]);
+      if (method === "on_window_mouse_up") releases.set(id, args[1]);
       return el;
     } });
     return el;
@@ -96,7 +99,7 @@ function fixture(read, storage = new Map(), prepareJump) {
         return host.editor;
       } },
     }, ["SourceView"]),
-    window: () => host, reportedAgents: () => host.agents || [], openOverlay: spec => overlays.push(spec),
+    window: () => host, settings: () => host, reportedAgents: () => host.agents || [], openOverlay: spec => overlays.push(spec),
     Date: class extends Date { static now() { return now; } },
     props: () => host.props ?? {}, savedNames: () => host.aliases ?? {}, prepareJump,
     AgentMessage: class { constructor({ overlay }) { this.overlay = overlay; } close() {} },
@@ -122,7 +125,11 @@ function fixture(read, storage = new Map(), prepareJump) {
     v_flex: element, h_flex: element, div: element, image: element, svg: element,
   });
   mod.init({}, cx);
-  const paint = () => { keyDown = null; labels.length = 0; nodes.clear(); mod.render(cx); };
+  const paint = () => {
+    keyDown = null; labels.length = 0;
+    for (const map of [nodes, down, sizes, moves, releases]) map.clear();
+    mod.render(cx);
+  };
   const click = (id, count = 1) => { nodes.get(id)({ click_count: count }, cx); paint(); };
   const pointer = y => ({ bounds: { height: scroll.height * 2, width: 500 }, local_position: { x: 70, y: y * 2 } });
   return { mod, paint, click, pick: key => pick(key, cx), expire, elapse, settle, input, requests, jumps, launches, nodes, timers, terminals,
@@ -150,6 +157,11 @@ function fixture(read, storage = new Map(), prepareJump) {
       down.get("session-glide")(event, cx);
     },
     pressDetails(count) { down.get("session-details")({ click_count: count }, cx); },
+    sizeBody(height) { sizes.get("session-body")({ height }, cx); paint(); },
+    grip(y, count = 1) { down.get("session-split")({ position: { y }, click_count: count }, cx); paint(); },
+    drag(y, pressed_button = "left") { moves.get("session-split")({ position: { y }, pressed_button }, cx); paint(); },
+    drop(y) { releases.get("session-split")({ position: { y } }, cx); paint(); },
+    down, moves,
     scrollTo(y) { scroll.offset = () => ({ y }); wheel({}, cx); } };
 }
 
@@ -1528,6 +1540,51 @@ test("a row above the split previews immediately without moving the list", async
   assert.equal(f.mod.preview.visible, true);
   assert.equal(f.timers.size, 0);
   await f.settle(); f.mod.close();
+});
+
+test("preview grip tracks zoom, clamps both panes, survives expand and resets without writing a setting", async () => {
+  const storage = new Map(), f = fixture(undefined, storage);
+  f.host.zoom = 2;
+  f.paint(); await f.settle(); f.sizeBody(1228);
+  assert.ok(!f.down.has("session-split"));
+  f.pick(first.key); await f.settle(); f.paint();
+  const preview = f.mod.preview;
+  f.grip(500); f.drag(680);
+  assert.equal(f.mod.listRatio, 0.6);
+  f.drag(2400);
+  assert.equal(f.mod.listRatio, 492 / 600);
+  f.drag(-700);
+  assert.equal(f.mod.listRatio, 108 / 600);
+  f.drop(620);
+  assert.equal(f.mod.listRatio, 0.55);
+  assert.ok(!f.moves.has("session-split"));
+  f.click("session-expand");
+  assert.ok(!f.down.has("session-split"));
+  f.click("session-expand");
+  f.sizeBody(1628); f.grip(400); f.drag(560); f.drag(570, null);
+  assert.equal(f.mod.listRatio, 0.65);
+  assert.ok(!f.moves.has("session-split"));
+  f.grip(400, 2);
+  assert.equal(f.mod.listRatio, undefined);
+  assert.equal(f.mod.preview, preview);
+  assert.equal(storage.size, 0);
+  assert.deepEqual(f.requests.map(r => r.op), ["list", "preview"]);
+  f.mod.close();
+});
+
+test("resizing never collapses a short panel and a double-click landing on the grip still resumes", async () => {
+  const { splitLayout } = functionsFrom(main, { View: class {} }, ["splitLayout"]);
+  for (const ratio of [0, 1]) {
+    const layout = splitLayout(174, ratio);
+    assert.equal(layout.list, 80);
+    assert.equal(layout.details, 80);
+  }
+  const f = fixture();
+  f.paint(); await f.settle(); f.sizeBody(174);
+  f.pick(second.key); f.paint(); f.grip(86, 2); await f.settle();
+  assert.deepEqual(f.launches, [second.key]);
+  assert.ok(!f.moves.has("session-split"));
+  f.mod.close();
 });
 
 test("a double-click over the new split resumes the clicked row without activating its new button", async () => {
