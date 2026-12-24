@@ -12,7 +12,7 @@ import { terminalColors } from "./terminal-colors.js";
 export const iconTarget = node => ({ id: node.space.id, name: node.space.name, key: node.iconKey });
 
 export function openMenu(node) {
-  openOverlay({ mod: "loopy-projects", kind: "popup", width: 216, height: 326,
+  openOverlay({ mod: "loopy-projects", kind: "popup", width: 216, height: 290,
     props: { projectMenu: iconTarget(node), cwd: node.place.cwd, machine: node.place.machine } });
 }
 
@@ -243,7 +243,6 @@ export class ProjectMenu extends ColorMenu {
   constructor({ projectMenu, overlay, cwd, machine }, cx) {
     super(overlay, cx, PALETTE);
     this.project = projectMenu;
-    this.cwd = !machine && cwd;
     if (cwd) cx.spawn(async cx => {
       try {
         const repo = await checkout(cwd, machine);
@@ -263,17 +262,6 @@ export class ProjectMenu extends ColorMenu {
 
   items() {
     const { id } = this.project;
-    const local = () => spaces().find(s => s.id === id && !s.machine);
-    const attach = () => this.finish(() => {
-      const space = local();
-      if (!space) return;
-      const root = space.folder || this.repo?.top || this.cwd;
-      if (!root) return;
-      const name = space.name || this.project.name;
-      const item = { label: name, source: "Project · " + name + " · " + root };
-      openOverlay({ mod: "loopy-sessions", kind: "dialog", width: 520, modal: true,
-        props: { agentMessage: { attachments: [item] } } });
-    });
     const tree = (label, action) => ({ label, glyph: "git-branch", click: () => this.finish(() =>
       openOverlay({ mod: "worktree", kind: "dialog", width: action === "open" ? 560 : 440,
         height: action === "open" ? 480 : 260, props: { space: id, action } })) });
@@ -281,7 +269,6 @@ export class ProjectMenu extends ColorMenu {
       this.command("Rename", "square-pen", "space.rename", { id }),
       { label: "Change Icon…", glyph: "layers", click: () => this.finish(() => openIcons(this.project)) },
       this.colorItem(),
-      ...(this.cwd && local() ? [{ label: "Add to Agent…", glyph: "plus", click: attach }] : []),
       ...(this.repo ? [tree("New worktree", "new"), tree("Open worktree", "open")] : []),
       ...(this.repo?.linked ? [tree("Remove worktree", "remove")] : []),
       this.command("Close", "x", "space.close", { id }),
