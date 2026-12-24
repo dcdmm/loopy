@@ -22,7 +22,11 @@ function fixture(read, storage = new Map(), prepareJump) {
   const down = new Map();
   const labels = [], refresh = new Set(), host = { visible: true }, overlays = [];
   let now = Date.now();
-  let hover, over;
+  let hover, over, focused, keyDown;
+  cx.focus_handle = () => ({
+    focus() { focused = this; },
+    release() { if (focused === this) focused = null; },
+  });
   let where = { key: "wsl", wsl: "Ubuntu", cwd: first.cwd }, query = "", pick, right, wheel;
   cx.timer.after = (delay, action) => {
     const group = delay >= 500 ? refresh : timers;
@@ -34,9 +38,13 @@ function fixture(read, storage = new Map(), prepareJump) {
   const input = { on(name, fn) { inputEvents[name] = fn; }, value: () => query, focus() {}, release() {},
     set_value(text) { query = text; inputEvents.change({}, cx); } };
   function element() {
-    let id;
+    let id, focus;
     const el = new Proxy({}, { get: (_, method) => (...args) => {
       if (method === "id") id = args[0];
+      if (method === "track_focus") focus = args[0];
+      if (method === "on_key_down") keyDown = key => {
+        if (focus && focus === focused) args[0]({ key }, cx);
+      };
       if (method === "when" && args[0]) args[1](el);
       if (method === "on_click") nodes.set(id, args[0]);
       if (method === "on_item_click") pick = args[0];
@@ -95,10 +103,11 @@ function fixture(read, storage = new Map(), prepareJump) {
     v_flex: element, h_flex: element, div: element, image: element, svg: element,
   });
   mod.init({}, cx);
-  const paint = () => { labels.length = 0; nodes.clear(); mod.render(cx); };
+  const paint = () => { keyDown = null; labels.length = 0; nodes.clear(); mod.render(cx); };
   const click = (id, count = 1) => { nodes.get(id)({ click_count: count }, cx); paint(); };
   const pointer = y => ({ bounds: { height: scroll.height * 2, width: 500 }, local_position: { x: 70, y: y * 2 } });
   return { mod, paint, click, pick: key => pick(key, cx), expire, settle, input, requests, jumps, launches, nodes, timers, terminals,
+    key(name) { keyDown?.(name); paint(); }, blur() { focused = null; },
     advance(ms) { now += ms; }, submit() { inputEvents.submit({}, cx); },
     move(to) { where = to; }, right(key) { right(key, {}, cx); paint(); },
     labels, hover(y) { over(true, cx); hover(pointer(y), cx); }, leave() { over(false, cx); },
@@ -349,7 +358,7 @@ test("History follows the pointer across dates, including a wheel offset applied
   f.mod.close();
 });
 
-test("History restores the selected conversation after a glance and shares the warmed page across regrouping", async () => {
+test("History keeps the clicked conversation visible until a different row is clicked", async () => {
   const gate = pending();
   const f = fixture(req => req.op === "preview" && req.id === second.id ? gate.promise :
     req.op === "latest" ? { latest: { two: { role: "assistant", text: "other answer" } } } : undefined);
@@ -358,9 +367,10 @@ test("History restores the selected conversation after a glance and shares the w
   f.pick(first.key); await f.settle(); f.paint();
   const clicked = f.mod.preview;
   f.hover(105); f.expire(); f.paint();
-  assert.equal(f.mod.hoverKey, second.key);
-  assert.ok(!f.nodes.has("session-resume"));
-  assert.equal(f.labels.filter(s => s === "other answer").length, 2);
+  assert.equal(f.mod.hoverKey, null);
+  assert.ok(f.nodes.has("session-resume"));
+  assert.equal(f.labels.filter(s => s === "other answer").length, 1);
+  assert.ok(!f.requests.some(r => r.op === "preview" && r.id === second.id));
   f.leave(); f.paint();
   assert.equal(f.mod.preview, clicked);
   assert.ok(f.nodes.has("session-resume"));
@@ -372,6 +382,26 @@ test("History restores the selected conversation after a glance and shares the w
   assert.equal(f.mod.preview.page.messages[0].text, "full second");
   assert.deepEqual(f.launches, []);
   assert.deepEqual(f.jumps, []);
+  f.mod.close();
+});
+
+test("History still loads visible summaries while a context-menu preview is locked", async () => {
+  const rows = Array.from({ length: 20 }, (_, i) => ({ ...first, id: String(i), key: String(i) }));
+  const f = fixture(req => req.op === "list" ? { rows } : req.op === "latest" ? { latest: {} } : undefined);
+  f.paint(); f.click("sessions-history"); await f.settle(); f.paint();
+  f.expire(); await f.settle(); f.paint();
+  f.right("0"); f.click("session-preview"); await f.settle(); f.paint();
+  const clicked = f.mod.preview;
+  f.wheel(45, 620, true); f.expire(); await f.settle(); f.paint();
+  assert.ok(f.requests.some(r => r.op === "latest" && r.rows.some(row => row.id === "10")));
+  assert.deepEqual(f.requests.filter(r => r.op === "preview").map(r => r.id), ["0"]);
+  assert.equal(f.mod.hoverKey, null);
+  assert.equal(f.mod.preview, clicked);
+  f.right("10"); f.key("escape");
+  assert.equal(f.mod.menu, null);
+  assert.equal(f.mod.preview, clicked);
+  f.key("escape"); f.hover(45);
+  assert.equal(f.mod.hoverKey, "10");
   f.mod.close();
 });
 
@@ -1442,18 +1472,55 @@ test("wheel follows a fixed pointer immediately and corrects deferred layout wit
   f.mod.close();
 });
 
-test("hovering a new row uses the open preview area, then restores the clicked conversation", async () => {
+test("a clicked preview ignores pointer moves and wheel corrections until closed, without warming other rows", async () => {
   const f = fixture(req => req.op === "latest" ? { latest: { two: { role: "assistant", text: "next answer" } } } : undefined);
   f.paint(); await f.settle(); f.paint();
+  f.wheel(15, 0, true);
   f.pick(first.key); await f.settle(); f.paint();
   const clicked = f.mod.preview;
+  const before = f.requests.length;
   f.hover(60); f.expire(); await f.settle(); f.paint();
-  assert.ok(f.labels.includes("next answer"));
-  assert.ok(!f.nodes.has("session-resume"));
+  f.wheel(15, 44); f.wheel(15, 0, true); f.expire(); await f.settle(); f.paint();
+  assert.equal(f.requests.length, before);
+  assert.equal(f.mod.hoverKey, null);
+  assert.ok(!f.labels.includes("next answer"));
+  assert.ok(f.nodes.has("session-resume"));
+  assert.ok(f.labels.includes(first.id));
   f.leave(); f.paint();
   assert.equal(f.mod.preview, clicked);
-  assert.ok(f.nodes.has("session-resume"));
+  f.click("session-close");
+  f.hover(60); f.expire(); await f.settle(); f.paint();
+  assert.equal(f.mod.hoverKey, second.key);
+  assert.ok(f.labels.includes("next answer"));
   assert.deepEqual(f.launches, []);
+  f.mod.close();
+});
+
+test("Escape closes only the focused preview, resets double-click and restores hover while loading", async () => {
+  const pendingPage = pending();
+  const f = fixture(req => req.op === "preview" && req.key === first.key ? pendingPage.promise : undefined);
+  f.paint(); await f.settle(); f.paint();
+  f.pick(first.key); f.paint();
+  f.hover(60); f.expire(); f.paint();
+  assert.equal(f.mod.hoverKey, null);
+  f.click("session-expand");
+  f.key("enter");
+  assert.ok(f.mod.expanded);
+  f.blur(); f.key("escape");
+  assert.ok(f.mod.expanded);
+  f.pressDetails(1); f.key("escape");
+  assert.equal(f.mod.preview, null);
+  assert.equal(f.mod.expanded, false);
+  f.hover(60); f.paint();
+  assert.equal(f.mod.hoverKey, second.key);
+  pendingPage.resolve({ total: 1, messages: [{ role: "user", text: "late" }] });
+  await f.settle(); f.paint();
+  assert.equal(f.mod.preview, null);
+  f.pick(first.key); await f.settle(); f.paint();
+  assert.ok(f.labels.includes("late"));
+  assert.deepEqual(f.launches, []);
+  f.key("escape");
+  assert.equal(f.mod.preview, null);
   f.mod.close();
 });
 

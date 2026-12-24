@@ -143,6 +143,7 @@ export default class Sessions extends View {
     this.generation = 0;
     this.live = new Map();
     this.historyPages = new Map();
+    this.previewFocus = cx.focus_handle();
     this.input = InputState.new({ placeholder: "Search sessions…" });
     this.scroll = VirtualListScrollHandle.new();
     this.input.on("change", (_e, cx) => {
@@ -173,6 +174,7 @@ export default class Sessions extends View {
     this.invalidate();
     this.reader.close();
     this.historyPages.clear();
+    this.previewFocus.release();
     this.input.release();
     this.scroll.release();
   }
@@ -792,6 +794,7 @@ export default class Sessions extends View {
     // History shows snippets even when the pointer is over a date heading.
     // Debounce those reads independently of the immediate hover feedback.
     if (this.mode === "history") this.queueMessages(cx, 90);
+    if (this.preview) return;
     if (!event.local_position) return this.cancelHover(cx);
     // Herdr normally updates the offset before we receive the event.
     // Follow it immediately, then recheck once after any deferred layout.
@@ -806,11 +809,14 @@ export default class Sessions extends View {
   }
 
   hoverRow(event, cx, scrolling = false) {
+    // A click owns the preview until another explicit action. Don't start
+    // hover reads or warm a terminal jump while the user is reading.
+    if (this.preview) return;
     if (messaging()) return this.cancelHover(cx);
     if (event.pressed_button) return;
     if (this.wheelTimer) this.wheelEvent = event;
     const row = this.pointerRow(event);
-    if (!row || row.key === this.preview?.row.key) return this.cancelHover(cx);
+    if (!row) return this.cancelHover(cx);
     const offset = this.scroll.offset().y;
     const changed = row.key !== this.hoverKey || offset !== this.hoverOffset;
     if (!changed && !scrolling && (this.hoverTimer || row.terminal)) return;
@@ -944,7 +950,7 @@ export default class Sessions extends View {
       return this.resume(row, cx);
     }
     this.click = { key, at: now };
-    if (this.preview?.row.key === key && this.preview.row.updated === row.updated) return;
+    if (this.preview?.row.key === key && this.preview.row.updated === row.updated) return this.previewFocus.focus();
     this.show(row, cx);
   }
 
@@ -1051,6 +1057,8 @@ export default class Sessions extends View {
 
   show(row, cx, start, selected) {
     const ticket = this.generation;
+    this.cancelHover();
+    if (!selected) this.previewFocus.focus();
     this.quoting = null;
     const index = this.rows.findIndex(item => item.key === row.key);
     const bottom = this.heights.slice(0, index + 1).reduce((n, h) => n + h, 0) - this.scroll.offset().y;
@@ -1278,20 +1286,16 @@ export default class Sessions extends View {
           cx => this.mark(row, cx))));
   }
 
-  // Keep the list geometry fixed while browsing. If a full preview is
-  // already open, borrow its space until the pointer leaves the list.
-  glance(t, row, docked) {
+  glance(t, row) {
     const last = this.snippets.get(row.key);
     const name = this.rowName(row, this.live.get(row.key));
     const text = this.mode === "inbox" ? (row.acknowledged ? "Right-click to return to Inbox" : "Right-click to mark as handled")
       : row.match || (last && last.text !== name ? (last.role === "user" ? "You · " : "") + last.text : "");
-    return v_flex().id("session-glance").gap(6).p(12).border_color(t.border)
-      .when(docked, el => el.flex_1().min_h(0).border_t(1).overflow_hidden())
-      .when(!docked, el => el.w(316).rounded(8).border_1().bg(t.popover).shadow_md())
+    return v_flex().id("session-glance").gap(6).p(12).w(316).rounded(8).border_1().border_color(t.border).bg(t.popover).shadow_md()
       .child(h_flex().gap(6).items_center().flex_none()
         .child(logo(row.agent, t))
         .child(div().min_w(0).flex_1().truncate().text_color(t.foreground).font_semibold().text_size(14).child(name)))
-      .when(!!text, el => el.child(div().max_h(docked ? 180 : 72).overflow_hidden()
+      .when(!!text, el => el.child(div().max_h(72).overflow_hidden()
         .whitespace_normal().text_size(13).line_height("18px").text_color(t.muted).child(text)))
       .child(div().truncate().text_size(12).text_color(t.dim).child(row.project || row.cwd || row.terminal?.address || ""));
   }
@@ -1327,12 +1331,12 @@ export default class Sessions extends View {
               cx.notify();
             })))
           .child(Scrollbar.vertical("session-list").viewport_from_layout().absolute().inset_0()))
-        .when(!!glance && !this.preview, el => {
+        .when(!!glance, el => {
           const index = rows.indexOf(glance);
           const middle = this.heights.slice(0, index).reduce((n, h) => n + h, 0) + this.heights[index] / 2;
           return el.child(div().absolute().right(-12).top(middle - this.scroll.offset().y)
             .child(Popup.new("sessions-glance", div().size(1)).anchor("left_center")
-              .content(this.glance(t, glance, false))));
+              .content(this.glance(t, glance))));
         })
         .when(!!this.menu, el => el.child(this.contextMenu(t))))
       .when(!!this.more && !this.loading && (this.mode === "history" || !!this.query), el => el.child(button(t, "session-more", "Show more", cx => {
@@ -1425,6 +1429,11 @@ export default class Sessions extends View {
     const compact = this.scroll.viewport_size().width < 274;
     const label = compact && row.agent === "claude" ? "Claude" : compact && row.agent === "agy" ? "agy" : agents[row.agent].label;
     const go = start => cx => this.show(row, cx, start);
+    const close = cx => {
+      this.preview = this.click = null;
+      this.expanded = false;
+      cx.notify();
+    };
     // The new split may cover the original row between the two presses.
     // Route only a native double-click back to that row, never to the
     // button that happened to appear underneath the pointer.
@@ -1432,7 +1441,15 @@ export default class Sessions extends View {
       if (!preview.secondPress || e.click_count !== 2) action(cx);
     }, active);
     return v_flex().id("session-details").flex_1().min_h(0).border_t(1).border_color(t.border).px(11).py(7).gap(5)
+      .track_focus(this.previewFocus)
+      .on_key_down((e, cx) => {
+        if (e.key !== "escape" || messaging()) return;
+        cx.stop_propagation();
+        if (this.menu) { this.menu = null; cx.notify(); }
+        else close(cx);
+      })
       .on_mouse_down("left", (e, cx) => {
+        this.previewFocus.focus();
         preview.secondPress = preview.moved && e.click_count === 2 &&
           this.click?.key === row.key && Date.now() - this.click.at < 400;
         if (preview.secondPress) {
@@ -1450,9 +1467,7 @@ export default class Sessions extends View {
           .tooltip(done ? "Restore to Recent" : "Move to Done"))
         .child(control("session-expand", icon(this.expanded ? "minus" : "plus", 13),
           cx => { this.expanded = !this.expanded; cx.notify(); }).tooltip(this.expanded ? "Collapse preview" : "Expand preview"))
-        .child(control("session-close", icon("x", 13), cx => {
-          this.preview = this.click = null; this.expanded = false; cx.notify();
-        }).tooltip("Close preview")))
+        .child(control("session-close", icon("x", 13), close).tooltip("Close preview (Esc)")))
       .child(div().flex_none().id("session-cwd").truncate().text_size(12).text_color(t.muted)
         .tooltip(row.cwd).child(row.cwd))
       .child(v_flex().id("session-" + row.key + "-" + page?.start).flex_1().min_h(0).gap(9)
@@ -1489,7 +1504,7 @@ export default class Sessions extends View {
     if (this.hoverKey && messaging()) this.cancelHover();
     const card = !this.expanded && this.mode === "recent" && !this.query &&
       this.delegations.card(t, cx, this.where, this.watch?.terminals || []);
-    const glance = !this.menu && !this.expanded && this.hoverKey && this.rows.find(r => r.key === this.hoverKey);
+    const glance = !this.menu && !this.preview && this.hoverKey && this.rows.find(r => r.key === this.hoverKey);
     return v_flex().id("loopy-sessions").size_full().min_h(0).min_w(0).text_size(14).text_color(t.foreground)
       .child(this.header(t))
       .when(!this.expanded, el => el.child(this.filters(t)))
@@ -1497,6 +1512,6 @@ export default class Sessions extends View {
       .when(!!this.quoting, el => el.child(div().px(12).py(5).text_size(12).text_color(t.muted).child("Reading reply…")))
       .when(!!this.error, el => el.child(div().px(12).py(5).text_size(13).text_color(t.blocked).child(this.error)))
       .when(!this.expanded, el => el.child(this.list(t, glance)))
-      .when(!!this.preview?.visible, el => el.child(glance ? this.glance(t, glance, true) : this.details(t)));
+      .when(!!this.preview?.visible, el => el.child(this.details(t)));
   }
 }
