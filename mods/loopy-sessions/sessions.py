@@ -408,6 +408,16 @@ def wait_for_click(gate):
 
 def request(req, home, *, index=None):
     mode = req.get("op")
+    if mode in ("reference", "activate"):
+        import session_ref
+        try:
+            if mode == "reference":
+                return session_ref.prepare(home, req, index)
+            return session_ref.activate(home, req.get("grants"))
+        except session_ref.RefError as error:
+            return {"error": str(error)}
+        except INVALID:
+            return {"error": "Cannot share this session. Choose messages instead."}
     if mode == "delegation-replies":
         from peer_result import delegation_replies
         return delegation_replies(home, req)

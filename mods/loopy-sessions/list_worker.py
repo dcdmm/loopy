@@ -86,7 +86,7 @@ def serve(listener, home, address, idle=IDLE, *, index=None, cache=None):
                 return
             if req.get("op") == "list":
                 result = sessions.scan(req, home, cache=cache, index=index, interrupted=interrupted)
-            elif req.get("op") in ("latest", "preview"):
+            elif req.get("op") in ("latest", "preview", "reference"):
                 result = sessions.request(req, home, index=index)
             else:
                 return  # No terminal checks, agent commands or launches.

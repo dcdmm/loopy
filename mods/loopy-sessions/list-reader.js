@@ -92,7 +92,7 @@ export class ListReader {
     const state = this.current;
     // Only a list starts a worker. Detail reads may use an idle connection
     // but must never wait behind a scan or consume its reply.
-    const allowed = request.op === "list" || (state && (request.op === "latest" || request.op === "preview"));
+    const allowed = request.op === "list" || (state && ["latest", "preview", "reference"].includes(request.op));
     if (!allowed || state?.busy || Date.now() < this.retryAt) return this.read(where, request);
     const data = JSON.stringify(request);
     if (data.length + (state ? 0 : ',"reuse":true'.length) > 24000) return this.read(where, request);
