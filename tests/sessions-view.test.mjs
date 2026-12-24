@@ -307,7 +307,7 @@ test("Inbox shortcut works without the sidebar and respects existing shortcuts a
       run: (_, args) => jumps.push(args.terminal), notify: n => notices.push(n.title),
       nextCommand: () => commands.shift() ?? new Promise(resolve => { next = resolve; }) };
     const inbox = new URL("./inbox.js", main);
-    const keys = functionsFrom(inbox, host, ["listenInbox", "nextHint"]);
+    const keys = functionsFrom(inbox, { ...host, bindTerminalPaste: () => false }, ["listenInbox", "nextHint"]);
     const panel = functionsFrom(inbox, { ...host }, ["snapshot", "actOnReport"]);
     panel.actOnReport(panel.snapshot().blocked[0].key, "acknowledge");
     keys.listenInbox({ bind_keys: list => installed.push(...list), spawn: task => task() });

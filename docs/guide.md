@@ -72,6 +72,7 @@ WSL 下，Loopy 顶部 **+** 和右键菜单支持加速启动 Bash 和常用 Ag
 - [**Projects**](projects.png) 展开项目、工作树和子 Agent，点终端或 Agent 定位。点 **!** 跳到等待处理的 Agent。示例图使用模拟会话。
 - 双击项目名称改名，回车保存，`Esc` 取消，清空后回车恢复自动命名。右键选 **Change Icon…** 更换图标。**Emoji** 下的 **Labels** 收录标签和进度标记，也可以直接粘贴表情。点 **Reset** 恢复默认。
 - 右键终端，在 **Rename** 下方点 **Color** 选色，点 `×` 恢复默认。
+- 在本机 Windows 或 WSL 的 Pi、agy、Claude Code、Codex 输入框，按 `Win+Shift+S` 截图后用 `Ctrl+V` 粘贴，再按回车发送。Pi 会插入临时图片路径。文字照常粘贴，已自定义的终端快捷键优先。
 - 悬停项目看 Git、Agent 和本机进程的资源、监听端口快照（WSL 需要 Python 3）。点 **Add note…** 写本地备注，清空后保存即可删除。
 
 ## 会话历史

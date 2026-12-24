@@ -1,5 +1,6 @@
 import { agents as reports, keys, nextCommand, notify, run, settings } from "herdr";
 import { agentKey, agents } from "./reader.js";
+import { bindTerminalPaste, pasteTerminal } from "./terminal-paste.js";
 
 // The always-mounted command listener and the sidebar have separate module
 // instances. Share only live event IDs, never titles, prompts or transcripts.
@@ -73,8 +74,7 @@ export function nextHint() {
   return "Next pending agent across projects" + (shortcut ? " · " + shortcut : "");
 }
 
-// Only the existing layout observer listens. This works with Sessions hidden
-// and does not write to keys.json or shadow an existing shortcut or chord.
+// The layout observer is the only consumer of nextCommand, even with Sessions hidden.
 export function listenInbox(cx) {
   const bindings = keys(), command = "loopy-sessions.next-attention";
   const previous = bindings.find(b => b.action === command);
@@ -83,7 +83,12 @@ export function listenInbox(cx) {
     cx.bind_keys([{ keystroke: "alt-f8", context: "layout == loopy", action: command }]);
     state().shortcut = "Alt+F8";
   }
-  cx.spawn(async () => {
-    for (;;) if (await nextCommand() === "next-attention") nextPending();
+  const paste = bindTerminalPaste(cx, bindings);
+  cx.spawn(async task => {
+    for (;;) {
+      const action = await nextCommand();
+      if (action === "next-attention") nextPending();
+      else if (action === "paste" && paste) pasteTerminal(task);
+    }
   });
 }
