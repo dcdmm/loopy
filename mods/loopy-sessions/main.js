@@ -1560,8 +1560,8 @@ export default class Sessions extends View {
     if (preview.selected) return this.collectView(t, preview);
     const { row, page, error } = preview;
     const done = this.done.has(sessionId(row));
-    const compact = this.scroll.viewport_size().width < 274;
-    const label = compact && row.agent === "claude" ? "Claude" : compact && row.agent === "agy" ? "agy" : agents[row.agent].label;
+    const title = this.rowName(row, this.live.get(row.key)) || agents[row.agent].label;
+    const expand = this.expanded ? "collapse" : "expand";
     const go = start => cx => this.show(row, cx, start);
     const close = cx => {
       this.preview = this.click = null;
@@ -1574,7 +1574,7 @@ export default class Sessions extends View {
     const control = (id, label, action, active) => button(t, id, label, (cx, e) => {
       if (!preview.secondPress || e.click_count !== 2) action(cx);
     }, active);
-    return v_flex().id("session-details").flex_1().min_h(0).border_t(1).border_color(t.border).px(11).py(7).gap(5)
+    return v_flex().id("session-details").flex_1().min_h(0).min_w(0).border_t(1).border_color(t.border).px(12).py(6).gap(5)
       .track_focus(this.previewFocus)
       .on_key_down((e, cx) => {
         if (e.key !== "escape" || messaging()) return;
@@ -1592,28 +1592,31 @@ export default class Sessions extends View {
           this.resume(row, cx);
         }
       })
-      .child(h_flex().gap(3).items_center().flex_none()
+      .child(h_flex().gap(2).items_center().flex_none()
         .child(logo(row.agent, t))
-        .child(div().flex_1().truncate().min_w(0).text_size(13).font_semibold().child(label))
+        .child(div().id("session-preview-title").flex_1().mx(5).truncate().min_w(0).text_size(14).font_semibold()
+          .tooltip(agents[row.agent].label + " · " + title).child(title))
         .child(control("session-resume", this.starting ? "Opening…" : "Resume", cx => this.resume(row, cx), true)
           .tooltip("Resume or focus the running terminal"))
-        .child(control("session-mark", icon(done ? "clock" : "check", 14), cx => this.mark(row, cx))
+        .child(control("session-mark", icon(done ? "clock" : "check", 14), cx => this.mark(row, cx)).px(4)
           .tooltip(done ? "Restore to Recent" : "Move to Done"))
-        .child(control("session-expand", icon(this.expanded ? "minus" : "plus", 13),
-          cx => { this.expanded = !this.expanded; cx.notify(); }).tooltip(this.expanded ? "Collapse preview" : "Expand preview"))
-        .child(control("session-close", icon("x", 13), close).tooltip("Close preview (Esc)")))
-      .child(div().flex_none().id("session-cwd").truncate().text_size(12).text_color(t.muted)
-        .tooltip(row.cwd).child(row.cwd))
-      .child(v_flex().id("session-" + row.key + "-" + page?.start).flex_1().min_h(0).gap(9)
+        .child(control("session-expand", svg("mods/loopy-sessions/" + expand + ".svg").size(14),
+          cx => { this.expanded = !this.expanded; cx.notify(); }).px(4).tooltip(this.expanded ? "Collapse preview" : "Expand preview"))
+        .child(control("session-close", icon("x", 14), close).px(4).tooltip("Close preview (Esc)")))
+      .child(h_flex().items_center().gap(6).flex_none().h(22).text_size(12).text_color(t.dim)
+        .child(icon("folder", 13))
+        .child(div().id("session-cwd").flex_1().min_w(0).truncate().text_ellipsis_middle().tooltip(row.cwd).child(row.cwd)))
+      .child(div().flex_none().h(1).bg(t.border))
+      .child(v_flex().id("session-" + row.key + "-" + page?.start).flex_1().min_h(0).gap(12)
         .overflow_y_scrollbar().pr(6).py(5)
         .when(!page || !page.total, el => el.child(div().text_color(t.muted).child(error || (page ? "No messages" : "Loading…"))))
         .when(page?.earlier != null, el => el.child(control("session-earlier", "Earlier messages", go(page.earlier))))
         .children((page?.messages ?? []).map(msg => {
-          return v_flex().flex_none().gap(4).w_full()
-            .child(h_flex().gap(6).items_center().text_size(12).font_semibold()
+          return v_flex().flex_none().gap(3).w_full()
+            .child(h_flex().gap(6).items_center().text_size(12.5).font_semibold()
               .text_color(msg.role === "user" ? t.accent : t.muted)
               .child(msg.role === "user" ? "You" : agents[row.agent].label))
-            .child(div().w_full().text_size(14).line_height("20px").child(msg.text));
+            .child(div().w_full().text_size(14).line_height("21px").child(msg.text));
         }))
         .when(page?.later != null, el => el.child(control("session-later", "Later messages", go(page.later)))));
   }

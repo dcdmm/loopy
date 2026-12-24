@@ -98,7 +98,7 @@ function fixture(read, storage = new Map(), prepareJump) {
     }, ["SourceView"]),
     window: () => host, reportedAgents: () => host.agents || [], openOverlay: spec => overlays.push(spec),
     Date: class extends Date { static now() { return now; } },
-    props: () => host.props ?? {}, savedNames: () => ({}), prepareJump,
+    props: () => host.props ?? {}, savedNames: () => host.aliases ?? {}, prepareJump,
     AgentMessage: class { constructor({ overlay }) { this.overlay = overlay; } close() {} },
     ...functionsFrom(new URL("./list-reader.js", main), {}, ["ListReader"]),
     ...functionsFrom(new URL("./delegations.js", main), {}, ["Delegations"]),
@@ -1477,6 +1477,21 @@ test("one click previews without launching, handles a stale preview, expands and
   f.click("session-close");
   assert.equal(f.mod.preview, null);
   assert.equal(f.launches.length, 0);
+  f.mod.close();
+});
+
+test("the preview header keeps the conversation name and path when expanded, including a saved alias", async () => {
+  const f = fixture();
+  f.host.aliases = { "codex/first": "Check keyboard shortcuts" };
+  f.paint(); await f.settle(); f.paint();
+  f.pick(first.key); await f.settle(); f.paint();
+  assert.equal(f.labels.filter(label => label === "Check keyboard shortcuts").length, 2);
+  f.click("session-expand");
+  assert.ok(f.labels.includes("Check keyboard shortcuts") && f.labels.includes(first.cwd));
+  f.click("session-expand"); f.pick(second.key); await f.settle(); f.paint();
+  f.click("session-expand");
+  assert.ok(f.labels.includes(second.title));
+  assert.ok(!f.labels.includes("Check keyboard shortcuts"));
   f.mod.close();
 });
 
