@@ -1226,6 +1226,8 @@ test("status badges track Herdr without restarting the reader or reordering rows
     f.terminals[0] = { ...liveTerminal, status };
     f.paint();
     assert.equal(f.mod.live.get(first.key)?.status, status);
+    assert.ok(f.labels.includes("t1"));
+    assert.equal(f.labels.includes("project · Needs you"), status === "blocked");
     assert.equal(f.mod.live.has(second.key), false);
     assert.equal(f.mod.rows[0].key, first.key);
   }
@@ -1479,15 +1481,15 @@ test("Recent delays the first card, then follows each row immediately without re
     return rows.filter(row => f.labels.filter(label => label === row.title).length > 1).map(row => row.key);
   };
   for (let i = 0; i < rows.length; i++) {
-    f.hover(15 + i * 44); f.elapse(10);
+    f.hover(15 + i * 48); f.elapse(10);
     assert.deepEqual(cards(), []);
   }
   assert.deepEqual(f.requests.map(r => r.op), ["list"]);
   // Ten milliseconds have already elapsed over this row.
-  f.hover(16 + 11 * 44); f.elapse(70);
+  f.hover(16 + 11 * 48); f.elapse(70);
   assert.deepEqual(cards(), ["11"]);
   for (let i = 10; i >= 0; i--) {
-    f.hover(15 + i * 44);
+    f.hover(15 + i * 48);
     assert.deepEqual(cards(), [String(i)]);
     f.elapse(15);
   }
@@ -1507,12 +1509,12 @@ test("an open card follows a stationary pointer during scrolling without waiting
   f.paint(); await f.settle(); f.paint();
   f.hover(20); f.elapse(95); f.paint();
   for (const i of [1, 3, 6, 8]) {
-    f.wheel(20, 44 * i); f.paint();
+    f.wheel(20, 48 * i); f.paint();
     assert.equal(f.labels.filter(s => s === "Row " + i).length, 2);
     f.elapse(20);
   }
   assert.deepEqual(f.requests.map(r => r.op), ["list", "latest"]);
-  f.wheel(20, 44, true); f.elapse(20); f.paint();
+  f.wheel(20, 48, true); f.elapse(20); f.paint();
   assert.equal(f.labels.filter(s => s === "Row 1").length, 2);
   f.leave(); batch.resolve({ latest: {} }); await f.settle(); f.elapse(200); f.paint();
   assert.equal(f.mod.hoverCard, null);
@@ -1525,7 +1527,7 @@ test("a wheel burst reads summaries at the final offset and never opens a previe
   const f = fixture(req => req.op === "list" ? { rows } : req.op === "latest" ? { latest: {} } : undefined);
   f.paint(); await f.settle(); f.paint();
   for (let i = 0; i < 9; i++) {
-    f.wheel(15, i * 44, true); f.elapse(15); await f.settle(); f.paint();
+    f.wheel(15, i * 48, true); f.elapse(15); await f.settle(); f.paint();
     assert.equal(f.labels.filter(s => s.startsWith("Row ")).length, rows.length);
   }
   assert.deepEqual(f.requests.map(r => r.op), ["list"]);
@@ -1574,8 +1576,8 @@ test("a three-line wheel tick moves just under one Recent row without shrinking 
   f.paint(); await f.settle(); f.paint();
   assert.match(f.host.wheelLine, /^\d+px$/);
   const distance = parseFloat(f.host.wheelLine) * 3;
-  assert.ok(distance >= 33 && distance < 44);
-  assert.deepEqual(Array.from(f.mod.heights), [44, 44]);
+  assert.equal(distance, 39);
+  assert.deepEqual(Array.from(f.mod.heights), [48, 48]);
   f.click("sessions-history"); await f.settle(); f.paint();
   assert.equal(parseFloat(f.host.wheelLine) * 3, distance);
   assert.deepEqual(Array.from(f.mod.heights), [30, 48, 48]);
@@ -1643,16 +1645,16 @@ test("wheel follows a fixed pointer immediately and corrects deferred layout wit
   f.paint(); await f.settle(); f.paint();
   f.hover(16);
   for (const i of [1, 2, 3, 8, 5, 4, 0]) {
-    f.wheel(16, i * 44);
+    f.wheel(16, i * 48);
     assert.equal(f.mod.hoverKey, String(i));
     f.expire(); await f.settle(); f.paint();
     assert.equal(f.mod.hoverKey, String(i));
   }
-  f.wheel(16, 44, true); f.wheel(16, 88, true); f.expire();
+  f.wheel(16, 48, true); f.wheel(16, 96, true); f.expire();
   assert.equal(f.mod.hoverKey, "2");
-  f.wheel(16, 132, true); f.hover(60); f.expire();
+  f.wheel(16, 144, true); f.hover(60); f.expire();
   assert.equal(f.mod.hoverKey, "4");
-  f.wheel(16, 44); f.leave(); f.expire();
+  f.wheel(16, 48); f.leave(); f.expire();
   assert.equal(f.mod.hoverKey, null);
   assert.equal(f.mod.preview, null);
   assert.ok(f.requests.every(req => ["list", "latest"].includes(req.op)));
@@ -1669,7 +1671,7 @@ test("a clicked preview ignores pointer moves and wheel corrections until closed
   const clicked = f.mod.preview;
   const before = f.requests.length;
   f.hover(60); f.expire(); await f.settle(); f.paint();
-  f.wheel(15, 44); f.wheel(15, 0, true); f.expire(); await f.settle(); f.paint();
+  f.wheel(15, 48); f.wheel(15, 0, true); f.expire(); await f.settle(); f.paint();
   assert.equal(f.requests.length, before);
   assert.equal(f.mod.hoverKey, null);
   assert.ok(!f.labels.includes("next answer"));

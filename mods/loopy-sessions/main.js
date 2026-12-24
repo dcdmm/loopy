@@ -20,7 +20,7 @@ const logo = (agent, t) => {
   return (agent === "pi" ? svg(path).text_color(t.foreground) : image(path)).size(agent === "pi" ? 19 : 15).flex_none();
 };
 const pad = value => String(value).padStart(2, "0");
-const GROUP_HEIGHT = 30, ROW_HEIGHT = 44, HISTORY_HEIGHT = 48, RECENT_LIMIT = 12, HISTORY_PAGE = 100;
+const GROUP_HEIGHT = 30, ROW_HEIGHT = 48, RECENT_LIMIT = 12, HISTORY_PAGE = 100;
 const GLANCE_OPEN = 80, GLANCE_SETTLE = 60, WARM_PAGE = 160;
 const WHEEL_LINE = 13, GLIDE_MS = 95, WHEEL_SETTLE = 90;
 const sessionId = row => row.agent + "/" + row.id;
@@ -73,9 +73,8 @@ class SessionScroll {
   last = 0;
   pending = 0;
 
-  measure(rows, height) {
-    this.buffer = 3 * height;
-    const heights = rows.map(row => row.group ? GROUP_HEIGHT : height);
+  measure(rows) {
+    const heights = rows.map(row => row.group ? GROUP_HEIGHT : ROW_HEIGHT);
     this.sizes = [this.buffer, ...heights, this.buffer];
     this.total = heights.reduce((n, h) => n + h, 0);
     return heights;
@@ -144,8 +143,8 @@ class SessionScroll {
 // have a better snippet than the conversation's most recent turn.
 function visibleMessages(rows, heights, scroll, cache) {
   const batch = [];
-  const first = scroll.offset().y - HISTORY_HEIGHT * 2;
-  const end = first + (scroll.viewport_size().height || 600) + HISTORY_HEIGHT * 4;
+  const first = scroll.offset().y - ROW_HEIGHT * 2;
+  const end = first + (scroll.viewport_size().height || 600) + ROW_HEIGHT * 4;
   let y = 0, size = 0;
   for (let i = 0; i < rows.length && y < end; i++) {
     y += heights[i];
@@ -404,7 +403,7 @@ export default class Sessions extends View {
       const groups = snapshot(this.query, this.agent);
       this.pendingCount = groups.blocked.length + groups.done.length;
       this.rows = inboxRows(groups, this.folded);
-      this.heights = this.scroll.measure(this.rows, ROW_HEIGHT);
+      this.heights = this.scroll.measure(this.rows);
       if (this.menu && !this.rows.some(row => row.key === this.menu.row.key)) this.menu = null;
       return;
     }
@@ -457,8 +456,7 @@ export default class Sessions extends View {
         if (this.doneOpen) this.rows.push(...archived);
       }
     }
-    const height = this.mode === "history" ? HISTORY_HEIGHT : ROW_HEIGHT;
-    this.heights = this.scroll.measure(this.rows, height);
+    this.heights = this.scroll.measure(this.rows);
   }
 
   mark(row, cx, action = "done") {
@@ -565,7 +563,7 @@ export default class Sessions extends View {
   historyWindow() {
     // Match the visible rows and lookahead in visibleMessages. A new view
     // can receive its first request before the scroll handle has a size.
-    return Math.min(24, Math.ceil((this.scroll.viewport_size().height || 720) / HISTORY_HEIGHT) + 2);
+    return Math.min(24, Math.ceil((this.scroll.viewport_size().height || 720) / ROW_HEIGHT) + 2);
   }
 
   listRequest(before, loaded = 0) {
@@ -1325,16 +1323,18 @@ export default class Sessions extends View {
     const running = !!live && !history && !this.query;
     const flags = !row.terminal && (history || !!this.query || running);
     const last = this.snippets.get(row.key);
-    const summary = row.match || (last ? (last.role === "user" ? "You · " : "") + last.text : "");
+    const needsYou = live?.status === "blocked";
+    const summary = row.match || (last ? (last.role === "user" ? "You · " : "") + last.text :
+      running && needsYou ? "Needs you" : "");
     const subtitle = inbox ? [folder, row.label, live.address].filter(Boolean).join(" · ") :
       summary && folder && this.listScope() === "all" ? folder + " · " + summary : summary || folder;
-    return h_flex().h(history ? HISTORY_HEIGHT : ROW_HEIGHT).w_full().items_center().px(8).gap(6).rounded(5).cursor_pointer()
+    return h_flex().h(ROW_HEIGHT).w_full().items_center().px(8).gap(8).rounded(5).cursor_pointer()
       .when(active, el => el.relative().bg(t.list_selection ?? t.selected)
-        .child(div().absolute().left(0).top(2).bottom(2).w(2).rounded(1).bg(t.accent)))
+        .child(div().absolute().left(0).top(3).bottom(3).w(2).rounded(1).bg(t.accent)))
       .when(!active, el => el.hover(s => s.bg(t.hover)))
       .child(h_flex().size(19).items_center().justify_center().flex_none().child(logo(row.agent, t)))
       .child(v_flex().flex_1().min_w(0).gap(2)
-        .child(h_flex().gap(5).items_center()
+        .child(h_flex().gap(6).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(14).line_height("20px").text_color(t.foreground)
             .child(this.rowName(row, live)))
           .when(flags && this.done.has(sessionId(row)),
@@ -1342,10 +1342,11 @@ export default class Sessions extends View {
           .when(flags && this.pinned.has(sessionId(row)),
             el => el.child(icon("pin", 12).text_color(t.muted)))
           .when(history && !!live, el => el.child(indicator(t, live.status)))
-          .child(div().flex_none().text_size(12).text_color(t.muted).child(inbox ? (row.updated ? elapsed(row.updated) : "")
-            : running ? live.address : row.when || elapsed(row.updated)))
+          .child(div().flex_none().text_size(12).text_color(running ? t.muted : t.dim)
+            .when(running, el => el.text_right().min_w(24))
+            .child(inbox ? (row.updated ? elapsed(row.updated) : "") : running ? live.address : row.when || elapsed(row.updated)))
           .when(!history && !!live, el => el.child(indicator(t, live.status))))
-        .child(div().truncate().text_size(12.5).line_height("17px").text_color(t.muted).child(subtitle)));
+        .child(div().truncate().text_size(12.5).line_height("17px").text_color(needsYou ? t.blocked : t.muted).child(subtitle)));
   }
 
   contextMenu(t) {
