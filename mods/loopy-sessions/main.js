@@ -363,8 +363,8 @@ export default class Sessions extends View {
       if (running.length || pinned.size) {
         const top = [...this.pinned.keys()].reverse().map(id => pinned.get(id)).filter(Boolean);
         section("pinned", "Pinned", top);
-        section("recent", "Recent", latest);
         section("running", "Running", running);
+        section("recent", "Recent", latest);
       } else this.rows = latest;
       const count = this.more ? [...this.done].filter(id => !linked.has(id) && (!this.agent || id.startsWith(this.agent + "/"))).length
         : archived.length;

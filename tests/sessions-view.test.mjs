@@ -845,21 +845,37 @@ test("Running offers Add to Agent for both Pi and the verified agy session after
   f.mod.close();
 });
 
+test("Running stays between Pinned and Recent when folded or expanded", async () => {
+  const third = { ...second, key: "three", id: "third" };
+  const f = fixture(req => req.op === "running" ? { running } :
+    req.op === "list" ? { ...result, rows: [first, second, third] } : undefined);
+  const keys = () => Array.from(f.mod.rows, r => r.key);
+  f.terminals.push({ ...liveTerminal, created: 300 });
+  f.paint(); await f.settle(); f.paint();
+  f.right("two"); f.click("session-pin");
+  assert.deepEqual(keys(), ["pinned", "two", "running", "one", "recent", "three"]);
+  f.pick("running"); f.paint();
+  assert.deepEqual(keys(), ["pinned", "two", "running", "recent", "three"]);
+  f.pick("running"); f.paint();
+  assert.deepEqual(keys(), ["pinned", "two", "running", "one", "recent", "three"]);
+  f.mod.close();
+});
+
 test("Running deduplicates matched conversations and keeps preview, pin and archive state", async () => {
   const f = fixture(req => req.op === "running" ? { running } : undefined);
   const keys = () => Array.from(f.mod.rows, r => r.key);
   f.terminals.push({ ...liveTerminal, created: 300 });
   f.paint(); await f.settle(); f.paint();
-  assert.deepEqual(keys(), ["recent", "two", "running", "one"]);
+  assert.deepEqual(keys(), ["running", "one", "recent", "two"]);
   f.right("one"); f.click("session-preview"); await f.settle(); f.paint();
   assert.equal(f.mod.preview.row.id, first.id);
   f.right("one"); f.click("session-pin");
-  assert.deepEqual(keys(), ["recent", "two", "running", "one"]);
+  assert.deepEqual(keys(), ["running", "one", "recent", "two"]);
   const agent = f.terminals.pop(); f.paint();
   assert.deepEqual(keys(), ["pinned", "one", "recent", "two"]);
   f.terminals.push(agent); f.paint(); await f.settle(); f.paint();
   f.right("one"); f.click("session-toggle");
-  assert.deepEqual(keys(), ["recent", "two", "running", "one"]);
+  assert.deepEqual(keys(), ["running", "one", "recent", "two"]);
   f.terminals.pop(); f.paint();
   assert.deepEqual(keys(), ["two", "done"]);
   f.pick("done");
@@ -879,6 +895,9 @@ test("Running follows the agent filter and stays out of search, history and snip
   assert.deepEqual(addresses(), ["t2"]);
   await f.settle(); f.paint();
   f.hover(45); f.expire(); await f.settle();
+  assert.equal(f.requests.some(r => r.op === "latest"), false);
+  f.hover(120); f.expire(); await f.settle();
+  assert.equal(f.mod.hoverKey, second.key);
   assert.deepEqual(Array.from(f.requests.find(r => r.op === "latest").rows, r => r.id), ["second"]);
   f.input.set_value("hello"); f.expire(); await f.settle(); f.paint();
   assert.deepEqual(addresses(), []);
