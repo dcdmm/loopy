@@ -206,6 +206,40 @@ class LiveSessionTests(unittest.TestCase):
         self.assertEqual(self.running(row), {"t1": {"agent": "codex", "id": FIRST}})
 
     @unittest.skipIf(os.name == "nt", "WSL process metadata")
+    def test_agy_self_update_preserves_the_foreground_session_only(self):
+        self.process(25, "bash", group=25)
+        old = "agy.1798093336819217522.old"
+        foreground = self.process(88, old, children="100")
+        child = self.process(100, "agy")
+        marker = self.home / ".gemini/antigravity-cli/presence"
+        marker.mkdir(parents=True)
+        for sid in (FIRST, SECOND):
+            (marker / (sid + ".lock")).touch()
+        row = dict(address="tc", pid=25, agent="agy", foreground={"pid": 88, "name": "agy"})
+        proc = foreground.parent
+        (proc / "comm").write_bytes(b"agy\n")
+        self.assertEqual(self.running(row), {})
+        (foreground / "9").symlink_to(marker / (FIRST + ".lock"))
+        self.assertEqual(self.running(row), {"tc": {"agent": "agy", "id": FIRST}})
+        self.assertEqual(self.locate("agy", row), {"address": "tc"})
+        # The running CLI itself owns the lock. Its children must not
+        # supply a second identity after the updater renames the binary.
+        (child / "8").symlink_to(marker / (SECOND + ".lock"))
+        self.assertEqual(self.running(row), {"tc": {"agent": "agy", "id": FIRST}})
+        (child / "8").unlink()
+        for name, comm, expected in [
+            (old + " (deleted)", "agy", True), ("agy (deleted)", "agy", True),
+            (old, "bash", False), ("agy.123.old", "agy", False),
+            ("other." + old, "agy", False), (old + ".bak", "agy", False),
+        ]:
+            with self.subTest(name=name, comm=comm):
+                (proc / "exe").unlink()
+                (proc / "exe").symlink_to("/usr/bin/" + name)
+                (proc / "comm").write_bytes((comm + "\n").encode())
+                self.assertEqual(bool(self.running(row)), expected)
+        self.assertIsNone(live._resume([old, "--conversation", FIRST]))
+
+    @unittest.skipIf(os.name == "nt", "WSL process metadata")
     def test_agy_presence_must_be_held_by_the_foreground_process(self):
         self.process(25, "bash", group=25)
         foreground = self.process(88, "agy")

@@ -798,7 +798,7 @@ test("Running without history offers only Delegate and binds it to the clicked t
     f.hover(40); f.expire(); f.paint();
     assert.ok(f.labels.includes(where.cwd));
     f.press(40); f.right(key);
-    assert.ok(["session-preview", "session-pin", "session-toggle", "session-message"].every(id => !f.nodes.has(id)));
+    assert.ok(["session-preview", "session-pin", "session-toggle", "session-message", "session-attach"].every(id => !f.nodes.has(id)));
     f.click("session-delegate");
     const [spec] = f.overlays;
     assert.ok(spec.modal && spec.mod === "loopy-sessions");
@@ -819,6 +819,30 @@ test("Running without history offers only Delegate and binds it to the clicked t
     assert.deepEqual(f.requests.map(r => r.op), ["list", "running"]);
     f.mod.close();
   }
+});
+
+test("Running offers Add to Agent for both Pi and the verified agy session after an update", async () => {
+  const agy = { ...first, agent: "agy", key: "agy-key", id: "agy-session" };
+  const pi = { ...second, agent: "pi" };
+  const f = fixture(req => {
+    if (req.op === "list") return { rows: [agy, pi] };
+    if (req.op === "running") return { running: {
+      t7w: { agent: "pi", id: pi.id }, t7x: { agent: "agy", id: agy.id },
+    } };
+  });
+  for (const [address, agent, pid] of [["t7w", "pi", 10], ["t7x", "agy", 20]])
+    f.terminals.push({ address, agent, pid, created: pid, status: "done", foreground: { pid: pid + 1, name: agent } });
+  f.paint(); await f.settle(); f.paint();
+  assert.deepEqual(Array.from(f.mod.rows, r => r.key), ["running", pi.key, agy.key]);
+  for (const row of [pi, agy]) {
+    f.right(row.key);
+    assert.ok(["session-attach", "session-latest", "session-delegate"].every(id => f.nodes.has(id)));
+    f.click("session-attach");
+    assert.equal(f.mod.preview.row.id, row.id);
+    assert.ok(f.nodes.has("session-add-reference") && f.nodes.has("session-mode-messages"));
+    f.click("session-close");
+  }
+  f.mod.close();
 });
 
 test("Running deduplicates matched conversations and keeps preview, pin and archive state", async () => {

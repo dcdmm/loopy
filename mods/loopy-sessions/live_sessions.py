@@ -115,6 +115,16 @@ def _linux_info(pid):
     return (*map(int, row[2:6]), int(row[19]))
 
 
+def _process_tool(process):
+    name = (process / "exe").readlink().name
+    # agy updates itself in place. Linux follows the renamed executable
+    # in /proc/PID/exe, while comm and the open presence lock stay put.
+    # Recognize this only for a running process, never in a launch command.
+    if name == "agy (deleted)" or re.fullmatch(r"agy\.[0-9]{19}\.old(?: \(deleted\))?", name):
+        return "agy" if (process / "comm").read_bytes() == b"agy\n" else None
+    return _tool(name)
+
+
 def _foreground(terminal):
     """Follow a foreground Node launcher to the native CLI, not background jobs."""
     root = terminal.get("pid")
@@ -137,7 +147,7 @@ def _foreground(terminal):
                 if _linux_info(pid)[:4] != (group, sid, tty, group):
                     continue
                 found.add(pid)
-                if not _tool((_PROC / str(pid) / "exe").readlink().name):
+                if not _process_tool(_PROC / str(pid)):
                     children = _PROC / str(pid) / "task" / str(pid) / "children"
                     pending.extend(int(p) for p in children.read_bytes().split()[:8])
             except (OSError, ValueError, IndexError):
@@ -172,7 +182,7 @@ def _file_ids(agent, pid, store):
     directory = store / ("presence" if agent == "agy" else "thread-writer-locks")
     try:
         process = _PROC / str(pid)
-        if _tool((process / "exe").readlink().name) != agent:
+        if _process_tool(process) != agent:
             return ids
         with os.scandir(process / "fd") as fds:
             for fd in islice(fds, 1024):
