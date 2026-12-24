@@ -49,6 +49,7 @@ function fixture(read, storage = new Map(), prepareJump) {
       if (method === "on_click") nodes.set(id, args[0]);
       if (method === "on_item_click") pick = args[0];
       if (method === "on_item_secondary_click") right = args[0];
+      if (method === "line_height" && id === "session-list") host.wheelLine = args[0];
       if (method === "on_scroll_wheel" && id === "sessions-viewport") wheel = args[0];
       if (method === "on_mouse_move" && id === "sessions-viewport") hover = args[0];
       if (method === "on_hover" && id === "sessions-viewport") over = args[0];
@@ -94,11 +95,11 @@ function fixture(read, storage = new Map(), prepareJump) {
       { ready: true } : { total: 1, messages: [{ role: "user", text: req.id }] }); },
     InputState: { new: () => input }, Input: { new: element }, theme: () => ({}),
     VirtualListScrollHandle: { new: () => scroll }, Scrollbar: { vertical: element }, Popup: { new: element },
-    v_virtual_list: (_, n, keyHeight, key, render) => {
+    v_virtual_list: (id, n, keyHeight, key, render) => {
       assert.equal(keyHeight.length, n);
       assert.equal(render({ start: 0, end: n }).length, n);
       assert.ok(key(0));
-      return element();
+      return element().id(id);
     },
     v_flex: element, h_flex: element, div: element, image: element, svg: element,
   });
@@ -1445,6 +1446,19 @@ test("sliding across rows changes the visible card without clicks or waiting for
   assert.ok(!f.labels.includes("newest message"));
   assert.deepEqual(f.jumps, []);
   assert.deepEqual(f.launches, []);
+  f.mod.close();
+});
+
+test("a three-line wheel tick moves just under one Recent row without shrinking the rows", async () => {
+  const f = fixture();
+  f.paint(); await f.settle(); f.paint();
+  assert.match(f.host.wheelLine, /^\d+px$/);
+  const distance = parseFloat(f.host.wheelLine) * 3;
+  assert.ok(distance >= 33 && distance < 44);
+  assert.deepEqual(Array.from(f.mod.heights), [44, 44]);
+  f.click("sessions-history"); await f.settle(); f.paint();
+  assert.equal(parseFloat(f.host.wheelLine) * 3, distance);
+  assert.deepEqual(Array.from(f.mod.heights), [30, 62, 62]);
   f.mod.close();
 });
 

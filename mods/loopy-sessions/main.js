@@ -1317,9 +1317,11 @@ export default class Sessions extends View {
         .on_mouse_up("left", (_e, cx) => this.queueMessages(cx))
         .when(!rows.length, el => el.child(div().px(10).pt(14).text_size(13).text_color(t.dim).child(empty)))
         .when(rows.length > 0, el => el.child(div().absolute().inset_0()
+          // GPUI scales wheel lines by the list's line height. A three-line
+          // tick moves 39px. Keep text metrics and pixel scrolling independent.
           .child(v_virtual_list("session-list", rows.length, this.heights, i => rows[i].key,
-            range => rows.slice(range.start, range.end).map(row => this.row(t, row)))
-            .size_full().track_scroll(this.scroll).on_item_click((key, cx) => this.pick(key, cx))
+            range => rows.slice(range.start, range.end).map(row => this.row(t, row).line_height("20px")))
+            .size_full().line_height("13px").track_scroll(this.scroll).on_item_click((key, cx) => this.pick(key, cx))
             .on_item_secondary_click((key, _e, cx) => {
               const index = rows.findIndex(r => r.key === key);
               if (index < 0 || rows[index].group || this.starting) return;
