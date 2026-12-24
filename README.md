@@ -25,7 +25,7 @@
 | :---: | :---: |
 | 置顶常用对话，已完成的收进 **Done**。<br>[<img src="docs/features/recent.png" width="360" alt="运行中、置顶、最近和已完成的对话">](docs/features/recent.png) | 鼠标移到会话上，预览最近一条消息。<br>[<img src="docs/features/session-preview.png" width="360" alt="置顶会话下方的回复预览">](docs/features/session-preview.png) |
 | **群发消息** | **Codex 折叠历史** |
-| 右键 **Add to Agent…**，一起发送代码、文件路径、会话片段和 Git 改动。<br>[<img src="docs/features/send.png" width="420" alt="在 Add to Agent 中勾选两个接收方">](docs/features/send.png) | 点 **Worked for** 展开或收起执行步骤。<br>[<img src="docs/features/folds.png" width="420" alt="折叠和展开的 Codex 执行记录">](docs/features/folds.png) |
+| 右键 **Add to Agent…**，引用会话或选中文字，也可附上代码、文件路径和 Git 改动。<br>[<img src="docs/features/send.png" width="420" alt="在 Add to Agent 中勾选两个接收方">](docs/features/send.png) | 点 **Worked for** 展开或收起执行步骤。<br>[<img src="docs/features/folds.png" width="420" alt="折叠和展开的 Codex 执行记录">](docs/features/folds.png) |
 
 </details>
 

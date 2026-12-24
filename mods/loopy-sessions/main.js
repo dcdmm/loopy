@@ -4,7 +4,8 @@ import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popup, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { checking, openOverlay, props, theme, window } from "herdr";
 import { AgentMessage, eligible } from "./message.js";
-import { DraftButton } from "./draft.js";
+import { DraftButton, draftBudget } from "./draft.js";
+import { SourceView } from "./source.js";
 import { ListReader } from "./list-reader.js";
 import { Delegations } from "./delegations.js";
 import { NameObserver, savedNames } from "./names.js";
@@ -87,6 +88,19 @@ function button(t, id, label, action, active = false) {
     .on_click((e, cx) => action(cx, e)).child(label);
 }
 
+function quotes(row, selected) {
+  const provider = agents[row.agent].label;
+  // Keep local navigation details out of the quote and never forward the
+  // session title (often its first question) or any adjacent messages.
+  return [...selected].sort(([a], [b]) => a - b).map(([start, msg]) => {
+    const role = msg.role === "user" ? "You" : provider;
+    const name = role + (start == null ? " · Latest reply" : " #" + (start + 1)) +
+      (msg.range ? " · Excerpt" : "");
+    return { label: name, text: msg.text, source: provider + " session " + row.id.slice(0, 8) + " · " + name,
+      origin: { row: reference(row), start, anchor: msg.anchor, offset: msg.offset, range: msg.range } };
+  });
+}
+
 // Follow the same glyphs and theme roles as Projects. Herdr's "done" is an
 // unread reply, independent of whether the user put a thread away.
 function indicator(t, status) {
@@ -165,6 +179,7 @@ export default class Sessions extends View {
 
   invalidate() {
     this.generation++;
+    this.preview?.source?.close();
     if (this.searching && !this.reader.cancel(this.searching.id)) this.searching.cancel();
     this.searching = null;
     this.delegations.clear();
@@ -933,23 +948,84 @@ export default class Sessions extends View {
     this.show(row, cx);
   }
 
-  attachMessages(row, selected, cx) {
-    if (!selected.size || !this.current(this.generation)) return;
-    // Preserve chronological order across pages. Do not forward a thread
-    // title (often its first prompt) or any unselected neighbouring turns.
-    const provider = agents[row.agent].label;
-    const attachments = [...selected].sort(([a], [b]) => a - b).map(([index, msg]) => {
-      const role = msg.role === "user" ? "You" : provider;
-      return { label: role + " #" + (index + 1), text: msg.text,
-        source: provider + " session " + row.id.slice(0, 8) + " · " + role + " #" + (index + 1) };
-    });
-    if (this.preview?.selected === selected) {
+  attach(attachments, cx, state) {
+    if (!attachments.length || !this.current(this.generation)) return;
+    const budget = draftBudget(this.where, attachments);
+    if (budget.remaining < 0) {
+      const warning = "Over by " + -budget.remaining + " characters. Shorten the draft or quote less.";
+      if (state) state.warning = warning;
+      else this.error = warning;
+      return cx.notify();
+    }
+    if (state) {
       this.preview = null;
       this.expanded = false;
     }
     openOverlay({ mod: "loopy-sessions", kind: "dialog", modal: true, width: 520,
       props: { agentMessage: { attachments } } });
     cx.notify();
+  }
+
+  collect(row, cx) {
+    const selected = new Map();
+    if (this.query) return this.show(row, cx, undefined, selected);
+    this.quoting = this.error = this.click = null;
+    this.expanded = true;
+    this.preview = { row, selected, visible: true, asSession: true };
+    cx.notify();
+  }
+
+  addFromSession(state, cx, turn) {
+    const ticket = this.generation;
+    if (state.busy || !this.current(ticket)) return;
+    const { row, selected } = state;
+    const req = turn ? { op: "preview", ...reference(row), quote: "pair", ...turn }
+      : { op: "reference", ...reference(row) };
+    state.busy = true;
+    state.warning = null;
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const result = await this.reader.request(this.where, req);
+        if (!this.current(ticket) || this.preview !== state) return;
+        if (turn) {
+          const combined = new Map(selected);
+          result.messages.forEach((msg, i) => {
+            const index = result.start + i, prior = selected.get(index);
+            const visible = state.page.messages[index - state.page.start];
+            if (prior?.range) throw Error("Uncheck the excerpt before adding its whole turn.");
+            if ((prior && prior.anchor !== msg.anchor) || (visible && visible.anchor !== msg.anchor))
+              throw Error("Session changed. Select messages again.");
+            combined.set(index, msg);
+          });
+          return this.attach(quotes(row, combined), cx, state);
+        }
+        const { grant, command } = result;
+        const provider = agents[row.agent].label;
+        const { token, ...snapshot } = grant;
+        this.attach([{ label: provider + " · " + row.id.slice(0, 8), source: provider + " session",
+          grant, command, origin: { row: reference(row), start: grant.count - 1, snapshot } }], cx, state);
+      } catch (err) { state.warning = err.message; }
+      finally {
+        state.busy = false;
+        if (this.preview === state) cx.notify();
+      }
+    });
+  }
+
+  expandMessage(state, index, msg, cx) {
+    const { row, selected } = state, prior = selected.get(index);
+    const origin = { row: reference(row), start: index, anchor: msg.anchor, offset: prior?.offset,
+      range: prior?.range, match: prior?.range ? undefined : msg.match, matchLength: msg.matchLength };
+    const request = req => this.reader.request(this.where, req);
+    state.source = new SourceView(origin, request, () => { state.source = null; }, excerpt => {
+      const combined = new Map(selected).set(index, excerpt);
+      const budget = draftBudget(this.where, quotes(row, combined));
+      if (budget.remaining < 0) return "Over by " + -budget.remaining + " characters. Select less text.";
+      selected.set(index, excerpt);
+      state.warning = null;
+    });
+    state.source.open(cx);
   }
 
   latestReply(row, cx) {
@@ -964,7 +1040,7 @@ export default class Sessions extends View {
         if (!this.current(ticket) || this.quoting !== row) return;
         const reply = page.messages?.[0];
         if (reply?.role !== "assistant" || !reply.text?.trim()) this.error = "No assistant reply available.";
-        else this.attachMessages(row, new Map([[page.start, reply]]), cx);
+        else this.attach(quotes(row, new Map([[page.start, { ...reply, anchor: page.anchor }]])), cx);
       } catch (err) {
         if (this.current(ticket)) this.error = err.message;
       } finally {
@@ -993,7 +1069,7 @@ export default class Sessions extends View {
           // change which message was checked on an earlier page.
           state.page.messages.forEach((msg, offset) => {
             const prior = selected.get(state.page.start + offset);
-            if (prior && (prior.role !== msg.role || prior.text !== msg.text)) {
+            if (prior && (prior.role !== msg.role || (prior.anchor ? prior.anchor !== msg.anchor : prior.text !== msg.text))) {
               selected.clear();
               state.warning = "Session changed. Select the messages again.";
             }
@@ -1192,7 +1268,7 @@ export default class Sessions extends View {
     };
     return menu
       .when(!row.terminal, el => el.child(entry("session-preview", "file-text", "Preview", cx => this.show(row, cx)))
-        .child(entry("session-attach", "plus", "Add to Agent…", cx => this.show(row, cx, undefined, new Map())))
+        .child(entry("session-attach", "plus", "Add to Agent…", cx => this.collect(row, cx)))
         .child(entry("session-latest", "plus", "Add Latest Reply", cx => this.latestReply(row, cx))))
       .when(!!live, el => el.child(entry("session-delegate", "branch", "Delegate…", delegate)))
       .when(!row.terminal, el => el
@@ -1264,13 +1340,91 @@ export default class Sessions extends View {
       })));
   }
 
+  collectView(t, state) {
+    if (state.source) return state.source.render(t).flex_1().px(10).py(6);
+    const { row, page, selected, asSession, busy } = state;
+    const attachments = quotes(row, selected);
+    const { size, limit, remaining } = draftBudget(this.where, attachments);
+    const control = (id, label, fn, active) => button(t, "session-" + id, label, cx => {
+      if (!state.busy) fn(cx);
+    }, active);
+    const go = start => cx => this.show(row, cx, start, selected);
+    const title = this.rowName(row, this.live.get(row.key)) || agents[row.agent].label;
+    const tab = (name, session) => control("mode-" + name.toLowerCase(), name, cx => {
+      if (!session && !page && !state.error && asSession) return this.show(row, cx, undefined, selected);
+      state.asSession = session;
+      state.warning = null;
+      cx.notify();
+    }, !!asSession === session);
+    const warning = state.warning || (!asSession && remaining < 0 && "Over by " + -remaining + " characters");
+    return v_flex().id("session-collector").flex_1().min_h(0).min_w(0).px(10).py(6).gap(6)
+      .child(h_flex().flex_none().items_center().gap(3)
+        .child(tab("Session", true)).child(tab("Messages", false)).child(div().flex_1())
+        .child(button(t, "session-close", icon("x", 13), cx => {
+          this.preview = this.click = null; this.expanded = false; cx.notify();
+        }).tooltip("Close")))
+      .child(h_flex().flex_none().items_center().gap(6)
+        .child(logo(row.agent, t))
+        .child(div().min_w(0).flex_1().font_semibold().truncate().tooltip(title).child(title)))
+      .when(!!warning, el => el.child(div().text_size(12).text_color(t.blocked).child(warning)))
+      .when(!!asSession, el => el.child(v_flex().id("session-scope").flex_1().min_h(0).gap(10).overflow_y_scrollbar().py(4)
+        .child(div().text_size(12).text_color(t.muted).truncate().tooltip(row.cwd).child(row.cwd))
+        .child(div().line_height("20px").child("Let the agent look up this conversation as needed."))
+        .child(div().text_size(13).text_color(t.muted).line_height("19px")
+          .child("Read-only access expires 30 minutes after adding. New messages stay private."))
+        .child(h_flex().flex_none().child(control("add-reference", busy ? "Preparing…" : "Add session",
+          cx => this.addFromSession(state, cx), true)))))
+      .when(!asSession, el => el
+        .child(h_flex().flex_none().items_center().gap(5)
+          .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(remaining < 0 ? t.blocked : t.muted)
+            .tooltip("Includes draft text, attachments and formatting").child(size + " / " + limit))
+          .child(control("collect", busy ? "Reading…" : "Add (" + selected.size + ")",
+            cx => this.attach(attachments, cx, state), !!selected.size && remaining >= 0)))
+        .child(v_flex().id("session-pick-" + row.key + "-" + page?.start).flex_1().min_h(0).gap(8)
+          .overflow_y_scrollbar().pr(6).py(3)
+          .when(!page?.total, list => list.child(div().text_color(t.muted).child(state.error || (page ? "No messages" : "Loading…"))))
+          .when(page?.earlier != null, list => list.child(control("earlier", "Earlier messages", go(page.earlier))))
+          .children((page?.messages || []).map((msg, i) => {
+            const index = page.start + i, picked = selected.get(index);
+            const excerpt = picked?.range && picked.text;
+            const text = excerpt || msg.snippet || msg.text;
+            const author = msg.role === "user" ? "You" : agents[row.agent].label;
+            const expand = cx => this.expandMessage(state, index, msg, cx);
+            return v_flex().flex_none().w_full().gap(1)
+              .child(v_flex().id("session-select-" + index).gap(4).p(6).rounded(5)
+                .when(!!picked, cell => cell.bg(t.selected))
+                .cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => {
+                  if (state.busy) return;
+                  if (!picked && msg.unavailable) return expand(cx);
+                  if (!selected.delete(index)) {
+                    if (remaining < 0) return;
+                    selected.set(index, msg);
+                  }
+                  state.warning = null;
+                  cx.notify();
+                })
+                .child(h_flex().gap(5).items_center().text_size(12).font_semibold()
+                  .text_color(msg.role === "user" ? t.accent : t.muted)
+                  .child(icon(picked ? "check" : msg.unavailable ? "file-text" : "plus", 12))
+                  .child(div().truncate().child(author + " #" + (index + 1) + (excerpt ? " · Excerpt" : ""))))
+                .child(div().w_full().text_size(14).line_height("20px").child(text.length > 602 ? text.slice(0, 600) + "…" : text)))
+              .child(h_flex().gap(2).items_center().flex_wrap()
+                .child(control("open-" + index, "Open", expand).tooltip("Read the full message or quote a selection"))
+                .when(msg.role === "assistant" && index > 0, bar => bar.child(control("pair-" + index, "Add turn",
+                  cx => this.addFromSession(state, cx, { start: index, anchor: msg.anchor }))
+                  .tooltip("Add this question and reply with the checked messages"))));
+          }))
+          .when(page?.later != null, list => list.child(control("later", "Later messages", go(page.later))))));
+  }
+
   details(t) {
     const preview = this.preview;
-    const { row, page, error, selected } = preview;
+    if (preview.selected) return this.collectView(t, preview);
+    const { row, page, error } = preview;
     const done = this.done.has(sessionId(row));
     const compact = this.scroll.viewport_size().width < 274;
     const label = compact && row.agent === "claude" ? "Claude" : compact && row.agent === "agy" ? "agy" : agents[row.agent].label;
-    const go = start => cx => this.show(row, cx, start, selected);
+    const go = start => cx => this.show(row, cx, start);
     // The new split may cover the original row between the two presses.
     // Route only a native double-click back to that row, never to the
     // button that happened to appear underneath the pointer.
@@ -1290,44 +1444,27 @@ export default class Sessions extends View {
       .child(h_flex().gap(3).items_center().flex_none()
         .child(logo(row.agent, t))
         .child(div().flex_1().truncate().min_w(0).text_size(13).font_semibold().child(label))
-        .when(!!selected, el => el.child(control("session-collect", "Add (" + selected.size + ")",
-          cx => this.attachMessages(row, selected, cx), !!selected.size)))
-        .when(!selected, el => el.child(control("session-resume", this.starting ? "Opening…" : "Resume", cx => this.resume(row, cx), true)
+        .child(control("session-resume", this.starting ? "Opening…" : "Resume", cx => this.resume(row, cx), true)
           .tooltip("Resume or focus the running terminal"))
         .child(control("session-mark", icon(done ? "clock" : "check", 14), cx => this.mark(row, cx))
           .tooltip(done ? "Restore to Recent" : "Move to Done"))
         .child(control("session-expand", icon(this.expanded ? "minus" : "plus", 13),
-          cx => { this.expanded = !this.expanded; cx.notify(); }).tooltip(this.expanded ? "Collapse preview" : "Expand preview")))
+          cx => { this.expanded = !this.expanded; cx.notify(); }).tooltip(this.expanded ? "Collapse preview" : "Expand preview"))
         .child(control("session-close", icon("x", 13), cx => {
           this.preview = this.click = null; this.expanded = false; cx.notify();
         }).tooltip("Close preview")))
       .child(div().flex_none().id("session-cwd").truncate().text_size(12).text_color(t.muted)
         .tooltip(row.cwd).child(row.cwd))
-      .when(!!selected, el => el.child(div().text_size(12).text_color(preview.warning ? t.blocked : t.muted)
-        .child(preview.warning || "Select messages to add to the draft")))
       .child(v_flex().id("session-" + row.key + "-" + page?.start).flex_1().min_h(0).gap(9)
         .overflow_y_scrollbar().pr(6).py(5)
         .when(!page || !page.total, el => el.child(div().text_color(t.muted).child(error || (page ? "No messages" : "Loading…"))))
         .when(page?.earlier != null, el => el.child(control("session-earlier", "Earlier messages", go(page.earlier))))
-        .children((page?.messages ?? []).map((msg, offset) => {
-          const index = page.start + offset, checked = selected?.has(index);
-          const unavailable = msg.unavailable || msg.text.length > 12000;
-          const text = selected && msg.text.length > 600 ? msg.text.slice(0, 600) + "…" : msg.text;
+        .children((page?.messages ?? []).map(msg => {
           return v_flex().flex_none().gap(4).w_full()
-            .when(!!selected, el => el.id("session-select-" + index).p(6).rounded(5)
-              .when(checked, cell => cell.bg(t.selected))
-              .when(!unavailable, cell => cell.cursor_pointer().hover(s => s.bg(t.hover))
-                .on_click((_e, cx) => {
-                  if (!selected.delete(index)) selected.set(index, msg);
-                  preview.warning = null;
-                  cx.notify();
-                })))
             .child(h_flex().gap(6).items_center().text_size(12).font_semibold()
               .text_color(msg.role === "user" ? t.accent : t.muted)
-              .when(!!selected, el => el.child(icon(checked ? "check" : "plus", 12)))
-              .child(msg.role === "user" ? "You" : agents[row.agent].label)
-              .when(!!selected && unavailable, el => el.child(div().text_color(t.blocked).child("Too long"))))
-            .child(div().w_full().text_size(14).line_height("20px").child(text));
+              .child(msg.role === "user" ? "You" : agents[row.agent].label))
+            .child(div().w_full().text_size(14).line_height("20px").child(msg.text));
         }))
         .when(page?.later != null, el => el.child(control("session-later", "Later messages", go(page.later)))));
   }

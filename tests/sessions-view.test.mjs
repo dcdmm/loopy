@@ -64,6 +64,15 @@ function fixture(read, storage = new Map(), prepareJump) {
   // Exercise the actual terminal focus guard with the same simulated snapshots as the UI.
   Object.assign(readerHost, state);
   const mod = view(main, {
+    ...functionsFrom(new URL("./draft.js", main), {}, ["draftBudget"]),
+    ...functionsFrom(new URL("./source.js", main), {
+      agents: helpers.agents, v_flex: element, h_flex: element, div: element,
+      Editor: { new: element }, EditorState: { new: opts => {
+        host.editor = { ...opts, focus() {}, release() { this.released = true; },
+          selected_range() { return this.selection; }, set_selected_range(range) { this.selection = range; } };
+        return host.editor;
+      } },
+    }, ["SourceView"]),
     window: () => host, openOverlay: spec => overlays.push(spec), Date: class extends Date { static now() { return now; } },
     props: () => host.props ?? {}, savedNames: () => ({}), prepareJump,
     AgentMessage: class { constructor({ overlay }) { this.overlay = overlay; } close() {} },
@@ -1526,6 +1535,7 @@ test("Add to Agent collects only the checked turns across pages in order, withou
   f.pick(first.key); await f.settle(); f.paint();
   f.right(first.key); f.click("session-attach"); await f.settle(); f.paint();
   assert.equal(f.mod.expanded, true);
+  f.click("session-mode-messages"); await f.settle(); f.paint();
   f.click("session-collect");
   assert.equal(f.overlays.length, 0);
   f.click("session-select-1");
@@ -1563,4 +1573,96 @@ test("Add Latest Reply reads only on demand and drops changed locations or missi
     if (mode === "no answer") assert.match(f.mod.error, /No assistant/);
     f.mod.close();
   }
+});
+
+test("Session mode is lazy and only a confirmed reference attaches the frozen range", async () => {
+  for (const cancel of [false, true]) {
+    const gate = pending();
+    const f = fixture(req => req.op === "reference" ? gate.promise : undefined);
+    f.paint(); await f.settle(); f.paint();
+    f.right(first.key); f.click("session-attach");
+    assert.ok(f.labels.includes("Session") && f.labels.includes("Messages"));
+    assert.ok(!f.requests.some(r => r.op === "reference" || r.quote));
+    f.click("session-add-reference"); f.click("session-add-reference");
+    assert.equal(f.requests.filter(r => r.op === "reference").length, 1);
+    if (cancel) f.click("session-close");
+    gate.resolve({ command: "session_ref.py token", grant: { token: "token", count: 4, expires: 2000000000 } });
+    await f.settle(); f.paint();
+    assert.equal(f.overlays.length, cancel ? 0 : 1);
+    if (!cancel) {
+      const [item] = f.overlays[0].props.agentMessage.attachments;
+      assert.equal(item.origin.start, 3);
+      assert.equal(item.origin.snapshot.token, undefined);
+      assert.equal(item.origin.row.id, first.id);
+      assert.equal(item.text, undefined);
+      assert.equal(item.grant.count, 4);
+      assert.ok(!JSON.stringify(f.overlays).includes(first.title));
+    }
+    f.mod.close();
+  }
+});
+
+test("a search opens Messages at the hit, restores UTF-16 selections and quotes only the excerpt", async () => {
+  const value = "🧩中文🙂最后一行";
+  const msg = { text: "…命中…", role: "assistant", unavailable: true, match: 48001, matchLength: 2, anchor: "unique" };
+  const f = fixture(req => {
+    if (req.quote === "select") return { messages: [msg], start: 248, total: 250 };
+    if (req.quote === "source")
+      return { start: req.start, offset: 48000, role: msg.role, anchor: msg.anchor, text: value, length: 48008 };
+  });
+  f.paint(); await f.settle(); f.paint();
+  f.input.set_value("中文"); f.submit(); await f.settle(); f.paint();
+  f.right(first.key); f.click("session-attach"); await f.settle(); f.paint();
+  assert.equal(f.requests.at(-1).query, "中文");
+  f.click("session-select-248"); await f.settle(); f.paint();
+  assert.equal(f.requests.at(-1).match, 48001);
+  assert.equal(f.host.editor.readonly, true);
+  assert.equal(f.host.editor.selection.start, 2);
+  assert.equal(f.host.editor.selection.end, 4);
+  f.host.editor.selection = { start: 2, end: 5 };
+  f.click("source-quote");
+  assert.ok(f.labels.includes("Select text in the message first."));
+  f.host.editor.selection = { start: 2, end: 6 };
+  f.click("source-quote");
+  assert.ok(f.host.editor.released);
+  assert.ok(f.labels.includes("中文🙂"));
+  assert.ok(f.labels.some(l => /^[1-9]\d+ \/ 12000$/.test(l)));
+  f.click("session-open-248"); await f.settle(); f.paint();
+  assert.equal(f.requests.at(-1).offset, 48000);
+  assert.equal(f.requests.at(-1).match, undefined);
+  assert.equal(f.host.editor.selection.end, 6);
+  f.click("source-back"); f.click("session-collect");
+  const [item] = f.overlays[0].props.agentMessage.attachments;
+  assert.equal(item.text, "中文🙂");
+  assert.equal(item.origin.anchor, "unique");
+  assert.equal(item.origin.offset, 48000);
+  assert.doesNotMatch(JSON.stringify(f.overlays), /最后一行|命中|🧩/);
+  f.mod.close();
+});
+
+test("Add turn fetches the previous page's question and preserves any other checked messages", async () => {
+  const a = { role: "assistant", text: "answer", anchor: "a" };
+  const q = { role: "user", text: "question", anchor: "q" };
+  const f = fixture(req => req.quote === "select" ? { start: 10, total: 12, messages: [a, { ...q, text: "later" }] }
+    : req.quote === "pair" ? { start: 9, messages: [q, a] } : undefined);
+  f.paint(); await f.settle(); f.paint();
+  f.right(first.key); f.click("session-attach"); f.click("session-mode-messages"); await f.settle(); f.paint();
+  f.click("session-select-11"); f.click("session-pair-10"); await f.settle();
+  assert.equal(f.requests.at(-1).anchor, "a");
+  const items = f.overlays[0].props.agentMessage.attachments;
+  assert.deepEqual(Array.from(items, i => i.text), ["question", "answer", "later"]);
+  f.mod.close();
+});
+
+test("the picker budgets formatting too and retains an over-limit selection for editing", async () => {
+  const f = fixture(req => req.quote === "select" ? { start: 0, total: 1,
+    messages: [{ role: "assistant", text: "x".repeat(11999), anchor: "x" }] } : undefined);
+  f.paint(); await f.settle(); f.paint();
+  f.right(first.key); f.click("session-attach"); f.click("session-mode-messages"); await f.settle(); f.paint();
+  f.click("session-select-0"); f.click("session-collect");
+  assert.equal(f.overlays.length, 0);
+  assert.ok(f.labels.some(l => l.includes("Over by")));
+  f.click("session-select-0");
+  assert.ok(f.labels.includes("0 / 12000"));
+  f.mod.close();
 });
