@@ -362,7 +362,7 @@ test("two-line History keeps the summary and shows its project only across proje
   assert.equal(f.labels.filter(s => s === "project").length, 1, "only the scope in the header");
   assert.ok(!f.labels.includes("Codex · project"));
   f.click("sessions-all"); await f.settle(); f.paint();
-  assert.ok(f.labels.includes("project · Last answer"));
+  assert.deepEqual(f.labels.slice(-3), ["project", " · ", "Last answer"]);
   f.mod.close();
 });
 
@@ -1289,7 +1289,7 @@ test("status badges track Herdr without restarting the reader or reordering rows
     f.paint();
     assert.equal(f.mod.live.get(first.key)?.status, status);
     assert.ok(f.labels.includes("t1"));
-    assert.equal(f.labels.includes("project · Needs you"), status === "blocked");
+    assert.equal(f.labels.includes("Needs you"), status === "blocked");
     assert.equal(f.mod.live.has(second.key), false);
     assert.equal(f.mod.rows[0].key, first.key);
   }
@@ -1664,9 +1664,9 @@ test("Recent fills visible subtitles after first paint on the idle reader, then 
   f.elapse(100); await f.settle(); f.paint();
   assert.deepEqual(flags, [true]);
   assert.deepEqual(Array.from(f.requests.at(-1).rows, r => r.key), ["0", "1", "2", "3"]);
-  assert.ok(f.labels.includes("project · ready"));
+  assert.deepEqual(f.labels.slice(f.labels.indexOf("ready") - 2, f.labels.indexOf("ready") + 1), ["project", " · ", "ready"]);
   f.click("sessions-inbox"); f.click("sessions-recent"); f.elapse(200); await f.settle(); f.paint();
-  assert.ok(f.labels.includes("project · ready"));
+  assert.ok(f.labels.includes("ready"));
   assert.deepEqual(flags, [true]);
   f.mod.close();
 });
@@ -1775,11 +1775,11 @@ test("sliding across rows changes the visible card without clicks or waiting for
     three: { role: "assistant", text: "newest message" } } });
   await f.settle(); f.paint();
   assert.deepEqual(f.requests.filter(r => r.op === "preview").map(r => r.key), ["one", "three"]);
-  assert.ok(f.labels.includes("newest message"));
-  assert.ok(!f.labels.includes("old message"));
+  assert.equal(f.labels.filter(s => s === "newest message").length, 2, "row and active glance");
+  assert.equal(f.labels.filter(s => s === "old message").length, 1, "row only");
   f.leave(); f.paint();
   assert.equal(f.mod.hoverKey, null);
-  assert.ok(!f.labels.includes("newest message"));
+  assert.equal(f.labels.filter(s => s === "newest message").length, 1, "leave the row summary in place");
   assert.deepEqual(f.jumps, []);
   assert.deepEqual(f.launches, []);
   f.mod.close();

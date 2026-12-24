@@ -1447,13 +1447,13 @@ export default class Sessions extends View {
     const summary = row.match || (last ? (last.role === "user" ? "You · " : "") + last.text :
       running && needsYou ? "Needs you" : "");
     const name = this.rowName(row, live);
-    let subtitle = inbox ? [folder, row.label, live.address].filter(Boolean).join(" · ") :
-      summary && folder && this.listScope() === "all" ? folder + " · " + summary : summary || folder;
+    let subtitle = inbox ? [folder, row.label, live.address].filter(Boolean).join(" · ") : summary || folder;
     if (this.pattern && !inbox && !this.pattern.test(name) && !this.pattern.test(subtitle)) {
       // The reader also matches the original title behind an alias, parent
       // directories and the session ID. Show what made this result match.
       subtitle = [row.title, row.cwd, row.id].find(s => s && this.pattern.test(s)) || subtitle;
     }
+    const project = !inbox && folder && summary && subtitle === summary && this.listScope() === "all";
     return h_flex().h(ROW_HEIGHT).w_full().items_center().px(ROW_PAD).gap(8).rounded(5).cursor_pointer()
       .when(active, el => el.relative().bg(t.list_selection ?? t.selected)
         .child(div().absolute().left(0).top(3).bottom(3).w(2).rounded(1).bg(t.accent)))
@@ -1475,8 +1475,12 @@ export default class Sessions extends View {
             .when(history && !!live, el => el.child(indicator(t, live.status)))
             .child(div().flex_none().text_size(12).text_color(running ? t.muted : t.dim).child(text))
             .when(!history && !!live, el => el.child(indicator(t, live.status)))))
-        .child(div().truncate().text_size(12.5).line_height("17px").text_color(needsYou ? t.blocked : t.muted)
-          .child(markedText(t, this.pattern, subtitle))));
+        .child(h_flex().min_w(0).items_center().text_size(12.5).line_height("17px")
+          .when(!!project, el => el
+            .child(div().min_w(0).max_w("35%").truncate().text_color(t.dim).child(folder))
+            .child(div().flex_none().text_color(t.dim).child(" · ")))
+          .child(div().flex_1().min_w(0).truncate().text_color(needsYou ? t.blocked : t.muted)
+            .child(markedText(t, this.pattern, subtitle)))));
   }
 
   openMenu(key, cx) {
