@@ -1639,6 +1639,44 @@ test("the native hover card stays behind a message dialog and returns on the nex
   f.mod.close();
 });
 
+test("Recent fills visible subtitles after first paint on the idle reader, then reuses them across tabs", async () => {
+  const rows = Array.from({ length: 12 }, (_, i) => ({ ...first, key: String(i), id: String(i) }));
+  const f = fixture(req => req.op === "list" ? { rows } : { latest: { 0: { role: "assistant", text: "ready" } } });
+  const reader = f.mod.reader, request = reader.request.bind(reader);
+  reader.canPrefetch = () => true;
+  const flags = [];
+  reader.request = (where, req, opts) => {
+    if (req.op === "latest") flags.push(opts.idleOnly);
+    return request(where, req);
+  };
+  f.paint(); await f.settle(); f.paint();
+  assert.deepEqual(f.requests.map(r => r.op), ["list"]);
+  assert.equal(f.requests[0].latestLimit, undefined);
+  f.elapse(100); assert.deepEqual(flags, []);
+  f.elapse(100); await f.settle(); f.paint();
+  assert.deepEqual(flags, [true]);
+  assert.deepEqual(Array.from(f.requests.at(-1).rows, r => r.key), ["0", "1", "2", "3"]);
+  assert.ok(f.labels.includes("project · ready"));
+  f.click("sessions-inbox"); f.click("sessions-recent"); f.elapse(200); await f.settle(); f.paint();
+  assert.ok(f.labels.includes("project · ready"));
+  assert.deepEqual(flags, [true]);
+  f.mod.close();
+});
+
+test("a preview, a hidden window or an open menu cancels idle Recent work", async () => {
+  for (const action of ["preview", "hidden", "menu"]) {
+    const f = fixture();
+    f.mod.reader.canPrefetch = () => true;
+    f.paint(); await f.settle(); f.paint();
+    if (action === "preview") f.pick("one");
+    if (action === "hidden") f.host.visible = false;
+    if (action === "menu") f.right("one");
+    f.elapse(300); await f.settle();
+    assert.ok(!f.requests.some(req => req.op === "latest"));
+    f.mod.close();
+  }
+});
+
 test("Recent delays the first card, then follows each row immediately without reading skipped pages", async () => {
   const rows = Array.from({ length: 12 }, (_, i) => ({ ...first, id: String(i), key: String(i), title: "Row " + i }));
   const f = fixture(req => req.op === "list" ? { rows } : req.op === "latest" ? { latest: {} } : undefined);

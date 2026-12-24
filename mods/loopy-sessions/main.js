@@ -162,10 +162,11 @@ class SessionScroll {
 
 // Allow two extra rows on either side. Skip body hits, which already
 // have a better snippet than the conversation's most recent turn.
-function visibleMessages(rows, heights, scroll, cache) {
+function visibleMessages(rows, heights, scroll, cache, overscan = 2) {
   const batch = [];
-  const first = scroll.offset().y - ROW_HEIGHT * 2;
-  const end = first + (scroll.viewport_size().height || 600) + ROW_HEIGHT * 4;
+  const y0 = scroll.offset().y;
+  const first = y0 - ROW_HEIGHT * overscan;
+  const end = y0 + (scroll.viewport_size().height || 600) + ROW_HEIGHT * overscan;
   let y = 0, size = 0;
   for (let i = 0; i < rows.length && y < end; i++) {
     y += heights[i];
@@ -576,8 +577,10 @@ export default class Sessions extends View {
       this.auto.stamp = cached.stamp;
       this.extended = cached.extended;
       this.root = cached.root;
+      this.snippets = cached.snippets;
       this.rebuild();
       if (this.more && (this.needRecent || this.needLive())) this.load(cx);
+      this.queueMessages(cx);
       return;
     }
     if (this.watch && this.mode === "recent" && !this.query) this.rebuild();
@@ -620,7 +623,7 @@ export default class Sessions extends View {
 
   cacheRecent() {
     this.recentPage = this.items.length > 120 ? null : { items: this.items.slice(), more: this.more,
-      project: this.recentProject(), root: this.root,
+      project: this.recentProject(), root: this.root, snippets: this.snippets,
       host: this.storageKey, agent: this.agent, at: Date.now(), stamp: this.auto.stamp, extended: this.extended };
   }
 
@@ -845,28 +848,43 @@ export default class Sessions extends View {
 
   queueMessages(cx, delay = 15) {
     if (this.mode === "inbox" || this.closed || this.reading || this.expanded || !this.rows.length) return;
-    const wanted = () => this.mode === "history" || (this.hoverCard && !this.hoverEvent);
-    if (!wanted() || (this.mode === "recent" && this.snippetTimer)) return;
+    const recent = this.mode === "recent";
+    // Paint the short list immediately. After layout, use only its existing
+    // worker for visible summaries. A settled hover takes priority.
+    const idle = recent && !this.hoverCard;
+    const wanted = () => {
+      if (!recent) return true;
+      if (this.hoverEvent) return false;
+      if (!idle) return !!this.hoverCard;
+      return !this.query && !this.preview && !this.picker && !this.menu && !this.starting && this.reader.canPrefetch();
+    };
+    if (!wanted()) return;
+    if (idle) delay = WARM_PAGE;
     this.snippetTimer?.cancel();
     const ticket = this.generation;
     const load = cx => {
       this.snippetTimer = null;
       if (!this.current(ticket) || this.reading || this.expanded || !wanted()) return;
-      const rows = visibleMessages(this.rows, this.heights, this.scroll, this.snippets);
+      if (idle && (this.loading || !window()?.visible)) return;
+      const rows = visibleMessages(this.rows, this.heights, this.scroll, this.snippets, idle ? 0 : 2);
       if (!rows.length) return;
       this.reading = true;
       const where = this.where;
       cx.spawn(async cx => {
         let latest;
-        try { ({ latest } = await this.reader.request(where, { op: "latest", rows })); }
+        try { latest = (await this.reader.request(where, { op: "latest", rows }, { idleOnly: idle }))?.latest; }
         catch { /* A stale preview must not block history or resume. */ }
         if (!this.current(ticket)) return;
         this.reading = false;
+        if (idle && !latest) {
+          if (this.hoverCard) this.queueMessages(cx);
+          return;
+        }
         for (const row of rows) {
           if (this.items.some(r => r.key === row.key && r.updated === row.updated && r.id === row.id))
             this.snippets.set(row.key, latest?.[row.key] ?? null);
         }
-        if (this.mode === "history" || this.hoverCard) cx.notify();
+        cx.notify();
         // The user may have scrolled during this batch. Recheck the
         // viewport after layout instead of draining a queue of stale reads.
         this.queueMessages(cx);
@@ -1072,7 +1090,7 @@ export default class Sessions extends View {
         this.scroll.scroll_to_item(this.rows.findIndex(r => r.key === "done"));
         if (this.more && this.missingDone && !this.loading) this.load(cx);
       }
-      if (this.mode === "history") this.queueMessages(cx);
+      this.queueMessages(cx);
       cx.notify();
       return;
     }

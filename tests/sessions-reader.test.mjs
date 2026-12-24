@@ -138,6 +138,26 @@ test("only an existing idle list connection can serve snippets", async () => {
   assert.ok(sockets[0].closed);
 });
 
+test("idle summaries never start a process on cold, busy, broken or expired connections", async () => {
+  for (const fail of [undefined, "eof"]) {
+    const { reader, sockets, launches, advance } = fixture({ fail, reply: '{"latest":{}}' });
+    const idle = () => reader.request(wsl, { op: "latest", rows: [] }, { idleOnly: true });
+    assert.equal(await idle(), null);
+    await reader.request(wsl, request);
+    await reader.current.ready;
+    assert.ok(reader.canPrefetch());
+    const batch = idle();
+    assert.equal(await idle(), null);
+    assert.equal(!!(await batch)?.latest, !fail);
+    advance(39000);
+    assert.ok(!reader.canPrefetch());
+    assert.equal(await idle(), null);
+    assert.equal(launches.length, 1);
+    assert.equal(sockets[0].writes.length, 2);
+    reader.close();
+  }
+});
+
 test("bad handshake, unreachable worker and interrupted replies fall back exactly once", async () => {
   for (const config of [{ greeting: "wrong" }, { fail: "connect" }, { fail: "eof" }, { reply: "broken" }]) {
     const { reader, sockets, launches } = fixture(config);

@@ -81,7 +81,13 @@ export class ListReader {
     }
   }
 
-  async request(where, request) {
+  // A connection can still be opening when the first page is painted.
+  // Background summaries may use it later, but must never launch Python.
+  canPrefetch() {
+    return !!this.current?.ready && Date.now() - this.current.last <= 38000;
+  }
+
+  async request(where, request, { idleOnly = false } = {}) {
     const host = JSON.stringify([where.wsl, where.windows]);
     if (this.host !== host) {
       this.close();
@@ -90,12 +96,14 @@ export class ListReader {
     }
     if (this.current && Date.now() - this.current.last > 38000) this.close();
     const state = this.current;
+    if (idleOnly && (!state?.socket || request.op !== "latest")) return null;
+    const fallback = () => idleOnly ? null : this.read(where, request);
     // Only a list starts a worker. Detail reads may use an idle connection
     // but must never wait behind a scan or consume its reply.
     const allowed = request.op === "list" || (state && ["latest", "preview", "reference"].includes(request.op));
-    if (!allowed || state?.busy || Date.now() < this.retryAt) return this.read(where, request);
+    if (!allowed || state?.busy || Date.now() < this.retryAt) return fallback();
     const data = JSON.stringify(request);
-    if (data.length + (state ? 0 : ',"reuse":true'.length) > 24000) return this.read(where, request);
+    if (data.length + (state ? 0 : ',"reuse":true'.length) > 24000) return fallback();
     if (!state) {
       const next = this.current = { busy: true, last: Date.now() };
       try {
@@ -120,7 +128,7 @@ export class ListReader {
       await state.ready;
       if (search?.cancelled) return { rows: [], cancelled: true };
       if (this.current !== state) throw Error("Session reader closed.");
-      if (state.retry) return this.read(where, request);
+      if (state.retry) return fallback();
       reply = await deadline(this.cx, 20000, async () => {
         const write = state.socket.write(data + "\n");
         if (search) search.write = write;
@@ -134,7 +142,7 @@ export class ListReader {
       this.fail(state);
       if (search?.cancelled) return { rows: [], cancelled: true };
       if (!state.failed || this.host !== host) throw error;
-      return this.read(where, request);
+      return fallback();
     } finally {
       state.search = null;
       state.busy = false;
