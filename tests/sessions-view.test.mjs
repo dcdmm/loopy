@@ -298,18 +298,30 @@ test("History only fetches nearby snippets and keeps search hits and row positio
   f.click("sessions-history"); await f.settle(); f.paint();
   const heights = f.mod.heights.slice();
   f.expire(); await f.settle(); f.paint();
-  assert.deepEqual(Array.from(batches()[0], r => r.key), ["0", "2", "3"]);
+  assert.deepEqual(Array.from(batches()[0], r => r.key), ["0", "2", "3", "4"]);
   assert.ok(batches()[0].every(r => !("title" in r) && !("match" in r) && r.updated === first.updated));
   assert.equal(f.mod.snippets.get("0").text, "last reply");
   assert.deepEqual(f.mod.heights, heights);
   f.scrollTo(0); f.expire(); await f.settle();
   assert.equal(batches().length, 1);
-  f.scrollTo(600); f.scrollTo(1000); f.scrollTo(4550); f.expire(); await f.settle();
+  f.scrollTo(600); f.scrollTo(1000); f.scrollTo(30 + 72 * 48); f.expire(); await f.settle();
   assert.equal(batches().length, 2);
   assert.ok(batches()[1].length && batches()[1].every(r => +r.key >= 70 && +r.key < 78));
   f.mod.scroll.handle.height = 6000;
   f.scrollTo(0); f.expire(); await f.settle();
   assert.equal(batches()[2].length, 24);
+  f.mod.close();
+});
+
+test("two-line History keeps the summary and shows its project only across projects", async () => {
+  const f = fixture(() => ({ rows: [first], latest: { one: { role: "assistant", text: "Last answer" } } }));
+  f.paint(); f.click("sessions-history"); await f.settle(); f.paint();
+  assert.deepEqual(f.host.sizes.slice(1, -1), [30, 48]);
+  assert.ok(f.labels.includes("Last answer"));
+  assert.equal(f.labels.filter(s => s === "project").length, 1, "only the scope in the header");
+  assert.ok(!f.labels.includes("Codex · project"));
+  f.click("sessions-all"); await f.settle(); f.paint();
+  assert.ok(f.labels.includes("project · Last answer"));
   f.mod.close();
 });
 
@@ -321,7 +333,7 @@ test("History uses inline answers immediately, including empty ones, and reads o
   f.paint(); await f.settle();
   assert.equal(f.requests[0].latestLimit, undefined);
   f.click("sessions-history"); await f.settle(); f.paint();
-  assert.equal(f.requests.at(-1).latestLimit, 5);
+  assert.equal(f.requests.at(-1).latestLimit, 6);
   assert.ok(f.labels.includes("inline"));
   assert.equal(f.mod.snippets.get("two"), null);
   f.expire(); await f.settle(); f.paint();
@@ -345,7 +357,7 @@ test("History combines snippets across partial project scans and refreshes witho
   assert.ok(f.labels.includes("changed"));
   assert.ok(f.labels.includes("You · changed"));
   f.expire(); await f.settle();
-  assert.deepEqual(f.requests.filter(r => r.scope === "project").map(r => r.latestLimit), [5, 4, 5, 4]);
+  assert.deepEqual(f.requests.filter(r => r.scope === "project").map(r => r.latestLimit), [6, 5, 6, 5]);
   assert.ok(f.requests.every(req => req.op === "list"));
   f.mod.close();
 });
@@ -359,12 +371,12 @@ test("History follows the pointer across dates, including a wheel offset applied
   f.hover(47); f.elapse(100); f.paint();
   assert.equal(f.mod.hoverKey, "0");
   assert.equal(f.labels.filter(s => s === "History 0").length, 2);
-  f.wheel(47, 62); assert.equal(f.mod.hoverKey, "1");
-  f.wheel(47, 124); assert.equal(f.mod.hoverKey, null); // next date
-  f.wheel(47, 154, true); f.expire(); await f.settle(); f.paint();
+  f.wheel(47, 48); assert.equal(f.mod.hoverKey, "1");
+  f.wheel(47, 96); assert.equal(f.mod.hoverKey, null); // next date
+  f.wheel(47, 126, true); f.expire(); await f.settle(); f.paint();
   assert.equal(f.mod.hoverKey, "2");
   assert.equal(f.labels.filter(s => s === "History 2").length, 2);
-  for (const offset of [400, 700, 900, 1300]) f.wheel(47, offset);
+  for (const offset of [400, 700, 900, 990]) f.wheel(47, offset);
   assert.equal(f.mod.hoverKey, "20");
   assert.equal(f.mod.snippetTimer.delay, 90);
   f.expire(); await f.settle(); f.paint();
@@ -386,11 +398,11 @@ test("moving across a History heading keeps the card stable, resting there dismi
   f.paint(); f.click("sessions-history"); await f.settle(); f.paint();
   f.hover(45); f.elapse(60); f.hover(54); f.elapse(40); f.paint();
   assert.equal(f.labels.filter(s => s === first.title).length, 2);
-  f.hover(105); f.elapse(30); f.paint();
+  f.hover(90); f.elapse(30); f.paint();
   assert.equal(f.labels.filter(s => s === first.title).length, 2);
   f.hover(143); f.elapse(65); f.paint();
   assert.equal(f.labels.filter(s => s === "Older").length, 2);
-  f.hover(105); f.elapse(110); f.paint();
+  f.hover(90); f.elapse(110); f.paint();
   assert.equal(f.labels.filter(s => s === "Older").length, 1);
   assert.equal(f.mod.hoverKey, null);
   f.mod.close();
@@ -430,7 +442,7 @@ test("History still loads visible summaries while a context-menu preview is lock
   f.expire(); await f.settle(); f.paint();
   f.right("0"); f.click("session-preview"); await f.settle(); f.paint();
   const clicked = f.mod.preview;
-  f.wheel(45, 620, true); f.expire(); await f.settle(); f.paint();
+  f.wheel(45, 480, true); f.expire(); await f.settle(); f.paint();
   assert.ok(f.requests.some(r => r.op === "latest" && r.rows.some(row => row.id === "10")));
   assert.deepEqual(f.requests.filter(r => r.op === "preview").map(r => r.id), ["0"]);
   assert.equal(f.mod.hoverKey, null);
@@ -529,7 +541,7 @@ test("History cache isolates projects, scopes, agent filters and queries and res
 
 test("History paints a small first screen before the rest and resumes after a quick tab change", async () => {
   const rows = Array.from({ length: 105 }, (_, i) => ({ ...first, id: "history" + i, key: "k" + i }));
-  const head = ["500", "k4"], cursor = ["100", "k99"];
+  const head = ["500", "k5"], cursor = ["100", "k99"];
   const delayed = pending();
   let fills = 0;
   const f = fixture(req => {
@@ -537,20 +549,20 @@ test("History paints a small first screen before the rest and resumes after a qu
     if (req.since) return { unchanged: true, stamp: "a" };
     if (!req.before) return { rows: rows.slice(0, req.headLimit), before: head, stamp: "a",
       latest: { k0: { role: "assistant", text: "first screen" } } };
-    if (req.before[1] === "k4") return ++fills === 1 ? delayed.promise :
-      { rows: rows.slice(5, 5 + req.limit), before: cursor };
+    if (req.before[1] === "k5") return ++fills === 1 ? delayed.promise :
+      { rows: rows.slice(6, 6 + req.limit), before: cursor };
     return { rows: rows.slice(100) };
   });
   f.paint(); await f.settle(); f.paint();
   f.click("sessions-history"); await new Promise(setImmediate); f.paint();
   assert.equal(f.mod.loading, true);
-  assert.equal(f.mod.items.length, 5);
+  assert.equal(f.mod.items.length, 6);
   assert.ok(f.labels.includes("first screen"));
-  assert.equal(f.requests.at(-1).limit, 95);
+  assert.equal(f.requests.at(-1).limit, 94);
   assert.equal(f.requests.at(-1).latestLimit, undefined);
   assert.ok(!f.nodes.has("session-more"));
   f.click("sessions-recent"); f.click("sessions-history");
-  assert.equal(f.mod.items.length, 5);
+  assert.equal(f.mod.items.length, 6);
   assert.ok(f.labels.includes("first screen"));
   assert.deepEqual(f.requests.at(-1).before, head);
   delayed.resolve({ rows: [second] });
@@ -577,7 +589,7 @@ test("a sparse History first screen survives a failed continuation and retries f
     return { rows: [second] };
   });
   f.paint(); f.click("sessions-history"); await f.settle(); f.paint();
-  assert.deepEqual(f.requests.filter(r => r.scope === "project").map(r => r.headLimit), [5, 5, undefined]);
+  assert.deepEqual(f.requests.filter(r => r.scope === "project").map(r => r.headLimit), [6, 6, undefined]);
   assert.equal(f.mod.items[0].key, first.key);
   assert.ok(f.nodes.has("session-more"));
   fail = false;
@@ -1121,7 +1133,7 @@ test("History refresh keeps the scroll anchor, older pages and cursor when a ses
   f.click("session-more"); await f.settle(); f.paint();
   let anchor;
   f.mod.scroll.scroll_to_item = i => { anchor = f.mod.rows[i].key; };
-  f.scrollTo(30 + 62 * 4);
+  f.scrollTo(30 + 48 * 4);
   f.tick(); await f.settle(); f.paint();
   assert.equal(anchor, "k4");
   assert.equal(f.mod.items[0].key, "k150");
@@ -1566,7 +1578,7 @@ test("a three-line wheel tick moves just under one Recent row without shrinking 
   assert.deepEqual(Array.from(f.mod.heights), [44, 44]);
   f.click("sessions-history"); await f.settle(); f.paint();
   assert.equal(parseFloat(f.host.wheelLine) * 3, distance);
-  assert.deepEqual(Array.from(f.mod.heights), [30, 62, 62]);
+  assert.deepEqual(Array.from(f.mod.heights), [30, 48, 48]);
   f.mod.close();
 });
 
@@ -1613,10 +1625,10 @@ test("buffer rows do not change native scroll range, reveal positions or clicks 
   assert.deepEqual(f.requests.filter(r => r.op === "preview").map(r => r.key), ["0"]);
   f.click("sessions-history"); await f.settle(); f.paint();
   const { sizes, keys } = f.host;
-  assert.equal(sizes.reduce((n, h) => n + h, 0) - scroll.handle.viewport_size().height, 30 + 30 * 62 - 150);
+  assert.equal(sizes.reduce((n, h) => n + h, 0) - scroll.handle.viewport_size().height, 30 + 30 * 48 - 150);
   assert.deepEqual(keys.slice(1, -1), Array.from(f.mod.rows, r => r.key));
   scroll.scroll_to_item(8);
-  assert.equal(sizes.slice(0, f.host.reveal.index).reduce((n, h) => n + h, 0), 30 + 7 * 62);
+  assert.equal(sizes.slice(0, f.host.reveal.index).reduce((n, h) => n + h, 0), 30 + 7 * 48);
   scroll.scroll_to_item(12, "center");
   assert.equal(keys[f.host.reveal.index], f.mod.rows[12].key);
   assert.equal(f.host.reveal.strategy, "center");

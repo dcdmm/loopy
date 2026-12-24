@@ -20,7 +20,7 @@ const logo = (agent, t) => {
   return (agent === "pi" ? svg(path).text_color(t.foreground) : image(path)).size(agent === "pi" ? 19 : 15).flex_none();
 };
 const pad = value => String(value).padStart(2, "0");
-const GROUP_HEIGHT = 30, ROW_HEIGHT = 44, HISTORY_HEIGHT = 62, RECENT_LIMIT = 12, HISTORY_PAGE = 100;
+const GROUP_HEIGHT = 30, ROW_HEIGHT = 44, HISTORY_HEIGHT = 48, RECENT_LIMIT = 12, HISTORY_PAGE = 100;
 const GLANCE_OPEN = 80, GLANCE_SETTLE = 60, WARM_PAGE = 160;
 const WHEEL_LINE = 13, GLIDE_MS = 95, WHEEL_SETTLE = 90;
 const sessionId = row => row.agent + "/" + row.id;
@@ -1327,14 +1327,12 @@ export default class Sessions extends View {
     const last = this.snippets.get(row.key);
     const summary = row.match || (last ? (last.role === "user" ? "You · " : "") + last.text : "");
     const subtitle = inbox ? [folder, row.label, live.address].filter(Boolean).join(" · ") :
-      history ? agents[row.agent].label + " · " + folder :
-      row.match || (summary && this.listScope() === "all" ? folder + " · " + summary : summary || folder);
+      summary && folder && this.listScope() === "all" ? folder + " · " + summary : summary || folder;
     return h_flex().h(history ? HISTORY_HEIGHT : ROW_HEIGHT).w_full().items_center().px(8).gap(6).rounded(5).cursor_pointer()
       .when(active, el => el.relative().bg(t.list_selection ?? t.selected)
         .child(div().absolute().left(0).top(2).bottom(2).w(2).rounded(1).bg(t.accent)))
       .when(!active, el => el.hover(s => s.bg(t.hover)))
-      .child(h_flex().size(19).items_center().justify_center().flex_none()
-        .when(history, el => el.self_start().mt(7)).child(logo(row.agent, t)))
+      .child(h_flex().size(19).items_center().justify_center().flex_none().child(logo(row.agent, t)))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(h_flex().gap(5).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(14).line_height("20px").text_color(t.foreground)
@@ -1343,11 +1341,11 @@ export default class Sessions extends View {
             el => el.child(icon("check", 12).text_color(t.dim)))
           .when(flags && this.pinned.has(sessionId(row)),
             el => el.child(icon("pin", 12).text_color(t.muted)))
+          .when(history && !!live, el => el.child(indicator(t, live.status)))
           .child(div().flex_none().text_size(12).text_color(t.muted).child(inbox ? (row.updated ? elapsed(row.updated) : "")
             : running ? live.address : row.when || elapsed(row.updated)))
-          .when(!!live, el => el.child(indicator(t, live.status))))
-        .when(history, el => el.child(div().h(18).truncate().text_size(13).line_height("18px").text_color(t.muted).child(summary)))
-        .child(div().truncate().text_size(12).line_height("16px").text_color(history ? t.dim : t.muted).child(subtitle)));
+          .when(!history && !!live, el => el.child(indicator(t, live.status))))
+        .child(div().truncate().text_size(12.5).line_height("17px").text_color(t.muted).child(subtitle)));
   }
 
   contextMenu(t) {
