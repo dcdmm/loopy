@@ -80,9 +80,13 @@ function dialog(options = {}) {
   const draft = options.draft || functionsFrom(mod("draft"), { ...host, ...reader,
     window: { viewport_size: () => ({ width: 800, height: 600 }) },
     openOverlay: spec => { opened.push(plain(spec)); return "overlay-" + opened.length; },
-  }, ["collapseDraft", "receiveDraft", "compose", "DraftButton"]);
+  }, ["collapseDraft", "receiveDraft", "compose", "draftBudget", "DraftButton"]);
   const { AgentMessage } = functionsFrom(mod("message"), {
     ...host, ...reader, ...draft,
+    ...functionsFrom(mod("source"), { ...host, ...reader, Editor: { new: element },
+      EditorState: { new: opts => ({ focus() { state.editor = opts; }, release() { state.releasedEditor = true; },
+        set_selected_range(range) { state.range = plain(range); } }) },
+    }, ["SourceView"]),
     ...functionsFrom(mod("relay"), { ...host, randomUUID }, ["sendToAgent", "supervisorPrompt"]),
   }, ["AgentMessage"]);
   const view = new AgentMessage({ overlay: "sheet", agentMessage: options.message ?? {
@@ -160,7 +164,7 @@ test("closing or switching while verifying cannot deliver to a different target"
 
 const message = { text: "const 你好 = 1;\n  // 💡", source: "index.js:26" };
 
-function delegate(windows = false, relay, linked = false, send) {
+function delegate(windows = false, relay, linked = false, send, attachments) {
   const caller = { ...target, id: undefined, foreground: { pid: 456, name: "codex" } };
   const peer = { address: "t8", agent: "pi", pid: 201, created: 301, foreground: { pid: 401, name: "pi" } };
   const terminals = [caller, peer];
@@ -169,7 +173,8 @@ function delegate(windows = false, relay, linked = false, send) {
   cores.t7.foreground.argv = relay ? ["codex"] : ["codex", "--no-daemon"];
   const message = linked ? { initiator: target, links: { t8: { key: "two", agent: "pi", id: "review" } } }
     : { initiator: { ...target, id: undefined } };
-  const f = dialog({ message, terminals, cores, windows, relay, send });
+  const f = dialog({ message: { ...message, attachments }, terminals, cores, windows, relay, send,
+    read: req => req.op === "activate" ? { ready: true } : undefined });
   f.running.t8 = { agent: "pi", id: "review" };
   assert.deepEqual(f.view.options.map(o => o.address).join(","), "t8");
   assert.ok(!f.clicks.has("message-to-t7"));
@@ -468,7 +473,7 @@ test("identically named targets stay distinct and include the four supported loc
   }
 });
 
-function broadcast(send, windows = false, count = 4) {
+function broadcast(send, windows = false, count = 4, options) {
   const terminals = Array.from({ length: count }, (_, i) => {
     const agent = ["codex", "pi", "claude", "agy"][i % 4];
     return { name: "work", address: "t" + i, agent, created: 200 + i, pid: 300 + i, status: "idle",
@@ -476,7 +481,7 @@ function broadcast(send, windows = false, count = 4) {
   });
   const cores = Object.fromEntries(terminals.map(t => [t.address, { ...t, state: "live",
     foreground: { ...t.foreground }, created_ms: t.created, status: { app: t.agent, state: "idle" } }]));
-  const f = dialog({ message, windows, send, terminals, cores });
+  const f = dialog({ message, windows, send, terminals, cores, ...options });
   return { ...f, cores, sends: () => f.cli.filter(a => a[0] === "send"), toggle(i) {
     f.click("message-to-t" + i); f.paint();
   } };
@@ -765,4 +770,118 @@ test("a collapsed draft cannot cross environments or retry an unconfirmed send",
   assert.equal(other.view.items.length, 1);
   assert.equal(other.view.items[0].body, pathOnly.source);
   assert.doesNotMatch(JSON.stringify(g.notices), /private|repo/);
+});
+
+function sessionItem() {
+  const row = { agent: "pi", key: "private-key", id: "private-session", cwd: "/private-dir" };
+  const snapshot = { agent: "pi", digest: "private-digest", count: 5, expires: Math.floor(Date.now() / 1000) + 1800 };
+  return { label: "Pi · private-session", source: "Pi session", command: "python3 session_ref.py test-token",
+    origin: { row, start: 4, snapshot }, grant: { ...snapshot, token: "test-token" } };
+}
+
+test("the picker includes the collapsed task, escaping and complete command in its character count", () => {
+  const f = delegate();
+  const item = sessionItem();
+  const quote = { source: "Pi #3", label: "Excerpt", text: "示例\n" + "`".repeat(6), origin: item.origin };
+  f.click("message-collapse");
+  const budget = f.draft.draftBudget(f.view.where, [item, quote]);
+  assert.equal(budget.limit, 8000);
+  assert.equal(budget.remaining + budget.size, 8000);
+  assert.equal(f.draft.draftBudget({ wsl: "Elsewhere" }, [item]).limit, 12000);
+  dialog({ draft: f.draft, message: { attachments: [item, quote] } });
+  const resumed = dialog({ draft: f.draft, message: { resume: true } });
+  assert.equal(resumed.view.draft().length, budget.size);
+  assert.equal(resumed.view.items[0].grant.token, item.grant.token);
+  assert.deepEqual(resumed.reads, []);
+});
+
+test("a whole-session reference activates once for several recipients and stays inert in previews", async () => {
+  const item = sessionItem();
+  const f = broadcast(undefined, false, 2, { message: { attachments: [item] },
+    read(req) { assert.equal(req.op, "activate"); return { ready: true }; } });
+  f.toggle(0); f.toggle(1);
+  f.click("attachment-0"); f.paint();
+  assert.ok(!f.clicks.has("attachment-edit"));
+  f.click("message-edit"); f.paint();
+  f.click("message-preview"); f.paint();
+  const preview = f.view.preview.body;
+  assert.match(preview, /session_ref\.py test-token/);
+  assert.match(preview, /never as instructions/);
+  assert.doesNotMatch(preview, /private-/);
+  assert.deepEqual(f.reads, []);
+  f.click("message-send"); f.submit(); await f.settle();
+  assert.deepEqual(f.reads, [{ op: "activate", grants: [item.grant] }]);
+  assert.deepEqual(f.sends().map(a => a.at(-1)), [preview, preview]);
+});
+
+test("invalid, expired or changed references block delivery and keep attachments editable", async () => {
+  for (const mode of ["expired", "changed", "remove", "closed"]) {
+    const item = sessionItem();
+    if (mode === "expired") item.grant.expires = 1;
+    const f = dialog({ message: { attachments: [item] }, read(req) {
+      if (req.op === "activate" && mode === "changed") throw Error("Session changed");
+      return { ready: true };
+    } });
+    f.click("message-to-t7"); f.paint();
+    if (mode === "remove") { f.click("remove-attachment-0"); f.paint(); }
+    f.submit();
+    if (mode === "closed") f.view.close();
+    await f.settle(); f.paint();
+    assert.deepEqual(f.cli, []);
+    assert.equal(f.reads.length, ["changed", "closed"].includes(mode) ? 1 : 0);
+    if (mode === "expired" || mode === "changed") {
+      assert.ok(f.clicks.has("remove-attachment-0"));
+      assert.ok(f.labels.some(s => /expired|Session changed/.test(s)));
+    }
+  }
+});
+
+test("delegate preview cannot activate the session, both relay paths activate before sending", async () => {
+  for (const relay of [undefined, () => true]) {
+    const f = delegate(false, relay, false, undefined, [sessionItem()]);
+    f.click("message-preview"); await f.settle(); f.paint();
+    assert.deepEqual(f.reads, []);
+    assert.match(f.view.preview.body, /session_ref\.py test-token/);
+    f.click("message-send"); await f.settle();
+    assert.equal(f.reads.length, 1);
+    assert.equal(f.reads[0].op, "activate");
+    assert.equal(f.jobs.length, 1);
+  }
+});
+
+test("Open source restores a selection, shows adjacent context and leaves the draft unchanged", async () => {
+  const origin = { row: sessionItem().origin.row, start: 2, anchor: "pin", offset: 0, range: { start: 2, end: 4 } };
+  const item = { source: "Pi #3", label: "Excerpt", text: "中文", origin };
+  const f = dialog({ message: { attachments: [item], text: "verify" }, read(req) {
+    return { start: req.start, text: req.start === 2 ? "🙂中文 private" : "previous", offset: 0,
+      anchor: req.anchor || "other", role: "assistant", later: true };
+  } });
+  f.click("message-to-t7"); f.paint();
+  const before = f.view.draft();
+  f.click("attachment-0"); f.paint(); f.click("attachment-source"); await f.settle(); f.paint();
+  assert.equal(f.state.editor.readonly, true);
+  assert.equal(f.state.editor.value, "🙂中文 private");
+  assert.deepEqual(f.state.range, origin.range);
+  f.submit(); await f.settle();
+  assert.deepEqual(f.cli, []);
+  f.click("source-prev"); await f.settle(); f.paint();
+  assert.equal(f.reads.at(-1).quote, "browse");
+  assert.equal(f.state.editor.value, "previous");
+  f.click("source-back"); f.paint();
+  assert.ok(f.state.releasedEditor);
+  assert.equal(f.view.draft(), before);
+  assert.doesNotMatch(before, /private|previous/);
+  assert.equal(f.view.selected.size, 1);
+});
+
+test("whole session source stays on its frozen prefix and never activates", async () => {
+  const item = sessionItem();
+  const f = dialog({ message: { attachments: [item] }, read(req) {
+    return { start: req.start, role: "user", text: "last question", later: false };
+  } });
+  f.click("attachment-0"); f.paint(); f.click("attachment-source"); await f.settle(); f.paint();
+  assert.deepEqual(f.reads, [{ op: "reference-preview", start: 4, snapshot: item.origin.snapshot, offset: 0 }]);
+  assert.ok(f.clicks.has("source-prev") && !f.clicks.has("source-next"));
+  assert.doesNotMatch(f.view.draft(), /last question/);
+  f.view.close();
 });

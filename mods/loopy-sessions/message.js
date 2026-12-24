@@ -5,6 +5,7 @@ import { Scrollbar, Textarea, TextareaState, h_flex, v_flex, v_virtual_list } fr
 import { checking, closeOverlay, hc, notify, settings } from "herdr";
 import { agents, environment, identities, liveRows, localTerminals, projectAddresses, read } from "./reader.js";
 import { collapseDraft, compose, receiveDraft } from "./draft.js";
+import { SourceView } from "./source.js";
 import { delegatePrompt, peerCommand } from "./delegate.js";
 import { delegation, remember } from "./delegations.js";
 import { sendToAgent, startRelay, supervisorPrompt } from "./relay.js";
@@ -218,6 +219,7 @@ export class AgentMessage {
 
   close() {
     this.closed = true;
+    this.original?.close();
     this.input?.release();
   }
 
@@ -237,6 +239,27 @@ export class AgentMessage {
 
   draft() {
     return compose(this.input.value(), this.items);
+  }
+
+  expired() {
+    return this.items.some(item => item.grant && item.grant.expires * 1000 <= Date.now())
+      ? "Session reference expired. Remove it and add the session again." : null;
+  }
+
+  // Prepare once for all recipients, before their final live-terminal
+  // checks. A preview (including a supervisor preview) never activates.
+  async activate(text) {
+    const grants = this.items.filter(item => item.grant).map(item => item.grant);
+    try {
+      if (!sameHost(this.where) || this.closed || this.draft() !== text) throw Error(changed);
+      const reply = await read(this.where, { op: "activate", grants });
+      if (!reply.ready || this.closed || !sameHost(this.where) || this.draft() !== text)
+        throw Error("Draft or environment changed. Check the message and try again.");
+      return true;
+    } catch (err) {
+      this.error = err.message || "Session unavailable. Add the session again or quote messages.";
+      return false;
+    }
   }
 
   peers(terminals = localTerminals()) {
@@ -310,6 +333,8 @@ export class AgentMessage {
       if (this.closed) return;
       if (reason || !sameHost(this.where) || !localTerminals().some(t => matches(target, t)))
         return { state: "failed", reason: reason || changed };
+      const expired = this.expired();
+      if (expired) return { state: "failed", reason: expired };
       if (this.draft() !== text)
         return { state: "failed", reason: "Draft changed. Send again when ready." };
       return deliver(target.address, text);
@@ -326,6 +351,11 @@ export class AgentMessage {
     for (const target of targets) this.results.delete(target.address);
     cx.notify();
     cx.spawn(async cx => {
+      if (this.items.some(i => i.grant) && !await this.activate(text)) {
+        this.busy = false;
+        if (!this.closed) cx.notify();
+        return;
+      }
       // Share a frozen draft across a bounded number of independent sends.
       // Each worker rechecks the terminal immediately before its own send.
       const queue = targets.values();
@@ -358,7 +388,8 @@ export class AgentMessage {
   }
 
   send(cx, previewOnly = false) {
-    if (this.closed || this.busy || this.sent || checking()) return;
+    if (this.closed || this.original || this.busy || this.sent || checking()) return;
+    if (this.expired()) return cx.notify();
     const text = this.draft();
     const target = this.target, from = this.initiator;
     if (!text.trim() || draftError(text, from)) return;
@@ -373,6 +404,7 @@ export class AgentMessage {
     cx.notify();
     cx.spawn(async cx => {
       try {
+        if (!previewOnly && this.items.some(i => i.grant) && !await this.activate(text)) return;
         const snapshots = {}, participants = [target, from];
         const reason = await verify(this.where, participants, snapshots);
         if (this.closed) return;
@@ -404,6 +436,7 @@ export class AgentMessage {
           this.error = changed;
           return;
         }
+        if (this.expired()) return;
         if (this.draft() !== text) {
           this.error = "Draft changed. Send again when ready.";
           return;
@@ -468,7 +501,7 @@ export class AgentMessage {
   }
 
   remove(item, cx, edit = false) {
-    if (this.busy || this.closed) return;
+    if (this.busy || this.closed || (edit && item.grant)) return;
     this.items = this.items.filter(other => other !== item);
     this.preview = this.error = null;
     if (edit) this.input.set_value([this.input.value(), item.text ?? item.body].filter(Boolean).join("\n\n"));
@@ -480,6 +513,16 @@ export class AgentMessage {
     if (!item || this.busy || this.closed) return;
     this.preview = this.preview?.item === item ? null : { item, body: item.body };
     cx.notify();
+  }
+
+  openSource(item, cx) {
+    if (this.busy || this.closed || !item.origin || !sameHost(this.where)) return;
+    const request = req => {
+      if (!sameHost(this.where)) throw Error(changed);
+      return read(this.where, req);
+    };
+    this.original = new SourceView(item.origin, request, () => { this.original = null; });
+    this.original.open(cx);
   }
 
   chip(t, item, i) {
@@ -537,12 +580,14 @@ export class AgentMessage {
           this.input.focus();
           cx.notify();
         })))
-        .when(!!preview?.item, el => el.child(action("attachment-edit", "Move to text",
+        .when(!!preview?.item?.origin, el => el.child(action("attachment-source", "Open source",
+          cx => this.openSource(preview.item, cx))))
+        .when(!!preview?.item && !preview.item.grant, el => el.child(action("attachment-edit", "Move to text",
           cx => this.remove(preview.item, cx, true))))
         .when(!!preview?.item && this.items.length > WRAP_LIMIT, el => el.child(action("attachment-remove", "Remove",
           cx => this.remove(preview.item, cx))))
         .when(!!preview?.plan, el => el.child(div().text_color(t.muted).child("Message to supervisor")))
-        .when((!preview || !!preview.item) && !!text.trim() && !invalid && (!this.initiator || !!this.target),
+        .when((!preview || (!!preview.item && !preview.item.origin)) && !!text.trim() && !invalid && (!this.initiator || !!this.target),
           el => el.child(action("message-preview", "Preview message", cx => this.send(cx, true))))
         .child(div().flex_1())
         .child(div().text_color(invalid ? t.blocked : t.muted)
@@ -566,9 +611,10 @@ export class AgentMessage {
 
   render(t) {
     if (this.closed) return div();
+    if (this.original) return this.original.render(t).h(Math.min(520, this.layout().height)).p(14);
     const text = this.draft();
     const from = this.initiator;
-    const invalid = draftError(text, from);
+    const invalid = draftError(text, from) || this.expired();
     const error = invalid || this.error;
     const count = this.selected.size;
     const enabled = !this.busy && (from ? !!this.target : count > 0) && !!text.trim() && !invalid;

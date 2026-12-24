@@ -80,6 +80,11 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         preview = dict(first["rows"][0], op="preview", query="第一")
         link.sendall((json.dumps(preview) + "\n").encode())
         self.assertEqual(json.loads(reader.readline()), sessions.request(preview, self.home))
+        ref = dict(first["rows"][0], op="reference")
+        link.sendall((json.dumps(ref) + "\n").encode())
+        prepared = json.loads(reader.readline())
+        self.assertEqual(prepared["grant"]["count"], 1)
+        self.assertFalse(any(self.home.rglob("loopy-session-refs")))
         for query in ("第一条", "does not match", "最后一条"):
             if query == "最后一条":
                 write(query)

@@ -17,7 +17,7 @@ def visible(rows):
     for row in rows:
         role, text = row.get("role"), row.get("text")
         if role in ("user", "assistant") and isinstance(text, str):
-            text = clean(text.replace("\r\n", "\n"))
+            text = clean(text.replace("\r\n", "\n").replace("\r", "\n"))
             if text:
                 yield {"role": role, "text": text}
 
@@ -27,20 +27,22 @@ def anchor(msg):
     return hashlib.sha256((msg["role"] + "\0" + msg["text"]).encode()).hexdigest()[:32]
 
 
-def match_at(text, query):
+def match_span(text, query):
     """Map a casefold hit back to original characters, including e.g. Straße."""
     if not query:
-        return -1
+        return -1, 0
     folded = text.casefold()
     hit = folded.find(query)
-    if hit <= 0 or len(folded) == len(text):
-        return hit
-    n = 0
+    if hit < 0 or len(folded) == len(text):
+        return hit, len(query)
+    n, start = 0, None
     for i, char in enumerate(text):
         n += len(char.casefold())
-        if n > hit:
-            return i
-    return -1
+        if start is None and n > hit:
+            start = i
+        if n >= hit + len(query):
+            return start, i + 1 - start
+    return -1, 0
 
 
 def excerpt(text, hit, size):
@@ -85,12 +87,12 @@ def page(rows, req):
         if index < first:
             continue
         text = msg["text"]
-        hit = match_at(text, query)
+        hit, length = match_span(text, query)
         item = dict(msg)
         if select:
             item["anchor"] = anchor(msg)
             if hit >= 0:
-                item["match"] = hit
+                item.update(match=hit, matchLength=length)
             if len(text) > 12000:
                 item.update(unavailable=True, text=excerpt(text, hit, 600))
             elif len(text) > 600:
@@ -106,12 +108,17 @@ def page(rows, req):
 def source(rows, req):
     """Resolve a full message or an adjacent question/answer, never a nearby guess."""
     position, key = req.get("start"), req.get("anchor")
-    if not isinstance(key, str) or (position is not None and (type(position) is not int or position < 0)):
+    browse = req.get("quote") == "browse"
+    if position is not None and (type(position) is not int or position < 0):
+        return {"error": "Invalid message location."}
+    if (browse and position is None) or (not browse and not isinstance(key, str)):
         return {"error": "Invalid message location."}
     previous = found = None
     stream = enumerate(visible(rows))
+    total = 0
     for index, msg in stream:
-        if (position is None or position == index) and anchor(msg) == key:
+        total = index + 1
+        if (position is None or position == index) and (browse or anchor(msg) == key):
             if found:
                 return {"error": "More than one reply matches. Open the session to choose one."}
             found = index, msg, previous
@@ -135,12 +142,21 @@ def source(rows, req):
             return {"error": "This turn is too long. Quote a selection instead."}
         return {"start": index, "messages": [dict(m, anchor=anchor(m)) for m in pair]}
 
+    later = index + 1 < total if position is None else next(stream, None) is not None
+    return chunk(msg, index, req, later)
+
+
+def chunk(msg, index, req, later):
     text = msg["text"]
     offset = req.get("offset", 0)
     if type(offset) is not int or not 0 <= offset < len(text):
         return {"error": "Invalid message offset."}
     # Leave context around a search hit that straddles a chunk boundary.
-    if "match" in req:
-        offset = min(max(0, int(req["match"]) - 240), max(0, len(text) - CHUNK))
-    return {"start": index, "role": msg["role"], "anchor": key, "offset": offset,
-            "text": text[offset:offset + CHUNK], "length": len(text)}
+    if req.get("match") is not None:
+        if type(req["match"]) is not int or not 0 <= req["match"] < len(text):
+            return {"error": "Invalid match position."}
+        offset = min(max(0, req["match"] - 240), max(0, len(text) - CHUNK))
+    return {"start": index, "role": msg["role"], "anchor": anchor(msg), "offset": offset,
+            "text": text[offset:offset + CHUNK], "length": len(text), "later": later,
+            "before": max(0, offset - CHUNK) if offset else None,
+            "after": offset + CHUNK if offset + CHUNK < len(text) else None}

@@ -87,6 +87,21 @@ def prepare(home, req, index=None):
     return {"grant": ref, "command": command}
 
 
+def preview(home, req):
+    """View the draft's frozen history locally, even before it is shared."""
+    ref, position = req["snapshot"], req["start"]
+    if type(position) is not int or not 0 <= position < ref["count"]:
+        raise RefError(STALE)
+    result = {}
+
+    def collect(i, msg):
+        if i == position + 1:
+            result.update(transcript.chunk(msg, position, req, i < ref["count"]))
+
+    _inspect(home, ref, collect)
+    return result
+
+
 def _directory(home, create=False):
     # Use the same per-user location even if an agent overrides TMPDIR.
     base = home / ("AppData/Local/Temp" if os.name == "nt" else ".cache")
@@ -193,7 +208,7 @@ def _query(args, count):
         def collect(i, msg):
             if i < first or "next" in result:
                 return
-            hit = transcript.match_at(msg["text"], query)
+            hit, _ = transcript.match_span(msg["text"], query)
             if hit >= 0:
                 if len(items) == 10:
                     result["next"] = i

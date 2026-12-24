@@ -541,6 +541,15 @@ class SessionRequests(unittest.TestCase):
         result = self.request("preview", **row, quote="latest")
         self.assertEqual(result["messages"], [{"role": "assistant", "text": "Answer Straße 标签"}])
 
+    def test_recurring_identical_replies_require_a_known_position_to_open(self):
+        self.pi(texts=["first", "done", "second" * 12000, "done"])
+        row = ref(self.request()["rows"][0])
+        answer = self.request("preview", **row, quote="latest")
+        self.assertIsNone(answer["start"])
+        args = {**row, "quote": "source", "anchor": answer["anchor"]}
+        self.assertIn("error", self.request("preview", **args))
+        self.assertEqual(self.request("preview", **args, start=3)["text"], "done")
+
     def test_search_opens_old_hit_and_links_full_original_across_pages(self):
         texts = [f"msg {i}" for i in range(1100)]
         texts[17] = "ß" * 2000 + "定位" + "记" * 3100
@@ -550,6 +559,8 @@ class SessionRequests(unittest.TestCase):
         self.assertEqual((page["start"], page["total"]), (16, 1100))
         msg = page["messages"][1]
         self.assertEqual(msg["match"], 2000)
+        self.assertEqual(msg["matchLength"], 2)
+        self.assertEqual(sessions.transcript.match_span("🙂Straße", "strasse"), (1, 6))
         self.assertIn("定位", msg["snippet"])
         self.assertEqual(msg["text"], texts[17])
         key = dict(**row, start=17, anchor=msg["anchor"])
@@ -569,7 +580,15 @@ class SessionRequests(unittest.TestCase):
         self.assertIn("end", msg["text"])
         args = dict(**row, quote="source", start=1, anchor=msg["anchor"])
         a = self.request("preview", **args)
-        b = self.request("preview", **args, offset=len(a["text"]))
+        b = self.request("preview", **args, offset=a["after"])
+        self.assertEqual(b["before"], 0)
+        self.assertIsNone(b["after"])
+        self.assertFalse(b["later"])
+        first = self.request("preview", **row, quote="browse", start=0)
+        self.assertEqual(first["text"], "prompt")
+        self.assertTrue(first["later"])
+        self.assertIn("error", self.request("preview", **row, quote="source", start=1))
+        self.assertIn("error", self.request("preview", **row, quote="browse", start=2))
         self.assertEqual(a["text"] + b["text"], text)
         self.assertIn("end", self.request("preview", **args, match=msg["match"])["text"])
 

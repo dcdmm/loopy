@@ -66,6 +66,25 @@ class Reference(unittest.TestCase):
     def query(self, *args):
         return session_ref.query(self.home, self.token, args)
 
+    def test_local_preview_does_not_share_or_follow_new_turns(self):
+        self.prepare()
+        snapshot = {k: v for k, v in self.grant.items() if k != "token"}
+
+        def show(index):
+            return sessions.request({"op": "reference-preview", "snapshot": snapshot, "start": index}, self.home)
+
+        self.records.append(self.turn("assistant", "future"))
+        self.write()
+        self.assertEqual(show(3)["text"], "second answer")
+        self.assertTrue(show(3)["later"])
+        self.assertFalse(show(4)["later"])
+        self.assertIn("error", show(5))
+        self.assertIn("error", show(-1))
+        self.assertFalse(any(self.home.rglob("loopy-session-refs")))
+        self.records[1] = self.turn("user", "rewritten")
+        self.write()
+        self.assertIn("error", show(4))
+
     def test_command_never_reads_before_send_or_outside_the_authorized_prefix(self):
         self.prepare()
         self.assertFalse((self.home / ".cache").exists())

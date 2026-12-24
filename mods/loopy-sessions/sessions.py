@@ -408,11 +408,13 @@ def wait_for_click(gate):
 
 def request(req, home, *, index=None):
     mode = req.get("op")
-    if mode in ("reference", "activate"):
+    if mode in ("reference", "activate", "reference-preview"):
         import session_ref
         try:
             if mode == "reference":
                 return session_ref.prepare(home, req, index)
+            if mode == "reference-preview":
+                return session_ref.preview(home, req)
             return session_ref.activate(home, req.get("grants"))
         except session_ref.RefError as error:
             return {"error": str(error)}
@@ -457,9 +459,12 @@ def request(req, home, *, index=None):
         quote = req.get("quote")
         consume = latest = None
         if mode == "preview":
-            if quote == "latest" and (sql or agent == "agy" or path.stat().st_size > 65536):
-                latest = "reply"
-            elif quote in ("source", "pair"):
+            if quote == "latest":
+                if sql or agent == "agy" or path.stat().st_size > 65536:
+                    latest = "reply"
+                else:
+                    consume = transcript.latest_reply
+            elif quote in ("source", "pair", "browse"):
                 consume = lambda rows: transcript.source(rows, req)
             elif quote == "select" or req.get("query"):
                 consume = lambda rows: transcript.page(rows, req)
