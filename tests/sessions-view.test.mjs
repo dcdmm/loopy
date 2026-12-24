@@ -30,11 +30,21 @@ function fixture(read, storage = new Map(), prepareJump) {
   let where = { key: "wsl", wsl: "Ubuntu", cwd: first.cwd }, query = "", pick, right, wheel;
   cx.timer.after = (delay, action) => {
     const group = delay >= 500 ? refresh : timers;
-    const task = { delay, action, cancel: () => group.delete(task) };
+    const task = { delay, due: now + delay, action, cancel: () => group.delete(task) };
     group.add(task);
     return task;
   };
   const expire = () => { for (const t of [...timers]) { t.cancel(); t.action(cx); } };
+  const elapse = ms => {
+    const end = now + ms;
+    for (;;) {
+      const next = [...timers].sort((a, b) => a.due - b.due)[0];
+      if (!next || next.due > end) break;
+      now = next.due;
+      next.cancel(); next.action(cx);
+    }
+    now = end;
+  };
   const input = { on(name, fn) { inputEvents[name] = fn; }, value: () => query, focus() {}, release() {},
     set_value(text) { query = text; inputEvents.change({}, cx); } };
   function element() {
@@ -107,7 +117,7 @@ function fixture(read, storage = new Map(), prepareJump) {
   const paint = () => { keyDown = null; labels.length = 0; nodes.clear(); mod.render(cx); };
   const click = (id, count = 1) => { nodes.get(id)({ click_count: count }, cx); paint(); };
   const pointer = y => ({ bounds: { height: scroll.height * 2, width: 500 }, local_position: { x: 70, y: y * 2 } });
-  return { mod, paint, click, pick: key => pick(key, cx), expire, settle, input, requests, jumps, launches, nodes, timers, terminals,
+  return { mod, paint, click, pick: key => pick(key, cx), expire, elapse, settle, input, requests, jumps, launches, nodes, timers, terminals,
     key(name) { keyDown?.(name); paint(); }, blur() { focused = null; },
     advance(ms) { now += ms; }, submit() { inputEvents.submit({}, cx); },
     move(to) { where = to; }, right(key) { right(key, {}, cx); paint(); },
@@ -336,7 +346,7 @@ test("History follows the pointer across dates, including a wheel offset applied
   const f = fixture(req => req.op === "list" ? { rows } : { latest: {} });
   f.paint(); f.click("sessions-history"); await f.settle(); f.paint();
   f.hover(15); assert.equal(f.mod.hoverKey, null);
-  f.hover(47); f.paint();
+  f.hover(47); f.elapse(100); f.paint();
   assert.equal(f.mod.hoverKey, "0");
   assert.equal(f.labels.filter(s => s === "History 0").length, 2);
   f.wheel(47, 62); assert.equal(f.mod.hoverKey, "1");
@@ -356,6 +366,23 @@ test("History follows the pointer across dates, including a wheel offset applied
   assert.equal(f.mod.preview, null);
   assert.deepEqual(f.launches, []);
   assert.deepEqual(f.jumps, []);
+  f.mod.close();
+});
+
+test("moving across a History heading keeps the card stable, resting there dismisses it", async () => {
+  const rows = [first, { ...second, title: "Older", updated: first.updated - 86400000 * 3 }];
+  const f = fixture(req => req.op === "list" ? { rows } : { latest: {} });
+  f.mod.scroll.height = 300;
+  f.paint(); f.click("sessions-history"); await f.settle(); f.paint();
+  f.hover(45); f.elapse(60); f.hover(54); f.elapse(40); f.paint();
+  assert.equal(f.labels.filter(s => s === first.title).length, 2);
+  f.hover(105); f.elapse(30); f.paint();
+  assert.equal(f.labels.filter(s => s === first.title).length, 2);
+  f.hover(143); f.elapse(65); f.paint();
+  assert.equal(f.labels.filter(s => s === "Older").length, 2);
+  f.hover(105); f.elapse(110); f.paint();
+  assert.equal(f.labels.filter(s => s === "Older").length, 1);
+  assert.equal(f.mod.hoverKey, null);
   f.mod.close();
 });
 
@@ -1420,15 +1447,64 @@ test("the native hover card stays behind a message dialog and returns on the nex
   f.mod.close();
 });
 
+test("sweeping across Recent skips transient rows and keeps the previous card until the next one settles", async () => {
+  const rows = Array.from({ length: 12 }, (_, i) => ({ ...first, id: String(i), key: String(i), title: "Row " + i }));
+  const f = fixture(req => req.op === "list" ? { rows } : req.op === "latest" ? { latest: {} } : undefined);
+  f.mod.scroll.height = 600;
+  f.paint(); await f.settle(); f.paint();
+  const cards = () => {
+    f.paint();
+    return rows.filter(row => f.labels.filter(label => label === row.title).length > 1).map(row => row.key);
+  };
+  for (let i = 0; i < rows.length; i++) {
+    f.hover(15 + i * 44); f.elapse(10);
+    assert.deepEqual(cards(), []);
+  }
+  assert.deepEqual(f.requests.map(r => r.op), ["list"]);
+  f.hover(16 + 11 * 44); f.elapse(90);
+  assert.deepEqual(cards(), ["11"]);
+  for (let i = 10; i >= 0; i--) {
+    f.hover(15 + i * 44); f.elapse(15);
+    assert.deepEqual(cards(), ["11"]);
+  }
+  f.elapse(55);
+  assert.deepEqual(cards(), ["0"]);
+  f.elapse(100); await f.settle();
+  assert.deepEqual(f.requests.filter(r => r.op === "preview").map(r => r.key), ["0"]);
+  f.leave(); f.elapse(200);
+  assert.deepEqual(cards(), []);
+  f.mod.close();
+});
+
+test("a wheel burst reads summaries at the final offset and never opens a preview for a skipped row", async () => {
+  const rows = Array.from({ length: 12 }, (_, i) => ({ ...first, id: String(i), key: String(i), title: "Row " + i }));
+  const f = fixture(req => req.op === "list" ? { rows } : req.op === "latest" ? { latest: {} } : undefined);
+  f.paint(); await f.settle(); f.paint();
+  for (let i = 0; i < 9; i++) {
+    f.wheel(15, i * 44, true); f.elapse(15); await f.settle(); f.paint();
+    assert.equal(f.labels.filter(s => s.startsWith("Row ")).length, rows.length);
+  }
+  assert.deepEqual(f.requests.map(r => r.op), ["list"]);
+  f.elapse(90); await f.settle(); f.paint();
+  assert.equal(f.labels.filter(s => s === "Row 8").length, 2);
+  const reads = f.requests.filter(r => r.op === "latest");
+  assert.equal(reads.length, 1);
+  assert.ok(reads[0].rows.some(r => r.key === "8"));
+  assert.ok(!reads[0].rows.some(r => r.key === "0"));
+  f.hover(65); f.elapse(20); f.leave(); f.elapse(200);
+  assert.ok(f.requests.every(r => r.op !== "preview"));
+  f.mod.close();
+});
+
 test("sliding across rows changes the visible card without clicks or waiting for a previous read", async () => {
   const rows = [first, second, { ...first, id: "third", key: "three", title: "third" }];
   const page = pending(), batch = pending();
   const f = fixture(req => req.op === "list" ? { rows } : req.op === "latest" ? batch.promise :
     req.op === "preview" && req.key === first.key ? page.promise : undefined);
   f.paint(); await f.settle(); f.paint();
-  f.hover(15); f.paint(); f.expire();
-  f.hover(60); f.paint(); f.expire();
-  f.hover(103); f.paint(); f.expire();
+  f.hover(15); f.elapse(160); f.paint();
+  f.hover(60); f.elapse(160); f.paint();
+  f.hover(103); f.elapse(160); f.paint();
   assert.equal(f.mod.hoverKey, "three");
   assert.equal(f.labels.filter(s => s === "third").length, 2);
   assert.equal(f.mod.preview, null);
@@ -1544,7 +1620,7 @@ test("only a settled hover warms an initial preview, and a click shares its in-f
   f.paint(); await f.settle(); f.paint();
   f.hover(20); f.scrollTo(0); f.expire();
   assert.equal(f.requests.length, 1);
-  f.hover(20); f.hover(60); f.expire();
+  f.hover(20); f.hover(60); f.elapse(160);
   assert.equal(f.requests.at(-1).id, second.id);
   assert.equal(f.mod.preview, null);
   f.press(60); f.pick(second.key);
@@ -1594,7 +1670,7 @@ test("a warm jump checks at click time, including expired checks and in-place se
     }));
     f.terminals.push(liveTerminal);
     f.paint(); await f.settle(); f.paint();
-    f.hover(20); f.expire(); f.press(20);
+    f.hover(20); f.elapse(160); f.press(20);
     assert.equal(confirmed, 0);
     assert.deepEqual(f.jumps, []);
     f.pick(first.key); await f.settle();

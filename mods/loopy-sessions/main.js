@@ -21,6 +21,7 @@ const logo = (agent, t) => {
 };
 const pad = value => String(value).padStart(2, "0");
 const GROUP_HEIGHT = 30, ROW_HEIGHT = 44, HISTORY_HEIGHT = 62, RECENT_LIMIT = 12, HISTORY_PAGE = 100;
+const GLANCE_OPEN = 90, GLANCE_SWITCH = 60, WARM_PAGE = 160;
 const sessionId = row => row.agent + "/" + row.id;
 // The hover card is a native popup that can paint above a modal. Overlay
 // instances share only their live IDs with this window's sidebar.
@@ -540,8 +541,7 @@ export default class Sessions extends View {
   }
 
   refreshBusy() {
-    return this.menu || this.picker || this.starting || this.expanded ||
-      this.wheelTimer || Date.now() < this.browsingUntil;
+    return this.menu || this.picker || this.starting || this.expanded || Date.now() < this.browsingUntil;
   }
 
   scheduleRefresh(cx, soon = false) {
@@ -739,12 +739,13 @@ export default class Sessions extends View {
 
   queueMessages(cx, delay = 15) {
     if (this.mode === "inbox" || this.closed || this.reading || this.expanded || !this.rows.length) return;
-    if (this.mode === "recent" && (!this.hoverKey || this.snippetTimer)) return;
+    const wanted = () => this.mode === "history" || (this.hoverCard && !this.hoverEvent);
+    if (!wanted() || (this.mode === "recent" && this.snippetTimer)) return;
     this.snippetTimer?.cancel();
     const ticket = this.generation;
-    this.snippetTimer = cx.timer.after(delay, cx => {
+    const load = cx => {
       this.snippetTimer = null;
-      if (!this.current(ticket) || this.reading || this.expanded || (this.mode === "recent" && !this.hoverKey)) return;
+      if (!this.current(ticket) || this.reading || this.expanded || !wanted()) return;
       const rows = visibleMessages(this.rows, this.heights, this.scroll, this.snippets);
       if (!rows.length) return;
       this.reading = true;
@@ -759,53 +760,45 @@ export default class Sessions extends View {
           if (this.items.some(r => r.key === row.key && r.updated === row.updated && r.id === row.id))
             this.snippets.set(row.key, latest?.[row.key] ?? null);
         }
-        cx.notify();
+        if (this.mode === "history" || this.hoverCard) cx.notify();
         // The user may have scrolled during this batch. Recheck the
         // viewport after layout instead of draining a queue of stale reads.
         this.queueMessages(cx);
       });
-    });
+    };
+    if (delay) this.snippetTimer = cx.timer.after(delay, load);
+    else load(cx);
   }
 
   // The viewport reports window pixels and the scroll handle uses logical
   // pixels. This lookup is only a hint. The native item key decides each click.
-  pointerRow(event) {
+  pointerHit(event) {
     const view = this.scroll.viewport_size();
     const bounds = event.bounds, pos = event.local_position;
     if (!pos || !bounds?.height || !view.height || this.menu || this.expanded ||
         pos.x >= bounds.width - 10 || pos.y < 0 || pos.y >= bounds.height) return;
-    let y = pos.y * view.height / bounds.height + this.scroll.offset().y;
+    const y = pos.y * view.height / bounds.height;
+    let bottom = -this.scroll.offset().y;
     for (let i = 0; i < this.rows.length; i++) {
-      y -= this.heights[i];
-      if (y < 0) return this.rows[i].group ? null : this.rows[i];
+      bottom += this.heights[i];
+      if (bottom > y) return this.rows[i].group ? null : { row: this.rows[i], middle: bottom - this.heights[i] / 2 };
     }
   }
 
   cancelHover(cx) {
     this.hoverTimer?.cancel();
-    this.wheelTimer?.cancel();
-    this.wheelTimer = this.wheelEvent = this.waitingRow = null;
-    if (this.hoverKey && cx) cx.notify();
-    this.hoverTimer = this.hoverKey = null;
+    if (this.hoverCard && cx) cx.notify();
+    this.hoverTimer = this.hoverEvent = this.waitingRow = null;
+    this.hoverCard = this.hoverKey = this.hoverMiddle = null;
   }
 
   wheel(event, cx) {
     this.browsingUntil = Date.now() + 500;
     // History shows snippets even when the pointer is over a date heading.
-    // Debounce those reads independently of the immediate hover feedback.
-    if (this.mode === "history") this.queueMessages(cx, 90);
+    if (this.mode === "history") this.queueMessages(cx, GLANCE_OPEN);
     if (this.preview) return;
     if (!event.local_position) return this.cancelHover(cx);
-    // Herdr normally updates the offset before we receive the event.
-    // Follow it immediately, then recheck once after any deferred layout.
     this.hoverRow(event, cx, true);
-    this.wheelEvent = event;
-    if (this.wheelTimer) return;
-    this.wheelTimer = cx.timer.after(16, cx => {
-      const latest = this.wheelEvent;
-      this.wheelTimer = this.wheelEvent = null;
-      this.hoverRow(latest, cx);
-    });
   }
 
   hoverRow(event, cx, scrolling = false) {
@@ -814,27 +807,45 @@ export default class Sessions extends View {
     if (this.preview) return;
     if (messaging()) return this.cancelHover(cx);
     if (event.pressed_button) return;
-    if (this.wheelTimer) this.wheelEvent = event;
-    const row = this.pointerRow(event);
-    if (!row) return this.cancelHover(cx);
-    const offset = this.scroll.offset().y;
-    const changed = row.key !== this.hoverKey || offset !== this.hoverOffset;
-    if (!changed && !scrolling && (this.hoverTimer || row.terminal)) return;
-    this.hoverTimer?.cancel();
-    this.hoverTimer = this.waitingRow = null;
-    // Drawing a row never waits on a subprocess. Read nearby summaries in
-    // one batch and keep the full page read for a stationary pointer.
-    if (changed) {
-      this.browsingUntil = Date.now() + 500;
-      this.hoverKey = row.key;
-      this.hoverOffset = offset;
-      cx.notify();
-      if (this.mode === "recent" && !row.terminal && !row.match && needsSnippet(this.snippets, row.key))
-        this.queueMessages(cx, 0);
+    const hit = this.pointerHit(event);
+    const key = hit?.row.key ?? null;
+    // Native row highlighting stays immediate. Keep one card in place while
+    // crossing other rows or date headings, even if another render happens.
+    if (!scrolling && key === this.hoverKey && hit?.middle === this.hoverMiddle) {
+      if (this.hoverEvent) this.hoverEvent = event;
+      return;
     }
-    if (row.terminal || this.query || scrolling || this.wheelTimer) return;
+    if (!scrolling && !hit && !this.hoverCard) return this.cancelHover(cx);
+    this.hoverTimer?.cancel();
+    this.waitingRow = null;
+    this.browsingUntil = Date.now() + 500;
+    this.hoverKey = key;
+    this.hoverMiddle = hit?.middle;
+    this.hoverEvent = event;
+    const delay = scrolling || !this.hoverCard ? GLANCE_OPEN : GLANCE_SWITCH;
     const ticket = this.generation;
-    this.hoverTimer = cx.timer.after(160, cx => this.warmRow(row, ticket, cx));
+    this.hoverTimer = cx.timer.after(delay, cx => {
+      if (!this.hoverEvent || this.closed || ticket !== this.generation) return;
+      this.hoverTimer = null;
+      // A wheel's offset can land a frame late. Recheck only the final
+      // pointer after layout, before requesting any conversation data.
+      const target = this.pointerHit(this.hoverEvent);
+      this.hoverEvent = null;
+      if (!target || this.preview || messaging()) return this.cancelHover(cx);
+      const { row, middle } = target;
+      this.hoverKey = row.key;
+      this.hoverMiddle = middle;
+      if (this.hoverCard?.key !== row.key || this.hoverCard.middle !== middle) {
+        this.hoverCard = { key: row.key, middle };
+        cx.notify();
+      }
+      if (row.terminal || this.query) return;
+      if (this.mode === "recent" && !row.match && needsSnippet(this.snippets, row.key)) this.queueMessages(cx, 0);
+      this.hoverTimer = cx.timer.after(WARM_PAGE - delay, cx => {
+        this.hoverTimer = null;
+        this.warmRow(row, ticket, cx);
+      });
+    });
   }
 
   warmRow(row, ticket, cx) {
@@ -887,7 +898,7 @@ export default class Sessions extends View {
     this.cancelHover(cx);
     this.pressed = null;
     if (this.starting) return;
-    const row = this.pointerRow(event);
+    const row = this.pointerHit(event)?.row;
     if (!row || row.terminal) return;
     if (!this.live.has(row.key)) {
       if (!this.query && row.key !== this.preview?.row.key)
@@ -1334,10 +1345,11 @@ export default class Sessions extends View {
             })))
           .child(Scrollbar.vertical("session-list").viewport_from_layout().absolute().inset_0()))
         .when(!!glance, el => {
-          const index = rows.indexOf(glance);
-          const middle = this.heights.slice(0, index).reduce((n, h) => n + h, 0) + this.heights[index] / 2;
-          return el.child(div().absolute().right(-12).top(middle - this.scroll.offset().y)
-            .child(Popup.new("sessions-glance", div().size(1)).anchor("left_center")
+          // Anchor the heading so a late or longer summary grows downwards.
+          const top = Math.max(0, Math.min(this.hoverCard.middle - 44, this.scroll.viewport_size().height - 150));
+          return el.child(div().id("session-glance-anchor").absolute().right(-12).top(top)
+            .transition("top", { duration: 70, easing: "ease-out" })
+            .child(Popup.new("sessions-glance", div().size(1)).anchor("top_left")
               .content(this.glance(t, glance))));
         })
         .when(!!this.menu, el => el.child(this.contextMenu(t))))
@@ -1503,10 +1515,10 @@ export default class Sessions extends View {
       this.observe(cx);
       this.scheduleRefresh(cx);
     }
-    if (this.hoverKey && messaging()) this.cancelHover();
+    if ((this.hoverCard || this.hoverEvent) && messaging()) this.cancelHover();
     const card = !this.expanded && this.mode === "recent" && !this.query &&
       this.delegations.card(t, cx, this.where, this.watch?.terminals || []);
-    const glance = !this.menu && !this.preview && this.hoverKey && this.rows.find(r => r.key === this.hoverKey);
+    const glance = !this.menu && !this.preview && this.hoverCard && this.rows.find(r => r.key === this.hoverCard.key);
     return v_flex().id("loopy-sessions").size_full().min_h(0).min_w(0).text_size(14).text_color(t.foreground)
       .child(this.header(t))
       .when(!this.expanded, el => el.child(this.filters(t)))
