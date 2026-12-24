@@ -22,6 +22,7 @@ const logo = (agent, t) => {
 const pad = value => String(value).padStart(2, "0");
 const GROUP_HEIGHT = 30, ROW_HEIGHT = 44, HISTORY_HEIGHT = 62, RECENT_LIMIT = 12, HISTORY_PAGE = 100;
 const GLANCE_OPEN = 90, GLANCE_SETTLE = 60, WARM_PAGE = 160;
+const WHEEL_LINE = 13, GLIDE_MS = 110;
 const sessionId = row => row.agent + "/" + row.id;
 // The hover card is a native popup that can paint above a modal. Overlay
 // instances share only their live IDs with this window's sidebar.
@@ -61,6 +62,83 @@ function grouped(items, now = new Date(), folded = new Set()) {
 }
 
 const needsSnippet = (cache, key) => !cache.has(key) || cache.get(key)?.stale;
+
+// The native list owns scrolling, clipping and hit testing. Its offset jumps
+// immediately on a wheel tick. Keep a few extra rows painted on both sides
+// so the whole list can ease into that offset without exposing a blank strip.
+class SessionScroll {
+  handle = VirtualListScrollHandle.new();
+  buffer = ROW_HEIGHT * 3;
+  travel = 0;
+  last = 0;
+  pending = 0;
+
+  measure(rows, height) {
+    this.buffer = 3 * height;
+    const heights = rows.map(row => row.group ? GROUP_HEIGHT : height);
+    this.sizes = [this.buffer, ...heights, this.buffer];
+    this.total = heights.reduce((n, h) => n + h, 0);
+    return heights;
+  }
+
+  release() { this.handle.release(); }
+  offset() { return this.handle.offset(); }
+  viewport_size() {
+    const { width, height } = this.handle.viewport_size();
+    return { width, height: Math.max(0, height - 2 * this.buffer) };
+  }
+
+  scroll_to_item(index, strategy) {
+    this.pending = 0;
+    if (index <= 0) {
+      this.last = 0;
+      return this.handle.scroll_to_item(0);
+    }
+    if (strategy === "center") return this.handle.scroll_to_item(index + 1, strategy);
+    // For top alignment include the rows hidden above the viewport.
+    let start = index + 1, left = this.buffer;
+    while (start > 0 && left > 0) left -= this.sizes[--start];
+    this.handle.scroll_to_item(start);
+  }
+
+  wheel(event, cx) {
+    const y = this.offset().y, dy = y - this.last;
+    this.last = y;
+    // Pixel input already has its own momentum. Don't animate a scrollbar
+    // drag, a programmatic jump, or a wheel tick against the end of the list.
+    const lines = event.delta_lines?.y;
+    if (!Number.isInteger(lines) || dy * lines >= 0 || Math.abs(dy) > Math.abs(lines) * WHEEL_LINE + 1) return;
+    // Bound the outstanding motion during a fast spin. GPUI interpolates
+    // from its current position when another tick changes the destination.
+    const now = Date.now();
+    const remaining = this.pending * Math.max(0, 1 - (now - (this.at ?? now)) / GLIDE_MS) ** 2;
+    this.at = now;
+    this.pending = Math.max(-this.buffer, Math.min(this.buffer, remaining + dy));
+    const step = Math.round(this.pending - remaining);
+    if (!step) return;
+    this.travel += step;
+    cx.notify();
+  }
+
+  list(rows, renderRow, press, pick, menu) {
+    const { travel, buffer } = this;
+    const list = v_virtual_list("session-list", this.sizes.length, this.sizes,
+      i => rows[i - 1]?.key ?? (i ? "session-end" : "session-start"),
+      range => Array.from({ length: range.end - range.start }, (_, n) => {
+        const row = rows[range.start + n - 1];
+        return row ? renderRow(row).line_height("20px") : div().h(buffer);
+      })).size_full().line_height(WHEEL_LINE + "px").track_scroll(this.handle)
+      .on_item_click(pick).on_item_secondary_click(menu);
+    return div().absolute().inset_0().overflow_hidden()
+      // The two offsets cancel at rest. During motion only the inner offset
+      // animates, entirely in GPUI, including the native click targets.
+      .child(div().absolute().left(0).right(0).top(travel - buffer).bottom(-travel - buffer)
+        .child(div().id("session-glide").absolute().left(0).right(0).h_full().top(-travel)
+          .transition("top", { duration: GLIDE_MS, easing: "ease-out" })
+          .on_mouse_down("left", press).child(list)))
+      .child(Scrollbar.vertical("session-list").viewport_from_layout().scroll_size(0, this.total).absolute().inset_0());
+  }
+}
 
 // Allow two extra rows on either side. Skip body hits, which already
 // have a better snippet than the conversation's most recent turn.
@@ -146,7 +224,7 @@ export default class Sessions extends View {
     this.historyPages = new Map();
     this.previewFocus = cx.focus_handle();
     this.input = InputState.new({ placeholder: "Search sessions…" });
-    this.scroll = VirtualListScrollHandle.new();
+    this.scroll = new SessionScroll();
     this.input.on("change", (_e, cx) => {
       const query = this.input.value().trim();
       if (query !== this.query) {
@@ -326,7 +404,7 @@ export default class Sessions extends View {
       const groups = snapshot(this.query, this.agent);
       this.pendingCount = groups.blocked.length + groups.done.length;
       this.rows = inboxRows(groups, this.folded);
-      this.heights = this.rows.map(r => r.group ? GROUP_HEIGHT : ROW_HEIGHT);
+      this.heights = this.scroll.measure(this.rows, ROW_HEIGHT);
       if (this.menu && !this.rows.some(row => row.key === this.menu.row.key)) this.menu = null;
       return;
     }
@@ -380,7 +458,7 @@ export default class Sessions extends View {
       }
     }
     const height = this.mode === "history" ? HISTORY_HEIGHT : ROW_HEIGHT;
-    this.heights = this.rows.map(r => r.group ? GROUP_HEIGHT : height);
+    this.heights = this.scroll.measure(this.rows, height);
   }
 
   mark(row, cx, action = "done") {
@@ -772,12 +850,12 @@ export default class Sessions extends View {
 
   // The viewport reports window pixels and the scroll handle uses logical
   // pixels. This lookup is only a hint. The native item key decides each click.
-  pointerHit(event) {
+  pointerHit(event, buffer = 0) {
     const view = this.scroll.viewport_size();
     const bounds = event.bounds, pos = event.local_position;
     if (!pos || !bounds?.height || !view.height || this.menu || this.expanded ||
         pos.x >= bounds.width - 10 || pos.y < 0 || pos.y >= bounds.height) return;
-    const y = pos.y * view.height / bounds.height;
+    const y = pos.y * (view.height + 2 * buffer) / bounds.height - buffer;
     let bottom = -this.scroll.offset().y;
     for (let i = 0; i < this.rows.length; i++) {
       bottom += this.heights[i];
@@ -803,6 +881,7 @@ export default class Sessions extends View {
 
   wheel(event, cx) {
     this.browsingUntil = Date.now() + 500;
+    this.scroll.wheel(event, cx);
     // History shows snippets even when the pointer is over a date heading.
     if (this.mode === "history") this.queueMessages(cx, GLANCE_OPEN);
     if (this.preview) return;
@@ -912,7 +991,7 @@ export default class Sessions extends View {
     this.cancelHover(cx);
     this.pressed = null;
     if (this.starting) return;
-    const row = this.pointerHit(event)?.row;
+    const row = this.pointerHit(event, this.scroll.buffer)?.row;
     if (!row || row.terminal) return;
     if (!this.live.has(row.key)) {
       if (!this.query && row.key !== this.preview?.row.key)
@@ -1337,27 +1416,20 @@ export default class Sessions extends View {
           if (!inside) this.cancelHover(cx);
         })
         .on_mouse_move((e, cx) => this.hoverRow(e, cx))
-        .on_mouse_down("left", (e, cx) => this.pressRow(e, cx))
         .on_scroll_wheel((e, cx) => this.wheel(e, cx))
         .on_mouse_up("left", (_e, cx) => this.queueMessages(cx))
         .when(!rows.length, el => el.child(div().px(10).pt(14).text_size(13).text_color(t.dim).child(empty)))
-        .when(rows.length > 0, el => el.child(div().absolute().inset_0()
-          // GPUI scales wheel lines by the list's line height. A three-line
-          // tick moves 39px. Keep text metrics and pixel scrolling independent.
-          .child(v_virtual_list("session-list", rows.length, this.heights, i => rows[i].key,
-            range => rows.slice(range.start, range.end).map(row => this.row(t, row).line_height("20px")))
-            .size_full().line_height("13px").track_scroll(this.scroll).on_item_click((key, cx) => this.pick(key, cx))
-            .on_item_secondary_click((key, _e, cx) => {
-              const index = rows.findIndex(r => r.key === key);
-              if (index < 0 || rows[index].group || this.starting) return;
-              this.cancelHover();
-              const y = this.heights.slice(0, index + 1).reduce((n, h) => n + h, 0) - this.scroll.offset().y;
-              const live = rows[index].terminal || this.live.get(key);
-              const bottom = this.scroll.viewport_size().height - (rows[index].terminal ? 40 : live ? 170 : 144);
-              this.menu = { row: rows[index], live, top: Math.max(0, Math.min(y - 5, bottom)) };
-              cx.notify();
-            })))
-          .child(Scrollbar.vertical("session-list").viewport_from_layout().absolute().inset_0()))
+        .when(rows.length > 0, el => el.child(this.scroll.list(rows, row => this.row(t, row),
+          (e, cx) => this.pressRow(e, cx), (key, cx) => this.pick(key, cx), (key, _e, cx) => {
+            const index = rows.findIndex(r => r.key === key);
+            if (index < 0 || rows[index].group || this.starting) return;
+            this.cancelHover();
+            const y = this.heights.slice(0, index + 1).reduce((n, h) => n + h, 0) - this.scroll.offset().y;
+            const live = rows[index].terminal || this.live.get(key);
+            const bottom = this.scroll.viewport_size().height - (rows[index].terminal ? 40 : live ? 170 : 144);
+            this.menu = { row: rows[index], live, top: Math.max(0, Math.min(y - 5, bottom)) };
+            cx.notify();
+          })))
         .when(!!glance, el => {
           // Anchor the heading so a late or longer summary grows downwards.
           const top = Math.max(0, Math.min(this.hoverCard.middle - 44, this.scroll.viewport_size().height - 150));

@@ -60,6 +60,8 @@ function fixture(read, storage = new Map(), prepareJump) {
       if (method === "on_item_click") pick = args[0];
       if (method === "on_item_secondary_click") right = args[0];
       if (method === "line_height" && id === "session-list") host.wheelLine = args[0];
+      if (method === "top" && id === "session-glide") host.glideTop = args[0];
+      if (method === "transition" && id === "session-glide") host.motion = args;
       if (method === "on_scroll_wheel" && id === "sessions-viewport") wheel = args[0];
       if (method === "on_mouse_move" && id === "sessions-viewport") hover = args[0];
       if (method === "on_hover" && id === "sessions-viewport") over = args[0];
@@ -69,8 +71,8 @@ function fixture(read, storage = new Map(), prepareJump) {
     } });
     return el;
   }
-  const scroll = { height: 150, offset: () => ({ y: 0 }), viewport_size: () => ({ height: scroll.height }),
-    scroll_to_item() {}, release() {} };
+  const scroll = { height: 150, offset: () => ({ y: 0 }), viewport_size: () => ({ height: scroll.height + mod.scroll.buffer * 2 }),
+    scroll_to_item(index, strategy) { host.reveal = { index, strategy }; }, release() {} };
   const state = { location: () => where, localTerminals: () => terminals.slice() };
   const signals = [];
   const readerHost = { appHome: () => "test", randomUUID: () => "test-marker",
@@ -109,6 +111,8 @@ function fixture(read, storage = new Map(), prepareJump) {
       assert.equal(keyHeight.length, n);
       assert.equal(render({ start: 0, end: n }).length, n);
       assert.ok(key(0));
+      host.sizes = Array.from(keyHeight);
+      host.keys = Array.from({ length: n }, (_, i) => key(i));
       return element().id(id);
     },
     v_flex: element, h_flex: element, div: element, image: element, svg: element,
@@ -129,12 +133,18 @@ function fixture(read, storage = new Map(), prepareJump) {
       task.cancel(); task.action(cx);
       return task.delay;
     },
-    wheel(y, offset, deferred = false) {
-      if (deferred) wheel(pointer(y), cx);
+    wheel(y, offset, deferred = false, lines) {
+      const event = pointer(y);
+      if (lines != null) event.delta_lines = { x: 0, y: lines };
+      if (deferred) wheel(event, cx);
       scroll.offset = () => ({ y: offset });
-      if (!deferred) wheel(pointer(y), cx);
+      if (!deferred) wheel(event, cx);
     },
-    press(y) { down.get("sessions-viewport")(pointer(y), cx); },
+    press(y) {
+      const event = pointer(y + mod.scroll.buffer);
+      event.bounds.height += 4 * mod.scroll.buffer;
+      down.get("session-glide")(event, cx);
+    },
     pressDetails(count) { down.get("session-details")({ click_count: count }, cx); },
     scrollTo(y) { scroll.offset = () => ({ y }); wheel({}, cx); } };
 }
@@ -297,7 +307,7 @@ test("History only fetches nearby snippets and keeps search hits and row positio
   f.scrollTo(600); f.scrollTo(1000); f.scrollTo(4550); f.expire(); await f.settle();
   assert.equal(batches().length, 2);
   assert.ok(batches()[1].length && batches()[1].every(r => +r.key >= 70 && +r.key < 78));
-  f.mod.scroll.height = 6000;
+  f.mod.scroll.handle.height = 6000;
   f.scrollTo(0); f.expire(); await f.settle();
   assert.equal(batches()[2].length, 24);
   f.mod.close();
@@ -372,7 +382,7 @@ test("History follows the pointer across dates, including a wheel offset applied
 test("moving across a History heading keeps the card stable, resting there dismisses it", async () => {
   const rows = [first, { ...second, title: "Older", updated: first.updated - 86400000 * 3 }];
   const f = fixture(req => req.op === "list" ? { rows } : { latest: {} });
-  f.mod.scroll.height = 300;
+  f.mod.scroll.handle.height = 300;
   f.paint(); f.click("sessions-history"); await f.settle(); f.paint();
   f.hover(45); f.elapse(60); f.hover(54); f.elapse(40); f.paint();
   assert.equal(f.labels.filter(s => s === first.title).length, 2);
@@ -1386,7 +1396,7 @@ test("cancellation cleanup waits for mkdir and leaves a pre-existing directory a
 test("one click previews without launching, handles a stale preview, expands and closes", async () => {
   const old = pending();
   const f = fixture(req => req.op === "preview" && req.id === first.id ? old.promise : undefined);
-  f.mod.scroll.height = 120;
+  f.mod.scroll.handle.height = 120;
   f.paint(); await f.settle(); f.paint();
   f.pick(first.key); f.pick(second.key);
   assert.equal(f.mod.preview.visible, true);
@@ -1406,7 +1416,7 @@ test("one click previews without launching, handles a stale preview, expands and
 
 test("a row above the split previews immediately without moving the list", async () => {
   const f = fixture();
-  f.mod.scroll.height = 600;
+  f.mod.scroll.handle.height = 600;
   f.paint(); await f.settle(); f.paint();
   f.pick(first.key);
   assert.equal(f.mod.preview.visible, true);
@@ -1450,7 +1460,7 @@ test("the native hover card stays behind a message dialog and returns on the nex
 test("Recent delays the first card, then follows each row immediately without reading skipped pages", async () => {
   const rows = Array.from({ length: 12 }, (_, i) => ({ ...first, id: String(i), key: String(i), title: "Row " + i }));
   const f = fixture(req => req.op === "list" ? { rows } : req.op === "latest" ? { latest: {} } : undefined);
-  f.mod.scroll.height = 600;
+  f.mod.scroll.handle.height = 600;
   f.paint(); await f.settle(); f.paint();
   const cards = () => {
     f.paint();
@@ -1556,6 +1566,61 @@ test("a three-line wheel tick moves just under one Recent row without shrinking 
   f.click("sessions-history"); await f.settle(); f.paint();
   assert.equal(parseFloat(f.host.wheelLine) * 3, distance);
   assert.deepEqual(Array.from(f.mod.heights), [30, 62, 62]);
+  f.mod.close();
+});
+
+test("wheel motion retargets in GPUI, keeps its buffer bounded and leaves pixel input alone", async () => {
+  const rows = Array.from({ length: 30 }, (_, i) => ({ ...first, id: String(i), key: String(i) }));
+  const f = fixture(req => req.op === "list" ? { rows } : undefined);
+  f.paint(); await f.settle(); f.paint();
+  const { scroll } = f.mod;
+  assert.equal(f.host.motion[0], "top");
+  assert.ok(f.host.motion[1].duration > 0 && f.host.motion[1].duration <= 125);
+  f.wheel(20, 39, false, -3); f.paint();
+  assert.equal(f.host.glideTop, -39);
+  f.elapse(25); f.wheel(20, 78, false, -3); f.paint();
+  assert.equal(f.host.glideTop, -78);
+  f.elapse(20); f.wheel(20, 39, false, 3); f.paint();
+  assert.equal(f.host.glideTop, -39);
+  f.wheel(20, 48.5); f.paint();
+  assert.equal(f.host.glideTop, -39);
+  f.wheel(20, 55, false, -0.5); f.paint();
+  assert.equal(f.host.glideTop, -39);
+  f.wheel(20, 510, false, -3); f.paint();
+  assert.equal(f.host.glideTop, -39);
+  f.elapse(130);
+  for (let i = 1; i <= 12; i++) f.wheel(20, 510 + i * 39, false, -3);
+  f.paint();
+  assert.ok(Math.abs(f.host.glideTop + 39) <= scroll.buffer);
+  f.click("sessions-history"); await f.settle(); f.paint();
+  const start = f.host.glideTop;
+  f.wheel(20, 39, false, -3); f.paint();
+  assert.equal(f.host.glideTop, start - 39);
+  f.mod.close();
+});
+
+test("buffer rows do not change native scroll range, reveal positions or clicks during motion", async () => {
+  const rows = Array.from({ length: 30 }, (_, i) => ({ ...first, id: String(i), key: String(i) }));
+  const f = fixture(req => req.op === "list" ? { rows } : undefined);
+  f.paint(); await f.settle(); f.paint();
+  const { scroll } = f.mod;
+  f.wheel(20, 39, false, -3); f.paint();
+  // The pointer is 20px into the viewport while the list is still 30px
+  // below its destination. At the destination it would hit the second row.
+  f.press(20 - 30); f.pick("0"); await f.settle(); f.paint();
+  assert.equal(f.mod.preview.row.key, "0");
+  assert.deepEqual(f.requests.filter(r => r.op === "preview").map(r => r.key), ["0"]);
+  f.click("sessions-history"); await f.settle(); f.paint();
+  const { sizes, keys } = f.host;
+  assert.equal(sizes.reduce((n, h) => n + h, 0) - scroll.handle.viewport_size().height, 30 + 30 * 62 - 150);
+  assert.deepEqual(keys.slice(1, -1), Array.from(f.mod.rows, r => r.key));
+  scroll.scroll_to_item(8);
+  assert.equal(sizes.slice(0, f.host.reveal.index).reduce((n, h) => n + h, 0), 30 + 7 * 62);
+  scroll.scroll_to_item(12, "center");
+  assert.equal(keys[f.host.reveal.index], f.mod.rows[12].key);
+  assert.equal(f.host.reveal.strategy, "center");
+  scroll.scroll_to_item(0);
+  assert.equal(f.host.reveal.index, 0);
   f.mod.close();
 });
 
