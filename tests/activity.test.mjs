@@ -75,7 +75,7 @@ function divider(zoom = 1) {
   } } };
   const paint = () => {
     f.nodes.clear();
-    grip.render({ accent: "blue" });
+    grip.render({ accent: "#66d9ef", ring: "#99947c", selected: "#75715e" });
     return f.nodes.get("sidebar-resize");
   };
   const pointer = dx => ({ position: { x: 337 * zoom + dx } });
@@ -95,10 +95,12 @@ test("the sidebar divider delays hover but highlights immediately throughout a d
   assert.equal(line().opacity, 0);
   f.hover(true);
   assert.equal(line().transition.delay, 300);
+  assert.equal(line().bg, "#99947c");
   assert.equal(line().opacity, 1);
   f.press();
   f.hover(false);
   const active = f.nodes.get("sidebar-resize-active");
+  assert.equal(active.bg, "#99947c");
   assert.equal(active.w, 4);
   assert.equal(active.opacity, 1);
   assert.equal(active.transition, undefined);

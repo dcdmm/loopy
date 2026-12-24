@@ -145,7 +145,7 @@ export class SidebarDivider {
         })
         .on_window_mouse_up("left", (e, cx) => this.move(drag, e.position.x, true, cx)))
       .child(div().id(drag ? "sidebar-resize-active" : "sidebar-resize-line").absolute().right(0).top(0).bottom(0).w(4)
-        .bg(t.accent).opacity(drag || this.hover ? 1 : 0)
+        .bg(t.ring ?? t.selected).opacity(drag || this.hover ? 1 : 0)
         .when(!drag, el => el.transition("opacity", { duration: 100, delay: this.hover ? 300 : 0, easing: "ease-out" })));
   }
 }
