@@ -83,6 +83,8 @@ class AgyStoreTests(unittest.TestCase):
         self.assertEqual(result["cwd"], "/workspace/sub dir")
         self.assertEqual(result["messages"], [{"role": "user", "text": "第一个\n 问题"}])
         full = agy.read(self.path, full=True)
+        self.assertEqual(agy.read(self.path, full=True, consume=list), full)
+        self.assertEqual(agy.read(self.path, full=True, latest="reply")["messages"], full["messages"][-1:])
         self.assertEqual(full["messages"], result["messages"] + [
             {"role": "assistant", "text": reply},
             {"role": "user", "text": "第二个问题"},

@@ -91,11 +91,11 @@ _TOOL_HEADER = re.compile(
     rb'exec_command_end|CommandExecution)"')
 
 
-def _lines(fp, size, metadata=False, *, delegation=False):
+def _lines(fp, size, metadata=False, *, delegation=False, whole=False):
     # Seek past the middle of oversized logs and discard the partial first
     # line of the tail. Never feed partial JSON to the message reader.
-    ranges = [(0, min(size, HEAD if metadata else SCAN))]
-    if not metadata and size > SCAN:
+    ranges = [(0, size if whole else min(size, HEAD if metadata else SCAN))]
+    if not metadata and not whole and size > SCAN:
         ranges = [(0, HEAD), (size - SCAN + HEAD, size)]
     for start, end in ranges:
         fp.seek(start)
@@ -216,7 +216,7 @@ def _message(agent, row, events=False, *, delegation=False):
         if agent == "claude" and role != kind:
             return
         content = body.get("content")
-        if delegation and role == "assistant":
+        if role == "assistant":
             # Clear any earlier progress even if the abort itself has no text.
             # Older transcripts omit stop reasons, but still tag tool calls.
             stop = body.get("stopReason") if agent == "pi" else body.get("stop_reason")
@@ -224,7 +224,7 @@ def _message(agent, row, events=False, *, delegation=False):
                 isinstance(p, dict) and p.get("type") in ("toolCall", "tool_use", "server_tool_use")
                 for p in content)
             if tool_call or stop not in (None, "stop", "end_turn", "stop_sequence"):
-                return {"role": "assistant", "text": ""}
+                return {"role": "assistant", "text": ""} if delegation else None
         text = _text(content)
     if role == "user":
         if delegation and text.startswith(("[Request interrupted by user", "<turn_aborted>")):
@@ -274,11 +274,11 @@ def _metadata(agent, fp, size):
         return sid, cwd, fallback, False
 
 
-def _turns(fp, size, agent, events, query, latest=False, *, delegation=False):
+def _turns(fp, size, agent, events, query, latest=False, *, delegation=False, whole=False):
     # Skip tool-heavy records before decoding. Escaped/non-ASCII strings
     # still need JSON decoding for exact Unicode casefold matching.
     token = query.encode()
-    lines = _tail_lines(fp, size) if latest else _lines(fp, size, delegation=delegation)
+    lines = _tail_lines(fp, size) if latest else _lines(fp, size, delegation=delegation, whole=whole)
     for raw in lines:
         if raw is None:
             yield {"role": "user", "text": ""}
@@ -426,7 +426,7 @@ class SearchCache:
         return _match(BytesIO(data), len(data), agent, events, query)
 
 
-def _scan(agent, path, full, query="", latest=False, *, delegation=False, cache=None):
+def _scan(agent, path, full, query="", latest=False, *, delegation=False, cache=None, consume=None):
     if agent not in STORES or path.suffix != ".jsonl" or not _safe_parents(path):
         return
     info = path.lstat()
@@ -454,8 +454,14 @@ def _scan(agent, path, full, query="", latest=False, *, delegation=False, cache=
             if query:
                 return cache.search_large(agent, path, fp, opened, item, events, query)
             return cache.capture(agent, path, fp, opened, item, events)
+        if consume:
+            # Only a deliberate read of one session may visit its entire file.
+            # Stream it through the consumer without retaining the transcript.
+            item["messages"] = consume(_turns(fp, size, agent, events, "", whole=True))
+            return item
         if latest:
-            last = next(_turns(fp, size, agent, events, "", latest=True), None)
+            turns = _turns(fp, size, agent, events, "", latest=True)
+            last = next((m for m in turns if latest != "reply" or m["role"] == "assistant"), None)
             item["messages"] = [last] if last else []
             return item
         if not full:
@@ -476,9 +482,9 @@ def _scan(agent, path, full, query="", latest=False, *, delegation=False, cache=
         return item
 
 
-def read(agent: str, path: Path, *, full: bool = False, latest: bool = False, delegation=False):
+def read(agent: str, path: Path, *, full: bool = False, latest=False, delegation=False, consume=None):
     try:
-        return _scan(agent, path, full, latest=latest, delegation=delegation)
+        return _scan(agent, path, full, latest=latest, delegation=delegation, consume=consume)
     except (OSError, ValueError, OverflowError):
         return None
 

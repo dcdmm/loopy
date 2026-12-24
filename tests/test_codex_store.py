@@ -97,6 +97,8 @@ class CodexStore(unittest.TestCase):
         ])
         db.commit()
         result = store.read(item, True)
+        self.assertEqual(store.read(item, True, consume=list), result)
+        self.assertEqual(store.read(item, True, latest="reply")["messages"], [{"role": "assistant", "text": "reply"}])
         self.assertEqual([(m["role"], m["text"]) for m in result["messages"]],
                          [("user", "first"), ("user", "补充"), ("assistant", "reply"), ("user", "next")])
         self.assertNotIn("_db", result)
@@ -110,6 +112,7 @@ class CodexStore(unittest.TestCase):
         db.commit()
         messages = store.read(item, True)["messages"]
         self.assertEqual(len(messages), 4096)
+        self.assertEqual(store.read(item, True, consume=lambda it: next(it))["messages"]["text"], "0")
         self.assertEqual((messages[0]["text"], messages[-1]["text"]), ("3", "4098"))
 
     def test_codex_home_and_live_wal_use_committed_rows_only(self):

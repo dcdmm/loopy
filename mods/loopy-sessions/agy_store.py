@@ -87,37 +87,38 @@ def _workspace(blob):
     return path
 
 
-def _messages(db, full, latest=False, *, delegation=False):
+def _turns(db, full, latest=False, *, delegation=False, whole=False):
     # Only explicit user input (19.2) and visible planner text (20.1).
     # Never pull tool results, thoughts, signatures or context into search.
     # A NULL payload marks the position of an oversized user step.
     query = """SELECT step_type, CASE WHEN length(step_payload) <= ?1 THEN step_payload END FROM steps
                WHERE step_type IN (14, ?2) AND typeof(step_payload) = 'blob'
                AND (length(step_payload) <= ?1 OR (?3 AND step_type=14)) ORDER BY idx"""
-    query += " DESC LIMIT 4096" if full else " LIMIT 8"
+    if not whole:
+        query += " DESC LIMIT 4096" if full else " LIMIT 8"
     left = 16 * 1024 * 1024
-    messages = []
     for kind, payload in db.execute(query, (_MAX_STEP, 15 if full else 14, delegation)):
         if payload is None:
-            messages.append({"role": "user", "text": ""})
+            yield {"role": "user", "text": ""}
             continue
         left -= len(payload)
-        if left < 0:
+        if not whole and left < 0:
             break
         user = kind == 14
+        if latest == "reply" and user:
+            continue
         try:
             body = _field(payload, 19 if user else 20)
             text = _field(body, 2 if user else 1).decode("utf-8").strip()
         except ValueError:
             text = ""
         if text or (delegation and user):
-            messages.append({"role": "user" if user else "assistant", "text": text})
+            yield {"role": "user" if user else "assistant", "text": text}
             if not full or latest:
                 break
-    return messages[::-1]
 
 
-def read(path: Path, *, full: bool = False, latest: bool = False, delegation=False):
+def read(path: Path, *, full: bool = False, latest=False, delegation=False, consume=None):
     """Use checkpointed data only. SQLite must never create a WAL or SHM file."""
     try:
         if not _DATABASE.fullmatch(path.name) or not _regular(path, stat.S_ISREG):
@@ -142,11 +143,14 @@ def read(path: Path, *, full: bool = False, latest: bool = False, delegation=Fal
             cwd = _workspace(meta[0]) if meta else None
             if not cwd:
                 return None
-            first = _messages(db, False)
+            first = list(_turns(db, False))
             if not first:
                 return None
             title = " ".join(first[0]["text"][:1024].split())[:160]
-            return {"id": path.stem, "cwd": cwd, "title": title,
-                    "messages": _messages(db, True, latest, delegation=delegation) if full or latest else first}
+            messages = first
+            if full or latest:
+                turns = _turns(db, True, latest, delegation=delegation, whole=bool(consume))
+                messages = consume(turns) if consume else list(turns)[::-1]
+            return {"id": path.stem, "cwd": cwd, "title": title, "messages": messages}
     except (OSError, ValueError, sqlite3.Error):
         return None

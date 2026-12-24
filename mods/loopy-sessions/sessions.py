@@ -29,16 +29,13 @@ from pathlib import Path
 
 import json_store
 import latest
+import transcript
+from transcript import clean
 
 AGENTS = ("codex", "claude", "pi", "agy")
 PAGE = 100
-TURNS = 10
-CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
+TURNS = transcript.PAGE
 INVALID = (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError)
-
-
-def clean(text):
-    return CONTROL.sub("", text).strip()
 
 
 def local(path):
@@ -230,23 +227,23 @@ def snippets(req, home, index=None):
     return latest.batch(req, home, resolve, read, local, clean, index=index)
 
 
-def read(agent, path, sql, full=False, *, latest=False, delegation=False):
+def read(agent, path, sql, full=False, *, latest=False, delegation=False, consume=None):
     if sql:
         if not full:
             return sql
         import codex_store
-        item = codex_store.read(sql, full=True, latest=latest, delegation=delegation)
+        item = codex_store.read(sql, full=True, latest=latest, delegation=delegation, consume=consume)
         if item and item.get("messages"):
             return item
-        legacy = json_store.read(agent, path, full=True, latest=latest, delegation=delegation) if path else None
+        legacy = json_store.read(agent, path, full=True, latest=latest, delegation=delegation, consume=consume) if path else None
         if legacy and legacy["id"] == sql["id"]:
             return {**sql, "messages": legacy["messages"]}
         # An index-only thread has a first prompt, but no verified last turn.
-        return None if latest else codex_store.read(sql)
+        return None if latest or consume else codex_store.read(sql)
     if agent == "agy":
         import agy_store
-        return agy_store.read(path, full=full, latest=latest, delegation=delegation)
-    return json_store.read(agent, path, full=full, latest=latest, delegation=delegation)
+        return agy_store.read(path, full=full, latest=latest, delegation=delegation, consume=consume)
+    return json_store.read(agent, path, full=full, latest=latest, delegation=delegation, consume=consume)
 
 
 def snippet(agent, path, sql, needle):
@@ -395,47 +392,6 @@ def _scan(req, home, cache, index, interrupted):
     return result
 
 
-def preview(item, req):
-    messages = [m for m in item.get("messages", []) if m.get("role") in ("assistant", "user")
-                and isinstance(m.get("text"), str) and m["text"].strip()]
-    total = len(messages)
-    quote = req.get("quote")
-    if quote == "latest":
-        # The newest item can be an unanswered prompt. Only a visible
-        # assistant reply is eligible, never the one-line list summary.
-        for i in range(total - 1, -1, -1):
-            if messages[i]["role"] == "assistant":
-                text = clean(messages[i]["text"].replace("\r\n", "\n"))
-                if not text:
-                    continue
-                if len(text) > 12000:
-                    return {"error": "Latest reply exceeds 12,000 characters. Select a shorter excerpt."}
-                return {"start": i, "messages": [{"role": "assistant", "text": text}]}
-        return {"error": "No assistant reply in this session yet."}
-    first = req.get("start")
-    query = req.get("query", "").casefold()
-    if first is None:
-        hit = next((i for i, m in enumerate(messages) if query and query in m["text"].casefold()), None)
-        first = max(0, total - TURNS) if hit is None else max(0, hit - 1)
-    first = min(max(0, int(first)), max(total - 1, 0))
-    turns = []
-    for msg in messages[first:first + TURNS]:
-        text = clean(msg["text"].replace("\r\n", "\n"))
-        # Only an explicit selection page can carry complete messages.
-        # Never pass a shortened hover preview off as the original.
-        if quote == "select" and text and len(text) <= 12000:
-            turns.append({"role": msg["role"], "text": text})
-            continue
-        if len(text) > 3200:
-            match = text.casefold().find(query) if query else 0
-            pos = max(0, match - 240)
-            text = ("…" if pos else "") + text[pos:pos + 3200] + ("…" if len(text) > pos + 3200 else "")
-        turns.append({"role": msg["role"], "text": text, **({"unavailable": True} if quote == "select" else {})})
-    return {"messages": turns, "start": first, "total": total,
-            "earlier": max(0, first - TURNS) if first else None,
-            "later": first + TURNS if first + TURNS < total else None}
-
-
 def wait_for_click(gate):
     # Only an empty signal in Herdr's own data directory. A hover that
     # doesn't become a click expires without looking up any processes.
@@ -488,11 +444,24 @@ def request(req, home, *, index=None):
     for _, key, _, path, sql in entries:
         if key != req.get("key"):
             continue
-        item = read(agent, path, sql, mode == "preview")
+        quote = req.get("quote")
+        consume = latest = None
+        if mode == "preview":
+            if quote == "latest" and (sql or agent == "agy" or path.stat().st_size > 65536):
+                latest = "reply"
+            elif quote in ("source", "pair"):
+                consume = lambda rows: transcript.source(rows, req)
+            elif quote == "select" or req.get("query"):
+                consume = lambda rows: transcript.page(rows, req)
+        item = read(agent, path, sql, mode == "preview", consume=consume, latest=latest)
         if not item or item.get("id") != req.get("id") or local(item.get("cwd")) != req.get("cwd"):
             break
         if mode == "preview":
-            return preview(item, req)
+            if consume:
+                return item["messages"]
+            if quote == "latest":
+                return transcript.latest_reply(item["messages"], from_end=bool(latest))
+            return transcript.page(item["messages"], req)
         from live_sessions import locate
         cwd, sid = local(item["cwd"]), item["id"]
         if not cwd or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}", sid):

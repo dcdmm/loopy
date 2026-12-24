@@ -59,12 +59,13 @@ class SessionRequests(unittest.TestCase):
         path = self.home / ".claude/projects/example" / f"{sid(2)}.jsonl"
         meta = {"sessionId": sid(2), "cwd": str(self.sub)}
         return write(path, {**meta, "type": "user", "message": {"role": "user", "content": "  修复\n  界面  "}},
+                     {**meta, "type": "assistant", "message": {"role": "assistant", "stop_reason": "tool_use",
+                        "content": [{"type": "text", "text": "checking now"}, {"type": "tool_use", "name": "hidden-tool"}]}},
+                     {**meta, "type": "user", "message": {"role": "user", "content": [
+                         {"type": "tool_result", "content": "secret result"}]}},
                      {**meta, "type": "assistant", "message": {"role": "assistant", "content": [
                          {"type": "thinking", "text": "private-thought"},
-                         {"type": "text", "text": "Answer Straße 标签"},
-                         {"type": "tool_use", "name": "hidden-tool"}]}},
-                     {**meta, "type": "user", "message": {"role": "user", "content": [
-                         {"type": "tool_result", "content": "secret result"}]}})
+                         {"type": "text", "text": "Answer Straße 标签"}]}})
 
     def request(self, op="list", **kw):
         with patch.object(sys, "path", [str(MOD), *sys.path]):
@@ -524,7 +525,9 @@ class SessionRequests(unittest.TestCase):
         self.assertNotIn("最后一行", self.request("preview", **row)["messages"][1]["text"])
         self.assertEqual(self.request("preview", **row, quote="select")["messages"][1]["text"], text)
         newest = self.request("preview", **row, quote="latest")
-        self.assertEqual(newest, {"start": 1, "messages": [{"role": "assistant", "text": text}]})
+        self.assertEqual(newest["start"], 1)
+        self.assertEqual(newest["messages"], [{"role": "assistant", "text": text}])
+        self.assertEqual(self.request("preview", **row, quote="source", start=1, anchor=newest["anchor"])["text"], text)
         self.assertIn("error", self.request("preview", **dict(row, id=sid(42)), quote="latest"))
         self.pi(texts=["ask", "x" * 12001])
         self.assertIn("error", self.request("preview", **row, quote="latest"))
@@ -537,6 +540,55 @@ class SessionRequests(unittest.TestCase):
         row = ref(self.request()["rows"][0])
         result = self.request("preview", **row, quote="latest")
         self.assertEqual(result["messages"], [{"role": "assistant", "text": "Answer Straße 标签"}])
+
+    def test_search_opens_old_hit_and_links_full_original_across_pages(self):
+        texts = [f"msg {i}" for i in range(1100)]
+        texts[17] = "ß" * 2000 + "定位" + "记" * 3100
+        self.pi(texts=texts)
+        row = ref(self.request(query="定位")["rows"][0])
+        page = self.request("preview", **row, quote="select", query="定位")
+        self.assertEqual((page["start"], page["total"]), (16, 1100))
+        msg = page["messages"][1]
+        self.assertEqual(msg["match"], 2000)
+        self.assertIn("定位", msg["snippet"])
+        self.assertEqual(msg["text"], texts[17])
+        key = dict(**row, start=17, anchor=msg["anchor"])
+        self.assertEqual(self.request("preview", **key, quote="source")["text"], texts[17])
+        pair = self.request("preview", **key, quote="pair")
+        self.assertEqual([m["text"] for m in pair["messages"]], texts[16:18])
+        self.pi(texts=["moved", *texts])
+        self.assertIn("error", self.request("preview", **key, quote="source"))
+        self.assertIn("error", self.request("preview", **key, quote="pair"))
+
+    def test_large_reply_can_be_opened_in_slices_but_never_quoted_as_a_snippet(self):
+        text = "start " + "好" * 67000 + " end"
+        self.pi(texts=["prompt", text])
+        row = ref(self.request()["rows"][0])
+        msg = self.request("preview", **row, quote="select", query="end")["messages"][1]
+        self.assertTrue(msg["unavailable"])
+        self.assertIn("end", msg["text"])
+        args = dict(**row, quote="source", start=1, anchor=msg["anchor"])
+        a = self.request("preview", **args)
+        b = self.request("preview", **args, offset=len(a["text"]))
+        self.assertEqual(a["text"] + b["text"], text)
+        self.assertIn("end", self.request("preview", **args, match=msg["match"])["text"])
+
+    def test_latest_reads_backwards_and_excludes_in_progress_tool_turns(self):
+        for agent in ("pi", "claude"):
+            path = self.pi() if agent == "pi" else self.claude()
+            row = ref(self.request(agent=agent)["rows"][0])
+            with path.open("a", encoding="utf-8") as stream:
+                for role, content in (("user", "x" * 100000), ("assistant", [{"type": "text", "text": "checking"},
+                                       {"type": "tool_use" if agent == "claude" else "toolCall"}])):
+                    stream.write("\n" + json.dumps({"type": "message" if agent == "pi" else role,
+                                                    "message": {"role": role, "content": content}}))
+            with patch.object(sessions.json_store, "_tail_lines", wraps=sessions.json_store._tail_lines) as tail:
+                result = self.request("preview", **row, quote="latest")
+                tail.assert_called_once()
+            self.assertIsNone(result["start"])
+            text = "答复" if agent == "pi" else "Answer Straße 标签"
+            self.assertEqual(result["messages"][0]["text"], text)
+            self.assertEqual(self.request("preview", **row, quote="source", anchor=result["anchor"])["text"], text)
 
     def test_indexed_preview_uses_current_content_and_the_same_page_and_identity_checks(self):
         path = self.pi(texts=[f"turn {i}" for i in range(30)])
