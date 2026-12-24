@@ -70,6 +70,7 @@ function fixture(read, storage = new Map(), prepareJump) {
       if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
       if (method === "on_mouse_down" && args[0] === "left") down.set(id, args[1]);
       if (method === "on_size_change") sizes.set(id, args[0]);
+      if (method === "px" && id === "sessions-recent") host.tabPadding = args[0];
       if (method === "on_window_mouse_move") moves.set(id, args[0]);
       if (method === "on_window_mouse_up") releases.set(id, args[1]);
       return el;
@@ -158,7 +159,7 @@ function fixture(read, storage = new Map(), prepareJump) {
       down.get("session-glide")(event, cx);
     },
     pressDetails(count) { down.get("session-details")({ click_count: count }, cx); },
-    sizeBody(height) { sizes.get("session-body")({ height }, cx); paint(); },
+    sizeBody(height, width = 300) { sizes.get("session-body")({ height, width }, cx); paint(); },
     grip(y, count = 1) { down.get("session-split")({ position: { y }, click_count: count }, cx); paint(); },
     drag(y, pressed_button = "left") { moves.get("session-split")({ position: { y }, pressed_button }, cx); paint(); },
     drop(y) { releases.get("session-split")({ position: { y } }, cx); paint(); },
@@ -168,6 +169,19 @@ function fixture(read, storage = new Map(), prepareJump) {
 
 const report = (address, status, app = "codex-cli", space = "app") => ({
   address, status, app, space, space_name: space, title: "Task " + address, seq: 4, since: Date.now() - 125000,
+});
+
+test("narrowing Sessions at high zoom leaves the filters accessible without reloading", async () => {
+  const f = fixture();
+  f.host.zoom = 2;
+  f.paint(); await f.settle(); f.paint();
+  f.requests.length = 0;
+  f.sizeBody(900, 468);
+  assert.equal(f.host.tabPadding, 1);
+  for (const tab of ["recent", "history", "inbox", "filter"]) assert.ok(f.nodes.has("sessions-" + tab));
+  f.sizeBody(900, 588);
+  assert.equal(f.host.tabPadding, 3);
+  assert.deepEqual(f.requests, []);
 });
 
 test("Inbox groups live local agents across projects without loading history, snippets or process identities", async () => {

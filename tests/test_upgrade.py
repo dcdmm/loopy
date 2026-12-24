@@ -64,16 +64,11 @@ class UpgradeTests(HerdrProfile):
         self.record.unlink()
         layout = self.app / "layouts/loopy.json"
         # Reproduce the old four-tool layout, pane veil and compact link_handlers array.
-        current = layout.read_text(encoding="utf-8").replace('"veil": 0,', '"veil": 0.2,')
-        start = current.index('            {\n              "id": "sessions",')
-        end = current.index('            {\n              "id": "files",', start)
-        current = current[:start] + current[end:]
-        start = current.index('        {\n          "id": "session-names",')
-        end = current.index('        {\n          "id": "search-keys",', start)
-        current = current[:start] + current[end:]
-        start = current.index('    "loopy_scroll":')
-        end = current.index('    "pane_gaps":', start)
-        layout.write_text(current[:start] + current[end:], encoding="utf-8")
+        data = self.four_tool_layout()
+        del data["options"]["loopy_scroll"]
+        old = json.dumps(data, ensure_ascii=False, indent=2).replace('"veil": 0,', '"veil": 0.2,')
+        old = old.replace('"link_handlers": [\n    "project-search"\n  ]', '"link_handlers": ["project-search"]')
+        layout.write_text(old + "\n", encoding="utf-8")
         return layout
 
     def test_scroll_upgrade_keeps_global_speed_and_existing_layout_options(self):

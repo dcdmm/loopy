@@ -33,7 +33,9 @@ test("Loopy replaces built-in Changes with Git, keeps Search connected and leave
   assert.equal(byID.get("panel-body").active, "projects");
   const { show } = byID.get("search-keys").content.props;
   assert.equal(show.panel, "sidebar");
-  assert.ok(byID.get(show.panel).children.includes(byID.get(show.stack)));
+  const content = byID.get("sidebar-content");
+  assert.ok(byID.get(show.panel).children.includes(content));
+  assert.ok(content.children.includes(byID.get(show.stack)));
   const search = byID.get(show.stack).children.find(n => n.id === show.child);
   assert.equal(search.content.mod, "project-search");
   assert.deepEqual(search.content.props.back, { stack: "panel-body", child: "files" });

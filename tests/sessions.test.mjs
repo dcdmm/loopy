@@ -39,6 +39,19 @@ test("reported status takes priority, an inferred Codex title also needs an exac
   assert.equal(f.liveRows([{ ...row, cwd: "c:/project/sub" }], terminals, link, true).size, 0);
 });
 
+test("the sidebar divider keeps the current session location and visibility checks", () => {
+  const f = fixture();
+  const previous = f.location();
+  assert.ok(previous);
+  f.side.children = [{ id: "sidebar-content", children: [f.body] }, { id: "sidebar-divider" }];
+  assert.deepEqual(f.location(), previous);
+  f.body.active = "files";
+  assert.equal(f.location(), null);
+  f.body.active = "sessions";
+  f.side.hidden = true;
+  assert.equal(f.location(), null);
+});
+
 test("hidden, unrelated and remote panels never start the local session reader", async () => {
   const f = fixture();
   f.body.active = "projects";

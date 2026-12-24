@@ -8,7 +8,7 @@ const source = name => new URL("../mods/" + name + ".js", import.meta.url);
 function fixture() {
   const layout = JSON.parse(readFileSync(new URL("../layouts/loopy.json", import.meta.url)));
   const [, side, work] = layout.children;
-  const body = side.children.find(n => n.type === "stack");
+  const body = side.children.find(n => n.id === "sidebar-content").children.find(n => n.type === "stack");
   const search = work.children.find(n => n.id === "search-keys").content.props.show;
   const saved = new Map(), shared = new Map(), nodes = new Map(), log = [], agents = [];
   const space = { id: "one", active: true }, settings = { wsl: "Ubuntu-22.04" };
@@ -21,6 +21,7 @@ function fixture() {
       if (method === "child") node.children.push(value);
       else if (method === "children") node.children.push(...value);
       else if (method === "on_mouse_down") node[value] = args[1];
+      else if (method === "on_window_mouse_up" || method === "transition") node[method] = args[1];
       else if (method !== "when") node[method] = value;
       return el;
     } });
@@ -34,6 +35,10 @@ function fixture() {
     localStorage: { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) },
     run(name, args) {
       log.push(name);
+      if (name === "layout.resize") {
+        assert.equal(args.id, side.id);
+        side.size.px = args.px;
+      }
       if (name === "layout.select") {
         assert.equal(args.stack, body.id);
         assert.ok(body.children.some(n => n.id === args.child));
@@ -49,7 +54,7 @@ function fixture() {
     nextCommand: () => new Promise(() => {}),
   };
   const searchKeys = view(source("project-search/main"), host);
-  const api = functionsFrom(source("loopy-projects/activity"), host, ["ActivityBar", "listenForActions", "takeAction"]);
+  const api = functionsFrom(source("loopy-projects/activity"), host, ["ActivityBar", "SidebarDivider", "listenForActions", "takeAction"]);
   let rail = new api.ActivityBar();
   const paint = () => { nodes.clear(); rail.render({}); };
   paint();
@@ -59,6 +64,114 @@ function fixture() {
     restart() { rail = new api.ActivityBar(); paint(); },
   };
 }
+
+function divider(zoom = 1) {
+  const f = fixture(), grip = new f.SidebarDivider(), frames = new Set();
+  f.settings.zoom = zoom;
+  const cx = { notify() {}, stop_propagation() {}, timer: { after(ms, fire) {
+    assert.ok(ms > 0 && ms <= 16);
+    frames.add(fire);
+    return { cancel() { frames.delete(fire); } };
+  } } };
+  const paint = () => {
+    f.nodes.clear();
+    grip.render({ accent: "blue" });
+    return f.nodes.get("sidebar-resize");
+  };
+  const pointer = dx => ({ position: { x: 337 * zoom + dx } });
+  return { ...f, grip, frames, paint,
+    hover(over) { paint().on_hover(over, cx); paint(); },
+    press(click_count = 1) { paint().left({ ...pointer(0), click_count }, cx); paint(); },
+    move(dx, pressed_button = "left") { paint().on_window_mouse_move({ ...pointer(dx), pressed_button }, cx); },
+    drop(dx) { paint().on_window_mouse_up(pointer(dx), cx); },
+    tick() { for (const fire of [...frames]) { frames.delete(fire); fire(); } },
+  };
+}
+
+test("the sidebar divider delays hover but highlights immediately throughout a drag", () => {
+  const f = divider();
+  const line = () => f.nodes.get("sidebar-resize-line");
+  f.paint();
+  assert.equal(line().opacity, 0);
+  f.hover(true);
+  assert.equal(line().transition.delay, 300);
+  assert.equal(line().opacity, 1);
+  f.press();
+  f.hover(false);
+  const active = f.nodes.get("sidebar-resize-active");
+  assert.equal(active.w, 4);
+  assert.equal(active.opacity, 1);
+  assert.equal(active.transition, undefined);
+  f.drop(0);
+  assert.equal(f.paint().on_window_mouse_move, undefined);
+  assert.equal(line().opacity, 0);
+  assert.deepEqual(f.log, []);
+});
+
+test("sidebar resizing coalesces movement, accounts for zoom and flushes the final pointer position", () => {
+  for (const zoom of [0.8, 1, 1.5, 2]) {
+    const f = divider(zoom);
+    f.press();
+    for (let x = 1; x <= 120; x++) f.move(x * zoom);
+    assert.equal(f.frames.size, 1);
+    assert.deepEqual(f.log, []);
+    f.tick();
+    assert.equal(f.side.size.px, 420);
+    f.move(120 * zoom);
+    assert.equal(f.frames.size, 0);
+    f.move(1000);
+    f.tick();
+    assert.equal(f.side.size.px, f.side.max);
+    f.move(0);
+    f.drop(-180);
+    assert.equal(f.frames.size, 0);
+    assert.equal(f.side.size.px, f.side.min);
+    f.press(2);
+    f.drop(0);
+    f.press(2);
+    f.drop(0);
+    assert.equal(f.side.size.px, 300);
+    assert.deepEqual(f.log, Array(4).fill("layout.resize"));
+  }
+});
+
+test("a quick second grab at the minimum still drags instead of resetting", () => {
+  const f = divider();
+  f.side.size.px = f.side.min;
+  f.press(2);
+  f.move(1);
+  f.tick();
+  assert.equal(f.side.size.px, f.side.min);
+  f.move(31);
+  f.tick();
+  assert.equal(f.side.size.px, f.side.min + 31);
+  f.drop(55);
+  assert.equal(f.side.size.px, f.side.min + 55);
+});
+
+test("a lost release uses the last held position and closing the sidebar discards pending moves", () => {
+  const f = divider();
+  f.press();
+  f.move(35);
+  f.move(800, null);
+  assert.equal(f.side.size.px, 335);
+  assert.equal(f.paint().on_window_mouse_up, undefined);
+  f.press();
+  f.move(-55);
+  f.side.hidden = true;
+  f.tick();
+  f.grip.close();
+  f.press(2);
+  f.side.hidden = false;
+  f.press();
+  f.move(20);
+  const [stale] = f.frames;
+  f.grip.close();
+  assert.equal(f.frames.size, 0);
+  f.press();
+  stale();
+  assert.deepEqual(f.log, ["layout.resize"]);
+});
 
 test("the only gear opens editable Files settings on first click and native settings on right click", () => {
   const f = fixture();

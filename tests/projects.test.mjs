@@ -40,7 +40,14 @@ test("the 40px activity bar stays outside the collapsible sidebar and the termin
   assert.deepEqual(layout.children.map(n => n.id), ["activity", "sidebar", "work"]);
   assert.deepEqual([rail.min, rail.size.px, rail.max], [40, 40, 40]);
   assert.deepEqual(rail.content, { mod: "loopy-projects", props: { activity: true } });
-  const [header, body] = sidebar.children;
+  const [content, divider] = sidebar.children;
+  assert.equal(layout.resizable, false);
+  assert.equal(sidebar.type, "row");
+  assert.equal(sidebar.resizable, false);
+  assert.deepEqual([sidebar.min, sidebar.size.px, sidebar.max], [240, 300, 640]);
+  assert.deepEqual([divider.min, divider.size.px, divider.max], [6, 6, 6]);
+  assert.deepEqual(divider.content, { mod: "loopy-projects", props: { sidebarDivider: true } });
+  const [header, body] = content.children;
   assert.deepEqual(header.content, { mod: "loopy-projects", props: { paletteHeader: true } });
   assert.equal(header.size.px, work.children.find(n => n.id === "tabs").size.px);
   assert.equal(header.size.px, 46);

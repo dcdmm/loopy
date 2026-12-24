@@ -22,6 +22,18 @@ class HerdrProfile(unittest.TestCase):
         (self.app / "layouts").mkdir()
         (self.app / "keys.json").write_text("{}")
 
+    def four_tool_layout(self):
+        old = json.loads((installer.ROOT / "layouts/loopy.json").read_bytes())
+        old.pop("resizable")
+        sidebar = next(n for n in old["children"] if n["id"] == "sidebar")
+        sidebar["children"] = next(n for n in sidebar["children"] if n["id"] == "sidebar-content")["children"]
+        sidebar.update(type="column", min=260)
+        body = next(n for n in sidebar["children"] if n["id"] == "panel-body")
+        body["children"] = [n for n in body["children"] if n["id"] != "sessions"]
+        work = next(n for n in old["children"] if n["id"] == "work")
+        work["children"] = [n for n in work["children"] if n["id"] != "session-names"]
+        return old
+
 
 class FilesSettingsTests(HerdrProfile):
     def setUp(self):
@@ -96,13 +108,7 @@ class FilesSettingsTests(HerdrProfile):
 class SessionsInstallTests(HerdrProfile):
     def test_upgrade_adds_history_to_an_existing_layout_without_replacing_preferences(self):
         layout = "layouts/loopy.json"
-        old = json.loads((installer.ROOT / layout).read_bytes())
-        sidebar = next(n for n in old["children"] if n["id"] == "sidebar")
-        body = next(n for n in sidebar["children"] if n["id"] == "panel-body")
-        body["children"] = [n for n in body["children"] if n["id"] != "sessions"]
-        work = next(n for n in old["children"] if n["id"] == "work")
-        work["children"] = [n for n in work["children"] if n["id"] != "session-names"]
-        original = json.dumps(old).encode()
+        original = json.dumps(self.four_tool_layout()).encode()
         bundle = installer.bundle
 
         def previous():
@@ -114,7 +120,9 @@ class SessionsInstallTests(HerdrProfile):
 
         with patch.object(installer, "bundle", previous):
             installer.install(self.app)
+        (self.app / "layouts/.state").mkdir(exist_ok=True)
         settings = {"settings.json": b'{"wsl":"Ubuntu"}', "keys.json": b'{"global":{}}',
+                    "layouts/.state/loopy.json": b'{"nodes":{"sidebar":{"size":{"px":351}}}}',
                     "loopy/settings.json": b'{"files.exclude":{"**/out":false}}'}
         for path, content in settings.items():
             (self.app / path).write_bytes(content)

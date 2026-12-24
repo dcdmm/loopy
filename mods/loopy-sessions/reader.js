@@ -16,7 +16,8 @@ export function environment() {
 
 export function location() {
   const side = layout()?.children?.find(n => n.id === "sidebar");
-  if (!side || side.hidden || side.children?.find(n => n.id === "panel-body")?.active !== "sessions") return null;
+  const content = side?.children?.find(n => n.id === "sidebar-content") ?? side;
+  if (!side || side.hidden || content.children?.find(n => n.id === "panel-body")?.active !== "sessions") return null;
   const space = spaces().find(s => s.active);
   const focus = focused();
   if (space?.machine || focus?.terminal?.includes("/")) return { remote: true, key: "remote" };

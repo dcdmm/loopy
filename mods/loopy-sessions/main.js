@@ -1382,7 +1382,7 @@ export default class Sessions extends View {
   filters(t) {
     const tab = (mode, label) => {
       const selected = this.mode === mode;
-      return h_flex().id("sessions-" + mode).h(31).px(3).gap(5).items_center().cursor_pointer()
+      return h_flex().id("sessions-" + mode).h(31).px(this.narrow ? 1 : 3).gap(5).items_center().cursor_pointer()
         .text_size(13).text_color(selected ? t.foreground : t.muted)
         .hover(s => s.text_color(t.foreground))
         .when(selected, el => el.font_semibold().border_b(2).border_color(t.accent))
@@ -1408,7 +1408,7 @@ export default class Sessions extends View {
           if (this.query) this.search(cx); // set_value may already have fired change
           cx.notify();
         }))))
-      .child(h_flex().items_center().gap(9).border_b(1).border_color(t.border)
+      .child(h_flex().items_center().gap(this.narrow ? 3 : 9).border_b(1).border_color(t.border)
         .child(tab("recent", "Recent")).child(tab("history", "History")).child(tab("inbox", "Inbox")).child(div().flex_1())
         .child(this.agentFilter(t)));
   }
@@ -1799,9 +1799,13 @@ export default class Sessions extends View {
       .when(!!this.quoting, el => el.child(div().px(12).py(5).text_size(12).text_color(t.muted).child("Reading reply…")))
       .when(!!this.error, el => el.child(div().px(12).py(5).text_size(13).text_color(t.blocked).child(this.error)))
       .child(v_flex().id("session-body").flex_1().min_h(0).min_w(0)
-        .on_size_change(({ height }, cx) => {
-          this.bodyHeight = height / (Number(settings()?.zoom) || 1);
-          if (split) cx.notify();
+        .on_size_change(({ width, height }, cx) => {
+          const zoom = Number(settings()?.zoom) || 1;
+          const narrow = width / zoom < 266;
+          const changed = this.narrow !== narrow || (split && this.bodyHeight !== height / zoom);
+          this.narrow = narrow;
+          this.bodyHeight = height / zoom;
+          if (changed) cx.notify();
         })
         .when(!this.expanded, el => el.child(this.list(t, glance)))
         .when(!!split, el => el.child(this.splitter(t, layout)))

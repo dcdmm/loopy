@@ -15,7 +15,8 @@ const tools = [
   { id: "git", label: "Git", glyph: () => svg("mods/loopy-projects/source-control.svg").size(18).flex_none() },
 ];
 const sidebar = () => layout()?.children?.find(node => node.id === "sidebar");
-const bodyOf = side => side?.children?.find(node => node.id === "panel-body");
+const bodyOf = side => (side?.children?.find(node => node.id === "sidebar-content") ?? side)
+  ?.children?.find(node => node.id === "panel-body");
 const viewOf = side => bodyOf(side)?.active ?? "projects";
 const defaults = { view: "projects", hidden: false };
 
@@ -75,6 +76,78 @@ export function paletteHeader(t) {
       .child(icon("search", 16))
       .child(div().flex_1().min_w(0).truncate().text_size(14).child("Search or run"))
       .when(Boolean(hint), el => el.child(div().flex_none().text_size(12).child(hint))));
+}
+
+// One handle for all five tools. Measure from the original press, including
+// the pointer's offset inside the strip, even after the handle moves.
+export class SidebarDivider {
+  close() {
+    this.drag?.frame?.cancel();
+    this.drag = null;
+    this.hover = false;
+  }
+
+  resize(drag) {
+    if (this.drag !== drag || drag.next === drag.last || sidebar()?.hidden) return;
+    run("layout.resize", { id: "sidebar", px: drag.next });
+    drag.last = drag.next;
+  }
+
+  move(drag, x, done, cx) {
+    if (this.drag !== drag) return;
+    if (x != null) {
+      const delta = Math.round((x - drag.x) / drag.zoom);
+      if (Math.abs(delta) > 2) drag.reset = false;
+      if (drag.reset && !done) return;
+      drag.next = Math.max(drag.min, Math.min(drag.max, drag.start + delta));
+      if (drag.reset) drag.next = 300;
+    }
+    // Coalesce high-frequency pointer events. Always apply the release
+    // position synchronously, even if the pointer has left the sidebar.
+    if (done) {
+      drag.frame?.cancel();
+      this.resize(drag);
+      this.drag = null;
+      cx.notify();
+    } else if (!drag.frame && drag.next !== drag.last) {
+      drag.frame = cx.timer.after(12, () => {
+        drag.frame = null;
+        this.resize(drag);
+      });
+    }
+  }
+
+  render(t) {
+    const drag = this.drag;
+    return div().id("sidebar-resize").size_full().relative().cursor_col_resize()
+      .accessibility_label("Resize sidebar. Double-click to reset width.")
+      .on_hover((over, cx) => {
+        if (this.hover === over) return;
+        this.hover = over;
+        if (!this.drag) cx.notify();
+      })
+      .on_mouse_down("left", (e, cx) => {
+        cx.stop_propagation();
+        const side = sidebar();
+        if (!side || side.hidden) return;
+        this.drag?.frame?.cancel();
+        const start = side.size.px;
+        // A quick second grab at a limit can count as a double click.
+        // Only reset on release if the second press did not turn into a drag.
+        this.drag = { x: e.position.x, start, last: start, next: start, reset: e.click_count === 2,
+          min: side.min, max: side.max, zoom: settings().zoom || 1 };
+        cx.notify();
+      })
+      .when(drag, el => el
+        .on_window_mouse_move((e, cx) => {
+          if (e.pressed_button === "left") this.move(drag, e.position.x, false, cx);
+          else this.move(drag, null, true, cx);
+        })
+        .on_window_mouse_up("left", (e, cx) => this.move(drag, e.position.x, true, cx)))
+      .child(div().id(drag ? "sidebar-resize-active" : "sidebar-resize-line").absolute().right(0).top(0).bottom(0).w(4)
+        .bg(t.accent).opacity(drag || this.hover ? 1 : 0)
+        .when(!drag, el => el.transition("opacity", { duration: 100, delay: this.hover ? 300 : 0, easing: "ease-out" })));
+  }
 }
 
 export class ActivityBar {

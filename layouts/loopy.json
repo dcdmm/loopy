@@ -244,6 +244,7 @@
     }
   },
   "type": "row",
+  "resizable": false,
   "children": [
     {
       "id": "activity",
@@ -263,88 +264,108 @@
     },
     {
       "id": "sidebar",
-      "type": "column",
+      "type": "row",
       "background": "canvas",
       "children": [
         {
-          "id": "sidebar-top",
+          "id": "sidebar-content",
+          "type": "column",
+          "resizable": false,
+          "children": [
+            {
+              "id": "sidebar-top",
+              "type": "block",
+              "background": "chrome",
+              "content": {
+                "mod": "loopy-projects",
+                "props": {
+                  "paletteHeader": true
+                }
+              },
+              "size": {
+                "px": 46
+              },
+              "window_drag": true
+            },
+            {
+              "id": "panel-body",
+              "type": "stack",
+              "children": [
+                {
+                  "id": "projects",
+                  "type": "block",
+                  "content": {
+                    "mod": "loopy-projects"
+                  }
+                },
+                {
+                  "id": "sessions",
+                  "type": "block",
+                  "content": {
+                    "mod": "loopy-sessions",
+                    "props": {
+                      "bare": true
+                    }
+                  }
+                },
+                {
+                  "id": "files",
+                  "type": "block",
+                  "content": {
+                    "mod": "file-explorer",
+                    "props": {
+                      "bare": true
+                    }
+                  }
+                },
+                {
+                  "id": "search",
+                  "type": "block",
+                  "content": {
+                    "mod": "project-search",
+                    "props": {
+                      "bare": true,
+                      "back": {
+                        "stack": "panel-body",
+                        "child": "files"
+                      }
+                    }
+                  }
+                },
+                {
+                  "id": "git",
+                  "type": "block",
+                  "content": {
+                    "mod": "git-diff",
+                    "props": {
+                      "scm": true,
+                      "bare": true
+                    }
+                  }
+                }
+              ],
+              "active": "projects"
+            }
+          ]
+        },
+        {
+          "id": "sidebar-divider",
           "type": "block",
-          "background": "chrome",
           "content": {
             "mod": "loopy-projects",
             "props": {
-              "paletteHeader": true
+              "sidebarDivider": true
             }
           },
-          "size": {
-            "px": 46
-          },
-          "window_drag": true
-        },
-        {
-          "id": "panel-body",
-          "type": "stack",
-          "children": [
-            {
-              "id": "projects",
-              "type": "block",
-              "content": {
-                "mod": "loopy-projects"
-              }
-            },
-            {
-              "id": "sessions",
-              "type": "block",
-              "content": {
-                "mod": "loopy-sessions",
-                "props": {
-                  "bare": true
-                }
-              }
-            },
-            {
-              "id": "files",
-              "type": "block",
-              "content": {
-                "mod": "file-explorer",
-                "props": {
-                  "bare": true
-                }
-              }
-            },
-            {
-              "id": "search",
-              "type": "block",
-              "content": {
-                "mod": "project-search",
-                "props": {
-                  "bare": true,
-                  "back": {
-                    "stack": "panel-body",
-                    "child": "files"
-                  }
-                }
-              }
-            },
-            {
-              "id": "git",
-              "type": "block",
-              "content": {
-                "mod": "git-diff",
-                "props": {
-                  "scm": true,
-                  "bare": true
-                }
-              }
-            }
-          ],
-          "active": "projects"
+          "size": { "px": 6 },
+          "min": 6,
+          "max": 6
         }
       ],
       "size": {
         "px": 300
       },
-      "min": 260,
+      "min": 240,
       "max": 640,
       "resizable": false
     },

@@ -5,7 +5,7 @@ import { h_flex, v_flex, Input, InputState, ScrollHandle } from "gpui-base";
 import { agents, checking, focused, layout, layoutOptions, panes, props, run, setAgentOrder, settings, shared, spaces, terminals, theme, window } from "herdr";
 import { Launcher, launchTab } from "./launch.js";
 import { LaunchMenu } from "./launch-menu.js";
-import { ActivityBar, listenForActions, paletteHeader, takeAction } from "./activity.js";
+import { ActivityBar, SidebarDivider, listenForActions, paletteHeader, takeAction } from "./activity.js";
 import { SpaceList, projectMark } from "./spaces.js";
 import { projectTree, noteKey, jump, walk, titles } from "./tree.js";
 import { Details } from "./details.js";
@@ -59,6 +59,7 @@ function selectedRow(el, t) {
 export default class Projects extends View {
   init(_props, cx) {
     const options = props();
+    if (options?.sidebarDivider) { this.overlay = new SidebarDivider(); return; }
     if (options?.launchTicket) {
       this.overlay = { render: t => div().size_full().bg(t.background)
         .when(!!this.launchFailed, el => el.p(12).text_color(t.muted).child("Launch interrupted. Close this tab and try again.")) };
@@ -321,7 +322,9 @@ export default class Projects extends View {
     if (this.launcher?.recheck) this.launcher.detect(cx, true);
     if (this.overlay) return this.overlay.render(t);
     const all = spaces();
-    this.width = layout()?.children?.find(n => n.id === "sidebar")?.size?.px ?? 268;
+    const side = layout()?.children?.find(n => n.id === "sidebar");
+    const grip = side?.children?.find(n => n.id === "sidebar-divider");
+    this.width = (side?.size?.px ?? 268) - (grip?.size?.px ?? 0);
     this.rail = this.width < 160;
     if (this.edit && (this.rail || !all.some(s => s.id === this.edit.id))) this.edit = null;
     this.foldHelpers = layoutOptions().helpers === "folded";

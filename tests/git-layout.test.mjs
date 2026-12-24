@@ -38,7 +38,7 @@ function fixture({ zoom = 1, exec } = {}) {
         popups.push(node);
         node.content = rendered.get(value);
       }
-      if (["h", "w", "left", "top", "anchor", "max_w", "tooltip", "text_ellipsis_middle", "text_ellipsis_start", "cursor_col_resize"].includes(method))
+      if (["h", "w", "px", "left", "top", "anchor", "max_w", "tooltip", "text_ellipsis_middle", "text_ellipsis_start", "cursor_col_resize"].includes(method))
         node[method] = value ?? true;
       if (method === "overflow_y_scrollbar") node.scrollable = true;
       if (method.startsWith("on_")) {
@@ -135,6 +135,21 @@ test("sidebar file labels stay readable beside hover actions without resizing th
   assert.equal(textNodes.get("components").fontSize, 12);
 });
 
+test("the minimum sidebar width makes room for the change count and staging action", () => {
+  const { panel, nodes, labels, draw } = fixture();
+  panel.status.staged = [];
+  panel.status.unstaged = Array.from({ length: 110 }, (_, i) => ({ path: "file" + i, mark: "U" }));
+  panel.panelWidth = 234;
+  draw();
+  assert.ok(labels.includes("110"));
+  assert.equal(nodes.get("git-view-work").px, 1);
+  assert.equal(nodes.get("git-view-work").fontSize, 13);
+  assert.ok(nodes.has("stage-all") && nodes.has("scm-filter"));
+  panel.panelWidth = 294;
+  draw();
+  assert.equal(nodes.get("git-view-work").px, 3);
+});
+
 test("the compact Changes view keeps the composer below files and stages only the hovered group", () => {
   const { panel, nodes, labels, requests, draw, cx } = fixture();
   const dialogs = [];
@@ -225,7 +240,7 @@ test("the compact Git header can expose remote commands without starting a sync"
 function gitLayout() {
   const tree = JSON.parse(readFileSync(new URL("../layouts/loopy.json", import.meta.url)));
   const side = tree.children.find(n => n.id === "sidebar");
-  const stack = side.children.find(n => n.id === "panel-body");
+  const stack = side.children.find(n => n.id === "sidebar-content").children.find(n => n.id === "panel-body");
   stack.active = "git";
   return { tree, side, stack };
 }

@@ -1725,6 +1725,7 @@ export default class GitPanel {
     const states = many ? this.states(survey) : {}, strip = many && repos.length <= STRIP_MOST;
     const branch = st.branch ?? (st.oid ? `detached at ${short(st.oid)}` : this.root ? "no commits yet" : "");
     const narrow = this.panelWidth < 318;
+    const tight = this.panelWidth < 260 && count > 9;
     const remote = Boolean(this.remoteNames.length || h?.upstream);
     const inline = this.bare && !h?.gone;
     const ahead = [st.behind && "↓" + st.behind, st.ahead && "↑" + st.ahead].filter(Boolean).join(" ");
@@ -1738,13 +1739,13 @@ export default class GitPanel {
       .when(Boolean(h?.gone), x => x.child(missingUpstreamBadge(t, h, FONT.meta)));
     const tab = (view, label) => {
       const on = this.view === view;
-      return h_flex().id("git-view-" + view).relative().flex_none().items_center().h_full().px(narrow ? 3 : 8)
-        .gap(4).text_size(FONT.label).text_color(on ? t.foreground : t.muted).cursor_pointer()
+      return h_flex().id("git-view-" + view).relative().flex_none().items_center().h_full().px(tight ? 1 : narrow ? 3 : 8)
+        .gap(tight ? 2 : 4).text_size(FONT.label).text_color(on ? t.foreground : t.muted).cursor_pointer()
         .when(on, e => e.font_semibold().child(div().absolute().bottom(0).left(2).right(2).h(2).rounded(1).bg(t.accent)))
         .when(!on, e => e.hover(s => s.text_color(t.foreground).bg(t.hover)))
         .on_click((_e, cx) => { this.setView(view, cx); cx.notify(); })
         .child(div().child(label))
-        .when(view === "work" && count > 0, e => e.child(div().px(4).rounded(9).text_size(FONT.meta)
+        .when(view === "work" && count > 0, e => e.child(div().px(tight ? 2 : 4).rounded(9).text_size(FONT.meta)
           .bg(on ? t.accent + "1f" : t.raised).text_color(on ? t.accent : t.muted).child(String(count))));
     };
     const menu = () => this.menu({ kind: "repo", name });
@@ -1776,7 +1777,7 @@ export default class GitPanel {
           { off: !to, label: st.ahead ? String(st.ahead) : null, spin: this.busy === "push" }))
         .child(this.button(t, "git-sync", ICON("sync"), to?.track ? "Publish Branch…" : "Sync Changes…", cx => this.sync(cx),
           { off: !to, spin: this.busy === "sync" }))))
-      .when(Boolean(this.root), e => e.child(h_flex().h(33).px(narrow ? 4 : 6).gap(1).items_center().border_b(1).border_color(t.border)
+      .when(Boolean(this.root), e => e.child(h_flex().h(33).px(tight ? 2 : narrow ? 4 : 6).gap(1).items_center().border_b(1).border_color(t.border)
         .child(tab("work", "Changes")).child(tab("graph", "Graph")).child(tab("refs", "Refs"))
         .child(div().flex_1())
         .when(this.view === "work", row => row.children(this.fileActions(t)))
