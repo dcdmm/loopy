@@ -1495,6 +1495,31 @@ test("the preview header keeps the conversation name and path when expanded, inc
   f.mod.close();
 });
 
+test("Add to Agent from the preview uses the same lazy session and search-hit collector", async () => {
+  for (const search of [false, true]) {
+    const f = fixture();
+    f.paint(); await f.settle(); f.paint();
+    if (search) { f.input.set_value("hit"); f.expire(); await f.settle(); f.paint(); }
+    f.pick(first.key); await f.settle(); f.paint();
+    if (search) f.click("session-expand");
+    const count = f.requests.length;
+    f.click("session-preview-attach"); await f.settle(); f.paint();
+    assert.equal(f.mod.preview.row.key, first.key);
+    assert.equal(f.mod.preview.selected.size, 0);
+    if (search) {
+      assert.equal(f.requests.at(-1).quote, "select");
+      assert.equal(f.requests.at(-1).query, "hit");
+      assert.ok(f.nodes.has("session-collect"));
+    } else {
+      assert.equal(f.requests.length, count);
+      assert.ok(f.nodes.has("session-add-reference"));
+    }
+    assert.equal(f.overlays.length, 0);
+    assert.equal(f.launches.length, 0);
+    f.mod.close();
+  }
+});
+
 test("a row above the split previews immediately without moving the list", async () => {
   const f = fixture();
   f.mod.scroll.handle.height = 600;

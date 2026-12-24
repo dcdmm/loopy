@@ -1605,7 +1605,11 @@ export default class Sessions extends View {
         .child(control("session-close", icon("x", 14), close).px(4).tooltip("Close preview (Esc)")))
       .child(h_flex().items_center().gap(6).flex_none().h(22).text_size(12).text_color(t.dim)
         .child(icon("folder", 13))
-        .child(div().id("session-cwd").flex_1().min_w(0).truncate().text_ellipsis_middle().tooltip(row.cwd).child(row.cwd)))
+        .child(div().id("session-cwd").flex_1().min_w(0).truncate().text_ellipsis_middle().tooltip(row.cwd).child(row.cwd))
+        .child(control("session-preview-attach", icon("plus", 13), cx => {
+          if (this.preview === preview && !this.starting) this.collect(row, cx);
+        }).px(4).h(22).text_color(t.accent).text_size(12).accessibility_label("Add to Agent")
+          .child("Add to Agent")))
       .child(div().flex_none().h(1).bg(t.border))
       .child(v_flex().id("session-" + row.key + "-" + page?.start).flex_1().min_h(0).gap(12)
         .overflow_y_scrollbar().pr(6).py(5)
