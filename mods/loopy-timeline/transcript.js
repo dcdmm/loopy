@@ -3,7 +3,7 @@ import { h_flex, v_flex, Scrollbar, VirtualListScrollHandle, v_virtual_list } fr
 import { settings } from "herdr";
 import { codexRange, codexWork } from "./codex.js";
 import { ReadChannel } from "./read-channel.js";
-import { BACK_TO_BOTTOM, promptAt, samePrompt, transcriptColumns, transcriptLines, transcriptMetrics, visibleTranscript, workLines } from "./turns.js";
+import { BACK_TO_BOTTOM, TRANSCRIPT_LEFT_PADDING, promptAt, samePrompt, transcriptColumns, transcriptLines, transcriptMetrics, visibleTranscript, workLines } from "./turns.js";
 
 const linkColor = t => t.light ? "#175eaa" : "#68abf8";
 const pageSize = s => Math.max(24, s.tail.length * 2);
@@ -549,8 +549,9 @@ export class Transcript {
       return result;
     }).size_full().line_height(wheelLine).track_scroll(this.scroll)
       .on_item_click((key, cx) => { if (this.session === session) this.toggle(key, cx); });
+    const padding = session.leftPadding ?? TRANSCRIPT_LEFT_PADDING;
     return div().absolute().inset_0()
-      .child(div().absolute().inset_0().pl(6).pr(12).line_height(wheelLine).child(lines))
+      .child(div().absolute().inset_0().pl(padding).pr(12).line_height(wheelLine).child(lines))
       .child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0());
   }
 

@@ -182,6 +182,7 @@ function rowText(row) {
 }
 
 export const BACK_TO_BOTTOM = "↓ Back to bottom · esc";
+export const TRANSCRIPT_LEFT_PADDING = 6;
 
 // The rail lays out the first frame before it opens the history window.
 // Use the same cell width for that frame and for subsequent resizes.

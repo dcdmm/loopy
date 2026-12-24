@@ -3,7 +3,7 @@ import { h_flex, v_flex, Popup } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, home, layout, openOverlay, panes, props, readTextFile, run, settings, terminalRows, terminals, theme } from "herdr";
 import { codexHistory, codexRange, codexTranscript } from "./codex.js";
 import { Transcript } from "./transcript.js";
-import { codexBackVisible, codexFrame, codexItems, codexViewport, composerRows, current, destination, inputLines, itemKey, railIndex, railSize, railStart, regularPrompts, resumeHint, samePrompt, sameRow, scan, target, transcriptColumns, transcriptLines, transcriptMetrics } from "./turns.js";
+import { TRANSCRIPT_LEFT_PADDING, codexBackVisible, codexFrame, codexItems, codexViewport, composerRows, current, destination, inputLines, itemKey, railIndex, railSize, railStart, regularPrompts, resumeHint, samePrompt, sameRow, scan, target, transcriptColumns, transcriptLines, transcriptMetrics } from "./turns.js";
 
 const hoverWidths = [26, 20, 14, 10];
 const excerpt = text => text.slice(0, 384)
@@ -34,7 +34,10 @@ function historyBounds(root, viewport, zoom, rows, reserve) {
   const width = viewport.width / zoom - left - px(child(body, "sheet-right-margin"));
   const height = padding + grid * (rows - reserve) / rows;
   if (!(width > 100 && height > 60)) return null;
-  return { at: { x: left * zoom, y: top * zoom }, width, height };
+  // The history window consumes mouse presses. Put the existing left padding
+  // outside it at the sidebar divider, keeping the full width for wrapping.
+  const inset = px(child(root, "sidebar")) ? TRANSCRIPT_LEFT_PADDING : 0;
+  return { at: { x: (left + inset) * zoom, y: top * zoom }, width, height, inset };
 }
 
 // A window only receives a token. Keep conversation contents in memory, never
@@ -211,9 +214,12 @@ export default class Timeline extends View {
     if (this.cover) closeOverlay(this.cover);
     this.cover = null;
     if (!bounds) return;
+    const { at, width, height, inset } = bounds;
+    layer.leftPadding = TRANSCRIPT_LEFT_PADDING - inset;
     layers.set(layer.token, layer);
     this.cover = openOverlay({
-      mod: "loopy-timeline", kind: "window", frame: "none", props: { historyLayer: layer.token }, ...bounds,
+      mod: "loopy-timeline", kind: "window", frame: "none", props: { historyLayer: layer.token },
+      at, width: width - inset, height,
     });
   }
 

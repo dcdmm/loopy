@@ -98,6 +98,37 @@ test("history leaves the native composer, multiline draft and pickers visible", 
   assert.deepEqual(turns.composerRows(read(lines(36)), 36), { total: 36, reserve: 36 });
 });
 
+test("Codex history leaves the sidebar edge draggable without moving the text or the rail", () => {
+  const layout = JSON.parse(readFileSync(new URL("../layouts/loopy.json", import.meta.url)));
+  const side = layout.children.find(c => c.id === "sidebar");
+  const size = { width: 1800, height: 980 };
+  let zoom, overlay, mounts = 0;
+  const { Timeline } = functionsFrom(new URL("../mods/loopy-timeline/main.js", import.meta.url), {
+    ...turns, View: class {}, layout: () => layout, settings: () => ({ zoom }),
+    window: { viewport_size: () => size }, panes: () => [{ tab: "tab" }], terminalRows: () => null,
+    openOverlay(spec) { overlay = spec; return ++mounts; }, closeOverlay() { overlay = null; },
+  }, ["Timeline"]);
+  const mod = new Timeline();
+  mod.layer = { id: "t1", token: "test", tab: "tab", rows: 36, reserve: 5, base: { rows: [{}] } };
+  for (zoom of [1, 1.25, 0.8, 1.5]) {
+    for (const width of [side.min, 300, 391.5, side.max, 0]) {
+      side.hidden = width === 0;
+      if (width) side.size.px = width;
+      mod.fit();
+      const edge = 40 + width;
+      const start = overlay.at.x / zoom;
+      assert.ok(Math.abs(start - edge - (width ? 6 : 0)) < 1e-6, "leave the native resize strip clear");
+      assert.ok(Math.abs(start + mod.layer.leftPadding - edge - 6) < 1e-6, "keep the text in place");
+      assert.ok(Math.abs(start + overlay.width - (size.width / zoom - 8)) < 1e-6);
+      assert.ok(Math.abs(mod.layer.width - (size.width / zoom - edge - 8)) < 1e-6, "wrap at the original width");
+      const before = mounts;
+      mod.fit();
+      assert.equal(mounts, before);
+    }
+  }
+  mod.close();
+});
+
 test("both clipped and already folded pages use one in-place list, no terminal keys or layout switch", async () => {
   const layout = JSON.parse(readFileSync(new URL("../layouts/loopy.json", import.meta.url)));
   for (const screen of [partialScreen(), [...lines(7), ...partialScreen().slice(7)]]) {
@@ -135,9 +166,9 @@ test("both clipped and already folded pages use one in-place list, no terminal k
       terminalRows: (_id, i, n) => { reads++; return read(screen)(i, n); },
       openOverlay(spec) {
         assert.equal(spec.frame, "none");
-        assert.equal(spec.at.x, 340 * 1.2);
+        assert.equal(spec.at.x, 346 * 1.2);
         assert.equal(spec.at.y, 78 * 1.2);
-        assert.equal(spec.width, 752);
+        assert.equal(spec.width, 746);
         assert.ok(spec.height < 750 - 78 - 30 - 120);
         assert.deepEqual(Object.keys(spec.props), ["historyLayer"]);
         actions.push("mount");
@@ -179,6 +210,7 @@ test("both clipped and already folded pages use one in-place list, no terminal k
     panel.render(panelCx);
     props = {};
     const { reader } = panel;
+    assert.equal(reader.width, 752 * 1.2);
     assert.ok(ids.has("codex-folded"));
     assert.equal(reader.count, reader.plan.rows.length);
     assert.equal(reader.plan.slots.length, 2);
