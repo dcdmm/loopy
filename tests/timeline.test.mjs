@@ -202,14 +202,26 @@ test("both clipped and already folded pages use one in-place list, no terminal k
     assert.equal(mod.layer.index, 1);
     // One render only. Herdr need not redraw an overlay when its rail refreshes.
     const panel = new Timeline();
+    const idleTasks = [];
+    let interval;
     const panelCx = {
-      focus_handle: () => ({}), notify() {}, spawn() { assert.fail("late first layout"); },
-      timer: { every(ms, fn) { assert.ok(ms < 50); paint = fn; return { cancel() {} }; } },
+      focus_handle: () => ({}), notify() {},
+      spawn(fn) {
+        assert.equal(interval, 120, "only the idle rail listener needs a task");
+        idleTasks.push(fn(panelCx));
+      },
+      timer: { every(ms, fn) {
+        assert.equal(interval, undefined, "only one timer owns the scroll handle");
+        interval = ms;
+        paint = fn;
+        return { cancel() { interval = undefined; } };
+      } },
     };
     panel.init({}, panelCx);
     panel.render(panelCx);
     props = {};
     const { reader } = panel;
+    assert.equal(interval, 16);
     assert.equal(reader.width, 752 * 1.2);
     assert.ok(ids.has("codex-folded"));
     assert.equal(reader.count, reader.plan.rows.length);
@@ -241,12 +253,16 @@ test("both clipped and already folded pages use one in-place list, no terminal k
     for (let i = 0; i < 60; i++) { now += 16; paint(panelCx); }
     await Promise.resolve();
     assert.equal(railPaints, 2);
+    assert.equal(interval, 120);
     y = 0;
     paint(panelCx);
     await Promise.resolve();
+    assert.equal(interval, 16, "native scrollbar motion resumes fast tracking");
     assert.equal(mod.layer.activeIndex, 0);
     assert.equal(railPaints, 3);
     assert.equal(reads, before, "rail tracking doesn't scan the composer");
+    for (let i = 0; i < 12; i++) { now += 16; paint(panelCx); }
+    assert.equal(interval, 120);
     const previous = mod.layer;
     // A resized overlay may still receive one final tick after being replaced.
     previous.view = { reader: { index: 1 } };
@@ -260,8 +276,8 @@ test("both clipped and already folded pages use one in-place list, no terminal k
     assert.equal(railPaints, 3);
     previous.view = panel;
     mod.jump(model.key, mod.items[1], cx);
-    now += 32;
-    paint(panelCx);
+    await Promise.resolve();
+    assert.equal(interval, 16, "a rail jump wakes the overlay without waiting for the idle timer");
     assert.deepEqual(actions.splice(0), [0, "end"]);
     mod.schedule({ ...model, status: "done" }, cx);
     assert.equal(mod.layer.view.reader, reader);
@@ -270,6 +286,8 @@ test("both clipped and already folded pages use one in-place list, no terminal k
     mod.schedule({ ...model, status: "working" }, cx);
     panel.close();
     await listener;
+    await Promise.all(idleTasks);
+    assert.equal(interval, undefined);
     const closed = reads;
     oldMonitor(cx);
     assert.equal(reads, closed);
@@ -699,7 +717,7 @@ async function pagedReader(viewRows = 11) {
     wheel(row) { y = row * 18; tick(); }, jump(i) { session.jump = i; tick(); } };
 }
 
-test("a stationary reader polls only its offset and a move samples each dimension once", async () => {
+test("an idle reader slows offset checks and a move samples each dimension once", async () => {
   const { reader, tick, wheel, session, all, jump } = await pagedReader();
   session.buffer = all;
   const counts = {};
@@ -708,11 +726,15 @@ test("a stationary reader polls only its offset and a move samples each dimensio
     counts[name] = 0;
     reader.scroll[name] = () => { counts[name]++; return native(); };
   }
-  tick();
-  for (let i = 0; i < 60; i++) tick();
-  assert.deepEqual(counts, { viewport_size: 1, content_size: 1, offset: 61 });
+  for (let time = 0; time + reader.interval <= 60000;) {
+    time += reader.interval;
+    tick();
+  }
+  assert.equal(reader.interval, 120);
+  assert.deepEqual(counts, { viewport_size: 1, content_size: 1, offset: 511 });
   wheel(20);
-  assert.deepEqual(counts, { viewport_size: 2, content_size: 2, offset: 62 });
+  assert.equal(reader.interval, 16);
+  assert.deepEqual(counts, { viewport_size: 2, content_size: 2, offset: 512 });
   jump(session.first + 1);
   assert.equal(reader.index, 1);
 });
@@ -723,6 +745,8 @@ test("high frequency wheels share one measurement per tick and can retry at a st
   wheel(70);
   reader.render({}, () => {}, cx);
   const gesture = ids.get("codex-folded").on_scroll_wheel;
+  for (let i = 0; i < 12; i++) tick();
+  assert.equal(reader.interval, 120);
   let reads = 0, redraws = 0;
   cx.notify = () => redraws++;
   for (const name of ["viewport_size", "content_size", "offset"]) {
@@ -730,6 +754,7 @@ test("high frequency wheels share one measurement per tick and can retry at a st
     reader.scroll[name] = () => { reads++; return native(); };
   }
   for (let i = 0; i < 8; i++) gesture({}, cx);
+  assert.equal(reader.interval, 16);
   assert.equal(reads, 0);
   wheel(56);
   assert.equal(reads, 3);

@@ -8,6 +8,7 @@ import { BACK_TO_BOTTOM, TRANSCRIPT_LEFT_PADDING, promptAt, samePrompt, transcri
 const linkColor = t => t.light ? "#175eaa" : "#68abf8";
 const pageSize = s => Math.max(24, s.tail.length * 2);
 const bufferStart = s => s.prompts.length - (s.buffer?.length ?? 0);
+const FRAME_MS = 16, IDLE_MS = 120, STILL_FRAMES = 12;
 
 // The live window already owns these immutable rows even when they no longer
 // fit in the text cache. Slice at turn boundaries before shifting row offsets.
@@ -95,16 +96,45 @@ export class Transcript {
         if (!session.embedded) cx.notify();
       }
     };
-    this.tracker = cx.timer.every(session.embedded ? 16 : 100, cx => {
+    this.track = cx => {
       // A replaced overlay must not consume the new reader's pending jump.
       if (this.session !== session || (session.view && session.view.reader !== this)) return;
+      const before = lastY, moving = this.wheelPending || session.jump != null || this.pageCenter != null;
       track(cx);
+      if (this.session !== session) return;
+      if (session.embedded) {
+        if (moving || before !== lastY) this.motion(cx);
+        else if (this.interval === FRAME_MS && ++this.still >= STILL_FRAMES) this.trackEvery(cx, IDLE_MS);
+      }
       // Coalesce fast moves on this existing clock, without polling at rest.
       if (!session.wakeRail || session.activeIndex === session.first + this.index) return;
       const now = Date.now();
       if (now >= lastSignal && now - lastSignal < 32) return;
       lastSignal = now;
       session.wakeRail();
+    };
+    this.still = 0;
+    this.trackEvery(cx, session.embedded ? FRAME_MS : 100);
+  }
+
+  motion(cx) {
+    this.still = 0;
+    if (this.interval === IDLE_MS) this.trackEvery(cx, FRAME_MS);
+  }
+
+  trackEvery(cx, ms) {
+    this.tracker?.cancel();
+    this.wakeJump?.();
+    this.wakeJump = null;
+    this.interval = ms;
+    const timer = this.tracker = cx.timer.every(ms, this.track);
+    // A native scrollbar can move with no wheel event. Check it occasionally
+    // at rest, but let a rail click wake the owning overlay immediately.
+    if (ms === IDLE_MS && this.session.view?.reader === this) cx.spawn(async owner => {
+      if (this.tracker !== timer) return;
+      if (this.session.jump == null) await new Promise(wake => { this.wakeJump = wake; });
+      if (this.tracker === timer && this.session?.view?.reader === this && this.session.jump != null)
+        this.track(owner);
     });
   }
 
@@ -117,6 +147,9 @@ export class Transcript {
     this.pending?.cancel();
     this.pending = null;
     this.tracker?.cancel();
+    this.tracker = this.track = this.interval = null;
+    this.wakeJump?.();
+    this.wakeJump = null;
     this.count = this.columns = 0;
     this.layout = null;
     this.base = this.plan = this.session = null;
@@ -332,6 +365,7 @@ export class Transcript {
   // never all the answers on a click. No PTY input is involved.
   update(cx) {
     if (!this.base) return;
+    this.motion(cx);
     const { columns, session } = this;
     for (const [key, fold] of this.folds) {
       if (!fold.open || !fold.data || fold.block?.columns === columns || fold.wrapping?.columns === columns) continue;
@@ -455,6 +489,7 @@ export class Transcript {
 
   bottom(cx) {
     if (this.session.returnToNative) return this.session.returnToNative(cx);
+    this.motion(cx);
     this.page = this.resume = this.center = this.pageCenter = null;
     if (this.more()) return this.load(cx, 0, this.session.prompts.length - 1);
     this.index = this.session.items.length - 1;
@@ -571,10 +606,10 @@ export class Transcript {
       if (!this.plan?.rows.length) return div();
       return div().id("codex-folded").size_full().relative().overflow_hidden()
         .bg(t.background).text_color(t.foreground).font_family(font).text_size(size)
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_mouse_down("left", (_e, cx) => { this.motion(cx); cx.stop_propagation(); })
         // The tracker samples the post-scroll offset once per tick. A wheel
         // against a stationary edge can still retry a failed page read.
-        .on_scroll_wheel(() => { this.wheelPending = true; })
+        .on_scroll_wheel((_e, cx) => { this.wheelPending = true; this.motion(cx); })
         .child(lines)
         .when(!this.follow, el => el.child(h_flex().absolute().bottom(0).left(0).right(0)
           .justify_center().child(div().id("history-bottom").px(cell).h(height)

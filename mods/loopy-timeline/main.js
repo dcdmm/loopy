@@ -611,6 +611,7 @@ export default class Timeline extends View {
       this.dismissed = true;
       // Let the history view handle the jump with its own current context.
       this.layer.jump = i;
+      this.layer.view.reader.wakeJump?.();
       cx.notify();
       return;
     }
