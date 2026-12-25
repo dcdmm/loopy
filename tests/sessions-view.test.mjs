@@ -1427,6 +1427,87 @@ test("project and agent filters, debounced query, and a late response from the p
   f.mod.close();
 });
 
+test("Recent keeps literal hits visible through typing, backspace, submit and a slow full-text search", async () => {
+  const gate = pending();
+  const other = { ...second, title: "Review", cwd: "/work" };
+  const body = { ...first, key: "three", id: "third", title: "Notes", match: "新的进展" };
+  const f = fixture(req => req.op === "list" ? req.query ? gate.promise : { rows: [first, other] } : undefined);
+  f.host.aliases = { "pi/second": "新 [A.*]" };
+  const keys = () => Array.from(f.mod.rows, row => row.key);
+  f.paint(); await f.settle(); f.paint();
+  for (const [q, expected] of [["新", ["one", "two"]], ["新的", ["one"]], ["新", ["one", "two"]],
+    ["[a.*]", ["two"]], ["/work", ["two"]], ["FIRSt", ["one"]], ["新的", ["one"]]]) {
+    f.input.set_value(q); f.paint();
+    assert.deepEqual(keys(), expected);
+    assert.ok(!f.labels.includes("Searching…"));
+  }
+  f.elapse(99);
+  assert.equal(f.requests.length, 1);
+  f.submit(); f.paint();
+  assert.deepEqual(keys(), ["one"]);
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.mod.loading, true);
+  f.pick("one");
+  gate.resolve({ rows: [body, { ...first, title: "新的标题" }] });
+  await f.settle(); f.paint();
+  assert.deepEqual(keys(), ["three", "one"]);
+  assert.equal(f.mod.rows[1].title, "新的标题");
+  assert.equal(f.mod.preview.row.key, "one");
+  assert.equal(f.mod.preview.page.messages[0].text, first.id);
+  f.input.set_value("新的进"); f.input.set_value("新的进展"); f.paint();
+  assert.deepEqual(keys(), ["three"]);
+  f.input.set_value("no match"); f.paint();
+  assert.deepEqual(keys(), []);
+  f.pick("three");
+  assert.equal(f.mod.preview, null);
+  f.click("sessions-clear");
+  assert.deepEqual(keys(), ["one", "two"]);
+  assert.deepEqual(f.requests.map(req => req.op), ["list", "list", "preview"]);
+  f.mod.close();
+});
+
+test("History keeps date groups through sparse scans without counting local matches towards the page", async () => {
+  const more = pending(), cursor = ["42", "cursor"];
+  const f = fixture(req => req.op !== "list" ? undefined : !req.query ? result :
+    req.before ? more.promise : { rows: [first], before: cursor });
+  const keys = () => Array.from(f.mod.rows, row => row.group || row.key);
+  f.paint(); f.click("sessions-history"); await f.settle(); f.paint();
+  f.input.set_value("新的"); f.paint();
+  f.elapse(179); f.paint();
+  assert.deepEqual(keys(), ["Today", "one", "two"]);
+  f.elapse(1); await new Promise(resolve => setImmediate(resolve)); f.paint();
+  assert.deepEqual(keys(), ["Today", "one", "two"]);
+  assert.equal(f.requests.at(-1).limit, 99);
+  assert.equal(f.requests.at(-1).before, cursor);
+  assert.ok(f.requests.every(req => req.op === "list"));
+  f.right("two");
+  more.resolve({ rows: [] }); await f.settle(); f.paint();
+  assert.deepEqual(keys(), ["Today", "one"]);
+  assert.equal(f.mod.menu, null);
+  assert.equal(f.mod.loading, false);
+  f.mod.close();
+});
+
+test("pending local matches never cross a scope, filter, tab, refresh or host change", async () => {
+  for (const action of ["scope", "filter", "history", "refresh", "host"]) {
+    const f = fixture(req => req.query ? { rows: [] } : result);
+    f.paint(); await f.settle(); f.paint();
+    f.input.set_value("新的"); f.paint();
+    assert.equal(f.mod.rows.length, 2);
+    if (action === "scope") f.click("sessions-scope");
+    if (action === "filter") { f.click("sessions-filter"); f.click("filter-pi"); }
+    if (action === "history") f.click("sessions-history");
+    if (action === "refresh") f.click("refresh-sessions");
+    if (action === "host") { f.move({ key: "windows", windows: true, cwd: "/work" }); f.paint(); }
+    assert.equal(f.mod.rows.length, 0, action);
+    f.input.set_value("新"); f.paint();
+    assert.equal(f.mod.rows.length, 0, action);
+    f.expire(); await f.settle(); f.paint();
+    assert.ok(f.labels.includes("No matching sessions"));
+    f.mod.close();
+  }
+});
+
 test("search adapts to typing speed and only submits the last edit in a burst", async () => {
   const f = fixture();
   const queries = () => f.requests.filter(r => r.op === "list").map(r => r.query);

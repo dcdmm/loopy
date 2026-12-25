@@ -265,11 +265,11 @@ export default class Sessions extends View {
         const now = Date.now();
         const delay = this.lastEdit ? Math.min(180, Math.max(100, now - this.lastEdit + 50)) : 180;
         this.lastEdit = query ? now : null;
-        this.search(cx, query ? delay : 0);
+        this.search(cx, { edit: true, delay: query ? delay : 0 });
       }
       cx.notify();
     });
-    this.input.on("submit", (_e, cx) => this.search(cx));
+    this.input.on("submit", (_e, cx) => this.search(cx, { edit: true }));
   }
 
   close() {
@@ -295,6 +295,7 @@ export default class Sessions extends View {
     this.preview?.source?.close();
     if (this.searching && !this.reader.cancel(this.searching.id)) this.searching.cancel();
     this.searching = null;
+    this.searchBase = this.localHits = null;
     this.delegations.clear();
     this.resetRefresh();
     this.overList = this.extended = false;
@@ -449,9 +450,10 @@ export default class Sessions extends View {
     }
     this.needRecent = false;
     const watch = this.watch;
-    this.live = liveRows(this.items, watch?.terminals || [], watch?.running || {}, this.where.windows);
-    if (this.mode === "history") this.rows = grouped(this.items, new Date(), this.folded);
-    else if (this.query) this.rows = this.items;
+    const items = this.localHits ? this.items.concat(this.localHits) : this.items;
+    this.live = liveRows(items, watch?.terminals || [], watch?.running || {}, this.where.windows);
+    if (this.mode === "history") this.rows = grouped(items, new Date(), this.folded);
+    else if (this.query) this.rows = items;
     else {
       const running = this.runningRows(watch?.terminals || []);
       const linked = new Set(running.filter(row => !row.terminal).map(sessionId));
@@ -544,8 +546,25 @@ export default class Sessions extends View {
     cx.notify();
   }
 
-  search(cx, delay = 0) {
+  // Keep the unfiltered rows for backspacing. A previous body hit is useful
+  // only if its excerpt still contains the new literal query.
+  localSearch(base, previous) {
+    const names = savedNames(this.where), hits = new Map();
+    for (const row of previous === base ? base : [...base, ...previous]) {
+      const name = names[sessionId(row)];
+      if (this.pattern.test(row.title) || this.pattern.test(row.cwd) || this.pattern.test(row.id) ||
+          (name && this.pattern.test(name))) {
+        hits.set(row.key, row.match ? { ...row, match: "" } : row);
+      } else if (row.match && this.pattern.test(row.match)) hits.set(row.key, row);
+      else hits.delete(row.key);
+    }
+    return [...hits.values()].sort((a, b) => b.updated - a.updated).slice(0, HISTORY_PAGE);
+  }
+
+  search(cx, { edit = false, delay = 0 } = {}) {
     if (!this.where || this.where.remote || this.closed) return;
+    const previous = this.localHits ? this.items.concat(this.localHits) : this.items;
+    const base = this.searchBase ?? previous;
     this.invalidate();
     this.items = this.rows = [];
     this.live.clear();
@@ -557,6 +576,11 @@ export default class Sessions extends View {
     if (this.mode === "inbox") {
       this.watch = null;
       return;
+    }
+    if (edit && this.pattern) {
+      this.searchBase = base;
+      this.localHits = this.localSearch(base, previous);
+      this.rebuild();
     }
     if (this.mode === "history" && !this.query) {
       const key = this.historyKey();
@@ -840,7 +864,12 @@ export default class Sessions extends View {
               this.snippets.set(row.key, result.latest[row.key]);
           }
           this.more = result.before;
+          // Only reader results count towards pagination. Keep known matches
+          // through sparse scans, then let the completed page win.
+          if (this.localHits) this.localHits = this.more && this.items.length < target
+            ? this.localHits.filter(row => !keys.has(row.key)) : null;
           this.rebuild();
+          if (this.menu && this.query && !this.rows.some(row => row.key === this.menu.row.key)) this.menu = null;
           if (compact) this.cacheRecent();
           if (firstHistory && (this.items.length || !this.more)) this.cacheHistory();
           this.queueMessages(cx);
@@ -848,7 +877,13 @@ export default class Sessions extends View {
         } while (this.more && (this.items.length < target || this.needRecent || this.needLive() ||
           (this.mode === "recent" && !this.query && this.doneOpen && this.missingDone)));
       } catch (err) {
-        if (this.current(ticket)) this.error = this.listError = err.message;
+        if (this.current(ticket)) {
+          this.error = this.listError = err.message;
+          if (this.localHits) {
+            this.localHits = this.menu = null;
+            this.rebuild();
+          }
+        }
       } finally {
         if (this.searching === signal) this.searching = null;
         if (this.current(ticket)) { this.loading = false; cx.notify(); }
@@ -858,7 +893,7 @@ export default class Sessions extends View {
   }
 
   queueMessages(cx, delay = 15) {
-    if (this.mode === "inbox" || this.closed || this.reading || this.expanded || !this.rows.length) return;
+    if (this.mode === "inbox" || this.closed || this.reading || this.expanded || this.localHits || !this.rows.length) return;
     const recent = this.mode === "recent";
     // Paint the short list immediately. After layout, use only its existing
     // worker for visible summaries. A settled hover takes priority.
