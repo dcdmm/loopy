@@ -93,9 +93,8 @@ function fit() {
   ROW = Math.round(SIZE * (20 / 12));
   NUMBER = Math.round(SIZE * (44 / 12));
 }
-// The list of files: its width, the most files drawn, and the pane's width under which it
-// is left out.
-const LIST = 250, FILES = 500, NARROW = 860, TOOLBAR = 36;
+// File list width and row height, the minimum pane width for it, and the toolbar height.
+const LIST = 250, FILE_ROW = 25, NARROW = 860, TOOLBAR = 36;
 // A row of a file's history: the subject, and under it who and when.
 const STEP = 42;
 // Leave enough columns to read short statements on both sides at the configured font size.
@@ -164,6 +163,7 @@ export default class GitDiff extends View {
     this.scroll = VirtualListScrollHandle.new();
     this.splitScroll = ScrollHandle.new();
     this.stepScroll = VirtualListScrollHandle.new();
+    this.fileScroll = VirtualListScrollHandle.new();
     this.hist = null; this.stepId = null; this.before = null;
     this.seen = 0; this.req = null; this.groups = []; this.cur = null; this.doc = null; this.whole = false;
     this.mode = ["split", "unified"].includes(localStorage.getItem("mode")) ? localStorage.getItem("mode") : "auto";
@@ -209,6 +209,7 @@ export default class GitDiff extends View {
   async close() {
     if (this.part) return this.part.close?.();
     this.graph?.cards?.cancel();
+    this.fileScroll?.release();
     this.workChanges?.close();
     this.workReader?.close();
     this.watchTurn = null;
@@ -259,6 +260,7 @@ export default class GitDiff extends View {
     this.want = { path: o.path ?? null, group: o.group ?? null };
     this.remember("last", JSON.stringify({ ...this.req, path: o.path ?? null, group: o.group ?? null }));
     if (!same) {
+      this.fileScroll?.scroll_to_item(0);
       this.groups = []; this.cur = null; this.doc = null; this.whole = false; this.loaded = false;
       this.hist = null; this.stepId = null; this.showBoth = false;
     }
@@ -1443,28 +1445,46 @@ export default class GitDiff extends View {
   }
 
   list(t) {
-    const out = [];
-    let n = 0;
-    for (const g of this.groups) {
-      if (this.groups.length > 1 || g.id !== "files") out.push(h_flex().h(28).flex_none().px(9).gap(6).items_center()
-        .child(div().truncate().font_semibold().text_size(12).text_color(t.muted).child(g.label))
-        .child(div().flex_none().text_size(11.5).text_color(t.git_secondary ?? t.dim).child(String(g.files.length))));
-      for (const f of g.files) {
-        if (++n > FILES) break;
-        const file = { ...f, group: g.id }, on = this.cur?.path === f.path && this.cur?.group === g.id, viewed = this.isViewed(file);
-        out.push(h_flex().id(`gd-f-${g.id}-${n}`).h(25).flex_none().px(8).gap(6).items_center().rounded(4).cursor_pointer().tooltip(f.path)
-          .when(on, (e) => e.bg(t.list_selection ?? t.selected)).hover((s) => s.bg(t.hover))
-          .on_click((_e, cx) => { this.select(file, cx); this.handle.focus(); cx.notify(); })
+    const groups = this.groups, files = this.all();
+    // Reuse the navigation order. Only grouped lists need additional heading rows.
+    if (!this.flat.rows && groups.length === 1 && groups[0].id === "files") this.flat.rows = files;
+    if (!this.flat.rows) {
+      this.flat.rows = [];
+      let at = 0;
+      for (const group of groups) {
+        this.flat.rows.push(group);
+        for (let i = 0; i < group.files.length; i++) this.flat.rows.push(files[at++]);
+      }
+    }
+    const rows = this.flat.rows, wide = LIST - 13;
+    const key = row => row.files ? row.id : row.group + "/" + row.path;
+    const list = v_virtual_list("gd-files", rows.length, FILE_ROW, i => key(rows[i]), range =>
+      rows.slice(range.start, range.end).map((f, i) => {
+        const row = h_flex().w(wide).h(FILE_ROW).min_w(0).flex_none().gap(6).items_center();
+        if (f.files) return row.px(9)
+          .child(div().truncate().font_semibold().text_size(12).text_color(t.muted).child(f.label))
+          .child(div().flex_none().text_size(11.5).text_color(t.git_secondary ?? t.dim).child(String(f.files.length)));
+        const on = this.cur?.path === f.path && this.cur?.group === f.group, viewed = this.isViewed(f);
+        return row.id(`gd-f-${f.group}-${range.start + i}`).px(8).rounded(4).cursor_pointer().tooltip(f.path)
+          .when(on, e => e.bg(t.list_selection ?? t.selected)).hover(s => s.bg(t.hover))
           .child(this.fileGlyph(t, f.path))
           .child(fileLabel(t, f.path, { viewed }))
           .when(viewed, e => e.child(svg(CHROME("check")).size(12).flex_none().text_color(t.added)))
-          .child(div().w(13).flex_none().text_center().text_size(11.5).font_medium().text_color(markColor(t, f.mark)).child(f.mark)));
-      }
-    }
-    if (n > FILES) out.push(div().px(8).h(22).text_size(11).text_color(t.dim).child(`and ${n - FILES} more`));
+          .child(div().w(13).flex_none().text_center().text_size(11.5).font_medium().text_color(markColor(t, f.mark)).child(f.mark));
+      })).track_scroll(this.fileScroll).size_full().on_item_click((id, cx) => {
+        if (groups !== this.groups) return;
+        const slash = id.indexOf("/");
+        if (slash < 0) return;
+        const group = id.slice(0, slash), path = id.slice(slash + 1);
+        const file = files.find(f => f.group === group && f.path === path);
+        if (!file) return;
+        this.select(file, cx);
+        this.handle.focus();
+        cx.notify();
+      });
     return div().w(LIST).flex_none().h_full().relative().bg(t.chrome).border_r(1).border_color(t.border)
-      .child(v_flex().id("gd-files").absolute().inset_0().overflow_y_scroll().p(6).children(out))
-      .child(Scrollbar.vertical("gd-files").absolute().inset_0());
+      .child(div().absolute().inset_0().p(6).child(list))
+      .child(Scrollbar.vertical("gd-files").viewport_from_layout().absolute().inset_0());
   }
 
   // The commits of a file's history, in the place of the list of files: newest first, each

@@ -14,7 +14,7 @@ const src = name => new URL("../mods/git-diff/" + name + ".js", import.meta.url)
 const { hasSidebarList, SIDEBAR_LIST } = functionsFrom(src("navigation"), {}, ["hasSidebarList", "SIDEBAR_LIST"]);
 const { graphLayout } = functionsFrom(src("graph-view"), { DISPLAY_LANES: 48 }, ["graphLayout"]);
 
-function fixture({ zoom = 1, exec } = {}) {
+function fixture({ zoom = 1, exec, range } = {}) {
   const nodes = new Map(), labels = [], textNodes = new Map(), data = new Map(), requests = [], popups = [];
   const { cx, settle } = events();
   cx.stop_propagation = () => {};
@@ -57,8 +57,15 @@ function fixture({ zoom = 1, exec } = {}) {
     ...elements, ...git, settings, Popup: { new: (id, trigger) => element().id(id).child(trigger) },
   }, ["CommitCards"]);
   const graphHost = { CommitCards, Scrollbar: { vertical: element }, v_virtual_list(id, count, height, key, rows) {
+    const visible = range?.(id, count) ?? { start: 0, end: count };
+    const el = element().id(id);
+    Object.assign(nodes.get(id), { count, height, key, rows, visible });
     virtual = true;
-    try { return element().id(id).children(rows({ start: 0, end: count })); }
+    try {
+      const batch = rows(visible);
+      assert.equal(batch.length, visible.end - visible.start);
+      return el.children(batch);
+    }
     finally { virtual = false; }
   } };
   const fileRows = functionsFrom(src("file-row"), elements, ["fileLabel", "lineCounts"]);
@@ -71,7 +78,8 @@ function fixture({ zoom = 1, exec } = {}) {
   const cwd = "/repo";
   Object.assign(panel, { pin: { cwd }, choice: {}, surveys: new Map(), pending: {},
     writers: new Map(), drafts: new Map(), message: "", collapsed: new Set(), view: "work", panelWidth: 260,
-    bare: true, ask: r => requests.push(r), wsl: "Ubuntu" });
+    bare: true, ask: r => requests.push(r), wsl: "Ubuntu",
+    workScroll: graphScroll(), compactScroll: graphScroll(), changedScroll: graphScroll() });
   panel.reset();
   panel.root = cwd;
   panel.context = panel.key();
@@ -85,7 +93,24 @@ function fixture({ zoom = 1, exec } = {}) {
     panel.head({});
     panel.work({});
   };
-  return { panel, nodes, labels, textNodes, fileRows, data, requests, draw, settle, cx, elements, graphHost, popups };
+  const work = (i, right = 110, props = {}) => {
+    const scroll = panel.view === "work" ? panel.workScroll : panel.compactScroll;
+    const list = nodes.get("git-work"), viewport = nodes.get("git-work-viewport");
+    assert.ok(i >= list.visible.start && i < list.visible.end);
+    const width = (panel.panelWidth - 10) * zoom;
+    const y = (i + 0.5) * Math.round(list.height * zoom) - scroll.y * zoom;
+    const event = { bounds: { width }, local_position: { x: width - right * zoom, y }, ...props };
+    return {
+      hover: () => viewport.on_mouse_move(event, cx),
+      leave: () => viewport.on_hover(false, cx),
+      wheel: () => viewport.on_scroll_wheel(event, cx),
+      menu: () => list.on_item_secondary_click(list.key(i), event, cx),
+      press: () => viewport.on_mouse_down(event, cx),
+      release: () => list.on_item_click(list.key(i), cx),
+      click() { this.press(); this.release(); },
+    };
+  };
+  return { panel, nodes, labels, textNodes, fileRows, data, requests, draw, settle, cx, elements, graphHost, popups, work };
 }
 
 function hoverClock(cx) {
@@ -111,6 +136,7 @@ function hoverClock(cx) {
 
 function graphScroll(height = 260, total = 260) {
   return { y: 0, offset() { return { y: this.y }; }, viewport_size: () => ({ width: 280, height }),
+    scroll_to_item(i) { this.reveal = i; },
     content_size: () => ({ height: total }) };
 }
 
@@ -151,7 +177,7 @@ test("the minimum sidebar width makes room for the change count and staging acti
 });
 
 test("the compact Changes view keeps the composer below files and stages only the hovered group", () => {
-  const { panel, nodes, labels, requests, draw, cx } = fixture();
+  const { panel, nodes, labels, requests, draw, work } = fixture();
   const dialogs = [];
   const { rows } = functionsFrom(src("menu"), { openOverlay: p => dialogs.push(p.props.confirm) }, ["rows"]);
   let menu;
@@ -164,10 +190,13 @@ test("the compact Changes view keeps the composer below files and stages only th
   assert.ok(labels.includes("Untracked") && labels.includes("Unstaged") && labels.includes("+6"));
   for (const group of ["unstaged", "staged"]) {
     const key = group + "/src/main.ts";
-    nodes.get("scm-file-" + key).on_hover(true, cx);
+    const index = group === "unstaged" ? 3 : 1;
+    assert.equal(nodes.get("git-work").key(index), key);
+    work(index).hover();
     draw();
     assert.ok(!nodes.has("discard-" + key));
-    nodes.get("more-" + key).on_click({}, cx);
+    assert.ok(nodes.has("more-" + key));
+    work(index, 35).click();
     assert.ok(menu.some(x => x.label === "Open in Editor"));
     const discard = menu.find(x => x.label === "Discard Changes…");
     assert.equal(Boolean(discard), group === "unstaged");
@@ -177,7 +206,8 @@ test("the compact Changes view keeps the composer below files and stages only th
       assert.equal(dialogs[0].request.op, "discard");
       assert.match(dialogs[0].detail, /staged changes/);
     }
-    nodes.get("stage-" + key).on_click({}, cx);
+    assert.ok(nodes.has("stage-" + key));
+    work(index, 58).click();
   }
   assert.deepEqual(JSON.parse(JSON.stringify(requests)), [
     { op: "stage", paths: ["src/main.ts"] }, { op: "unstage", paths: ["src/main.ts"] },
@@ -190,7 +220,7 @@ test("the compact Changes view keeps the composer below files and stages only th
 });
 
 test("Changes reserves space for duplicate names and keeps actions and status in place", () => {
-  const { panel, nodes, textNodes, requests, draw, cx } = fixture();
+  const { panel, nodes, textNodes, requests, draw, work } = fixture();
   const key = "unstaged/src/main.ts", file = () => nodes.get("scm-file-" + key);
   draw();
   assert.equal(textNodes.get("main.ts").max_w, undefined); // Same path in both groups.
@@ -202,21 +232,146 @@ test("Changes reserves space for duplicate names and keeps actions and status in
     assert.equal(file().h, 26);
     const columns = () => file().children.slice(-2).map(item => item.w);
     assert.deepEqual(columns(), [46, 13]);
-    file().on_hover(true, cx);
+    work(3).hover();
     draw();
     assert.deepEqual(columns(), [46, 13]);
-    file().on_hover(false, cx);
+    work(3).leave();
   }
-  file().on_click({ modifiers: { control: true } }, cx);
+  work(3, 110, { modifiers: { control: true } }).click();
   draw();
   assert.ok(file().children.some(c => c.left === 0 && c.w === 2));
   assert.ok(nodes.has("stage-" + key));
-  nodes.get("scm-file-unstaged/test/main.ts").on_click({ modifiers: { control: true } }, cx);
-  file().on_hover(true, cx);
+  work(4, 110, { modifiers: { control: true } }).click();
+  work(3).hover();
   draw();
   assert.match(nodes.get("stage-" + key).tooltip, /2 selected files/);
-  nodes.get("stage-" + key).on_click({}, cx);
+  work(3, 58).click();
   assert.deepEqual(Array.from(requests[0].paths), ["src/main.ts", "test/main.ts"]);
+});
+
+test("Changes renders only the viewport and keeps Shift and Ctrl selections across 1,200 files at fractional zoom", () => {
+  let start = 0, probes = 0;
+  const zoom = 1.3, pitch = Math.round(26 * zoom) / zoom;
+  const { panel, nodes, draw, work, requests, textNodes } = fixture({ zoom, range: (_id, count) =>
+    ({ start, end: Math.min(count, start + 10) }) });
+  const files = Array.from({ length: 1200 }, (_, i) => ({ mark: "M", path: "src/" + i + ".ts" }));
+  files[500] = { mark: "M", get path() { probes++; return "other/1199.ts"; } };
+  panel.status.staged = [];
+  panel.status.unstaged = files;
+  panel.workScroll = graphScroll(260, 1201 * pitch);
+  draw();
+  assert.equal(nodes.get("git-work").count, 1201);
+  assert.equal(nodes.get("git-work").children.length, 10);
+  assert.ok(!nodes.has("scm-file-unstaged/src/1199.ts"));
+  work(1, 120, { modifiers: { control: true } }).click();
+  start = 1191;
+  panel.workScroll.y = start * pitch;
+  probes = 0;
+  draw();
+  const key = "unstaged/src/1199.ts";
+  work(1200).hover(); draw();
+  assert.equal(probes, 0, "hover and scroll reuse the full path index and count");
+  assert.equal(textNodes.get("1199.ts").max_w, "55%", "a duplicate can be off screen");
+  assert.equal(nodes.get("git-work").key(1200), key);
+  assert.ok(!nodes.has("scm-file-unstaged/src/0.ts"));
+  work(1200, 110, { modifiers: { shift: true } }).click();
+  draw();
+  assert.match(nodes.get("stage-" + key).tooltip, /1200 selected files/);
+  work(1199, 110, { modifiers: { control: true } }).click();
+  draw();
+  work(1200, 58).click();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].op, "stage");
+  assert.deepEqual(Array.from(requests[0].paths), files.filter((_, i) => i !== 1198).map(f => f.path));
+});
+
+test("Changes keeps buttons, folder folds, filters, double-click and conflict actions on their own rows", () => {
+  const { panel, nodes, draw, work, requests } = fixture({ zoom: 2 });
+  const opened = [];
+  panel.review = (...args) => opened.push(args);
+  panel.edit = path => opened.push(["edit", path]);
+  panel.resolve = path => opened.push(["resolve", path]);
+  panel.menu = m => opened.push(["menu", m.path]);
+  panel.folders = true;
+  panel.status.staged = [];
+  panel.status.unstaged = [
+    { path: "src/a.js", mark: "M" }, { path: "lib/a.js", mark: "D" }, { path: "src/b.js", mark: "M" },
+  ];
+  draw();
+  work(1, 34).click();
+  assert.deepEqual(Array.from(requests[0].paths), ["src/a.js", "src/b.js"]);
+  work(2).click();
+  work(3, 110, { click_count: 2 }).click();
+  work(5, 110, { click_count: 2 }).click();
+  work(5).menu();
+  assert.deepEqual(opened, [["work", "src/a.js", "unstaged"], ["edit", "src/b.js"],
+    ["work", "lib/a.js", "unstaged"], ["menu", "lib/a.js"]]);
+  work(1).click(); draw();
+  assert.equal(nodes.get("git-work").count, 4);
+  assert.ok(!nodes.has("scm-file-unstaged/src/a.js"));
+  assert.equal(panel.selection, null);
+  work(0).click(); draw();
+  assert.equal(nodes.get("git-work").count, 1);
+  panel.filtering = true;
+  panel.fileFilter = { value: () => "A.JS" };
+  draw();
+  assert.equal(nodes.get("git-work").count, 5, "filter temporarily expands folders and groups");
+  work(0).hover(); draw();
+  work(0, 48).click();
+  assert.deepEqual(Array.from(requests[1].paths), ["src/a.js", "lib/a.js"]);
+  panel.filtering = false;
+  panel.status.unstaged = [{ path: "conflict", mark: "!" }];
+  draw();
+  work(1, 58).click();
+  assert.deepEqual(opened.at(-1), ["resolve", "conflict"]);
+  assert.equal(requests.length, 2);
+});
+
+test("Changes drops stale button presses on refresh, release over a different row, busy state or checkout change", () => {
+  const { panel, work, draw, requests } = fixture();
+  panel.review = () => assert.fail("unexpected diff");
+  draw();
+  work(3).hover(); draw();
+  work(3, 58).press();
+  work(1).release();
+  work(3, 58).press();
+  work(3, 125, { pressed_button: "left" }).hover();
+  work(3).release();
+  const stale = work(3, 58);
+  stale.press();
+  panel.status.unstaged = [{ path: "replacement.ts", mark: "M" }];
+  draw();
+  stale.release();
+  work(3).hover(); draw();
+  panel.busy = "stage";
+  work(3, 58).click();
+  panel.busy = null;
+  panel.pin = { cwd: "/another" };
+  work(3, 58).click();
+  assert.deepEqual(requests, []);
+});
+
+test("scrolling under the pointer updates the hovered action after layout, including below Graph", () => {
+  const { panel, draw, work, nodes, cx } = fixture();
+  const tick = hoverClock(cx);
+  panel.status.staged = [];
+  panel.status.unstaged = Array.from({ length: 200 }, (_, i) => ({ path: "file-" + i, mark: "M" }));
+  panel.view = "graph";
+  panel.sel = { kind: "work" };
+  panel.detailHeight = 180;
+  panel.workScroll.y = 26 * 100;
+  draw();
+  work(1).hover(); draw();
+  assert.ok(nodes.has("stage-unstaged/file-0"));
+  work(1).wheel();
+  panel.compactScroll.y = 26 * 4;
+  tick(16); draw();
+  assert.ok(nodes.has("stage-unstaged/file-4"));
+  assert.ok(!nodes.has("stage-unstaged/file-0"));
+  work(5).wheel(); work(5).leave();
+  tick(32); draw();
+  assert.ok(!nodes.has("stage-unstaged/file-4"));
+  assert.equal(panel.workScroll.y, 2600);
 });
 
 test("the compact Git header can expose remote commands without starting a sync", () => {
@@ -673,7 +828,12 @@ test("opening a Graph file reuses the visible list for that commit and parent on
     return viewer.diffWidth();
   };
   panel.detail({});
-  nodes.get("git-c-0").on_click({}, cx);
+  const pick = i => {
+    const list = nodes.get("git-changed");
+    assert.ok(nodes.has("git-c-" + i));
+    list.on_item_click(list.key(i), cx);
+  };
+  pick(0);
   assert.equal(viewer.want.path, files[0].path);
   assert.equal(commitDiff.lookup(viewer.req, panel.wsl).files, files);
   assert.equal(await width(), 1100);
@@ -684,26 +844,97 @@ test("opening a Graph file reuses the visible list for that commit and parent on
   nodes.get("gd-toggle-list").on_click({}, cx);
   assert.equal(viewer.toolsOpen, false);
   assert.equal(await width(), 850);
-  nodes.get("git-c-1").on_click({}, cx);
+  pick(1);
   assert.equal(await width(), 850);
   viewer.take({ root: panel.root, source: { kind: "commit", sha, parent: other } }, cx);
   assert.equal(await width(), 850);
-  nodes.get("git-c-0").on_click({}, cx);
+  pick(0);
   assert.equal(await width(), 1100);
   side.hidden = true;
   assert.equal(await width(), 850);
   side.hidden = false;
   viewer.take({ root: panel.root, source: { kind: "commit", sha: other, parent } }, cx);
   assert.equal(await width(), 850);
-  nodes.get("git-c-0").on_click({}, cx);
+  pick(0);
   assert.equal(await width(), 1100);
   panel.sel.other = other;
   assert.equal(await width(), 850);
   delete panel.sel.other;
   panel.details.set(sha, { loading: true });
   assert.equal(await width(), 850);
-  panel.details.set(sha, { files: Array(301).fill(files[0]) });
-  assert.equal(await width(), 850);
+  panel.details.set(sha, { files: Array.from({ length: 301 }, (_, i) => ({ path: String(i), mark: "M" })) });
+  assert.equal(await width(), 1100, "large commits have a complete sidebar list too");
+});
+
+test("Graph, Stash and comparisons can open the last file and ignore clicks from an earlier revision", () => {
+  const sha = "d".repeat(40), parent = "e".repeat(40);
+  const { panel, nodes, labels, cx } = fixture({ range: (_id, end) => ({ start: end - 7, end }) });
+  const opened = [], menus = [];
+  panel.pane = (_, req) => opened.push(req);
+  panel.menu = menu => menus.push(menu);
+  panel.commits = [{ sha, parents: [parent], subject: "Large" }, { sha: parent, parents: [], subject: "Base" }];
+  panel.stashes = [{ sha, ref: "stash@{0}", subject: "Stashed" }];
+  panel.index.set(sha, 0);
+  panel.index.set(parent, 1);
+  panel.detailHeight = 120;
+  let old;
+  for (const [kind, n] of [["commit", 300], ["commit", 301], ["commit", 1200], ["stash", 1200], ["compare", 1200]]) {
+    const stash = kind === "stash", pair = kind === "compare";
+    panel.view = stash ? "refs" : "graph";
+    panel.sel = { kind: pair ? "commit" : kind, sha, other: pair ? parent : null };
+    const files = Array.from({ length: n }, (_, i) => ({ path: "src/" + i, mark: "M", add: 2, del: 1 }));
+    if (stash) Object.assign(files.at(-1), { untracked: true, mark: "U" });
+    panel.details.set(pair ? parent + ".." + sha : sha, { files });
+    nodes.clear(); labels.length = 0;
+    panel.detail({});
+    assert.ok(labels.includes(n + " files") && labels.includes("+" + (n * 2)) && labels.includes("−" + n));
+    assert.ok(!labels.some(label => label.startsWith("and ")));
+    const list = nodes.get("git-changed"), key = list.key(n - 1);
+    assert.equal(list.count, n);
+    assert.equal(list.children.length, 7);
+    assert.ok(!nodes.has("git-c-0") && nodes.has("git-c-" + (n - 1)));
+    if (old) {
+      const before = opened.length;
+      old.on_item_click(old.key(0), cx);
+      old.on_item_secondary_click(old.key(0), {}, cx);
+      assert.equal(opened.length, before);
+      assert.equal(menus.length, before);
+    }
+    list.on_item_click(key, cx);
+    list.on_item_secondary_click(key, {}, cx);
+    assert.equal(opened.at(-1).source.kind, kind);
+    assert.equal(opened.at(-1).group, stash ? "untracked" : null);
+    assert.equal(opened.at(-1).path, files.at(-1).path);
+    assert.equal(menus.at(-1).path, files.at(-1).path);
+    old = list;
+  }
+});
+
+test("the standalone Diff list renders only the requested range and selects the right side of a partially staged file", () => {
+  const { elements, graphHost, fileRows, nodes, cx, labels } = fixture({ range: (_id, end) => ({ start: end - 6, end }) });
+  const viewer = view(src("main"), { ...elements, ...graphHost, ...fileRows, review });
+  const files = Array.from({ length: 1200 }, (_, i) => ({ path: "src/" + i + ".js", mark: "M" }));
+  const picked = [];
+  Object.assign(viewer, { viewed: {}, req: { root: "/repo", source: { kind: "work" } }, handle: { focus() {} },
+    fileScroll: graphScroll(), select: file => picked.push(file), groups: [
+      { id: "staged", label: "Staged", files }, { id: "unstaged", label: "Unstaged", files: [files.at(-1)] },
+    ] });
+  viewer.list({});
+  const list = nodes.get("gd-files");
+  assert.equal(list.count, 1203);
+  assert.equal(list.children.length, 6);
+  assert.ok(labels.includes("Unstaged") && !labels.includes("0.js"));
+  for (const i of [1200, 1201, 1202]) list.on_item_click(list.key(i), cx);
+  assert.deepEqual(picked.map(f => [f.group, f.path]), [["staged", "src/1199.js"], ["unstaged", "src/1199.js"]]);
+  viewer.groups = [{ id: "files", files }];
+  viewer.list({});
+  list.on_item_click(list.key(1200), cx);
+  assert.equal(picked.length, 2);
+  const flat = nodes.get("gd-files");
+  assert.equal(flat.count, 1200);
+  flat.on_item_click(flat.key(1199), cx);
+  assert.equal(picked.at(-1).group, "files");
+  assert.equal(picked.at(-1).path, "src/1199.js");
 });
 
 test("manually opening both file lists leaves the standalone review preference alone", () => {

@@ -49,6 +49,8 @@ const CHROME = (name) => `mods/workspace-chrome/${name}.svg`;
 // The graph: a row's height, a column's width, the room left of the first column, and the
 // most columns drawn (a wider history is drawn with its last columns on top of each other).
 const ROW = 26, LANE = 12, PAD = 13, LANES = 9;
+const ACTION_WIDTH = 22;
+const countWidth = list => String(list.length).length * 8;
 const FONT = { body: 14, label: 13, meta: 12 };
 // In a row: the circle with the author's initials, and the least room the date has.
 const AVATAR = 22, AGO = 32;
@@ -57,8 +59,6 @@ const ACTS = 106;
 // The key of the row for what is not committed yet.
 const WORK = "WORK";
 const MOST = 10000;
-// Files listed for one commit, and uncommitted files drawn in one list.
-const FILES = 300;
 // The lower half's height, as a share of the panel's (`split`, dragged on the line above it,
 // kept; null: SPLIT). Neither half is ever shorter than SPLIT_LEAST.
 const SPLIT = 0.42, SPLIT_LEAST = 120;
@@ -84,8 +84,25 @@ const BUSY_MOST = 135000;
 
 const short = (sha) => sha.slice(0, 7);
 const base = path => path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
-// How a repository stands, from its status: { branch, changes (files), ahead, behind }.
-const stands = (st) => ({ branch: st.branch, changes: new Set([...st.staged, ...st.unstaged].map((f) => f.path)).size, ahead: st.ahead, behind: st.behind });
+// Each status read replaces the file arrays. Reuse the counts across the
+// header, repository strip and graph instead of scanning on every hover.
+const statusCounts = new WeakMap();
+function fileCounts(st) {
+  const cached = statusCounts.get(st), { staged, unstaged } = st;
+  const total = staged.length + unstaged.length;
+  if (cached?.staged === staged && cached.unstaged === unstaged && cached.total === total) return cached;
+  const paths = new Set();
+  for (const f of staged) paths.add(f.path);
+  let conflict = false;
+  for (const f of unstaged) {
+    paths.add(f.path);
+    if (f.mark === "!") conflict = true;
+  }
+  const result = { staged, unstaged, total, conflict, changes: paths.size };
+  statusCounts.set(st, result);
+  return result;
+}
+const stands = (st) => ({ branch: st.branch, changes: fileCounts(st).changes, ahead: st.ahead, behind: st.behind });
 const markColor = (t, mark) => (mark === "A" || mark === "U" ? t.ansi2 : mark === "D" || mark === "!" ? t.ansi1 : t.blocked);
 
 function selectedRow(el, t) {
@@ -215,6 +232,9 @@ export default class GitPanel {
     this.pending = {};
     this.handle = cx.focus_handle();
     this.scroll = VirtualListScrollHandle.new();
+    this.changedScroll = VirtualListScrollHandle.new();
+    this.workScroll = VirtualListScrollHandle.new();
+    this.compactScroll = VirtualListScrollHandle.new();
     this.tasks = [];
     this.cost = 0;
     this.paths = new Map();
@@ -222,7 +242,6 @@ export default class GitPanel {
     this.view = ["refs", "graph"].includes(view) ? view : "work";
     this.collapsed = new Set();
     this.folders = localStorage.getItem("folders") === "true";
-    this.limits = {};
     try { this.folded = JSON.parse(localStorage.getItem("folded") ?? "{}") ?? {}; } catch { this.folded = {}; }
     // Which repository is shown for a folder, when it is not the one the folder is in:
     // { folder's key: top folder }. And who writes commit messages.
@@ -313,6 +332,10 @@ export default class GitPanel {
 
   close() {
     this.cards?.cancel();
+    this.changedScroll?.release();
+    this.workWheel?.cancel();
+    this.workScroll?.release();
+    this.compactScroll?.release();
     this.workChanges?.close();
     for (const watcher of this.watches ?? []) watcher?.cancel?.();
     if (this.pending?.commitDrafts !== undefined) localStorage.setItem("commitDrafts", this.pending.commitDrafts);
@@ -370,7 +393,10 @@ export default class GitPanel {
     this.remoteTools = false;
     this.filtering = false;
     this.github = false;
-    this.limits = {};
+    this.detailTotals = null;
+    this.workIndex = this.workPress = null;
+    this.workScroll?.scroll_to_item(0);
+    this.compactScroll?.scroll_to_item(0);
     this.selection = null;
     this.foldedFolders = new Set();
     this.context = null; this.root = null; this.on = null; this.common = null; this.state = null;
@@ -1667,7 +1693,7 @@ export default class GitPanel {
       .when(Boolean(o.on), e => e.bg(t.accent + "16"))
       .when(!off, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
       // A button in a row: the click is not the row's too.
-      .on_click((_e, cx) => { cx.stop_propagation(); if (!off && this.settled()) act(cx); cx.notify(); })
+      .when(Boolean(act), el => el.on_click((_e, cx) => { cx.stop_propagation(); if (!off && this.settled()) act(cx); cx.notify(); }))
       .child(o.spin ? svg(CHROME("spinner")).size(13).flex_none().spin(900) : svg(icon).size(14).flex_none())
       .when(Boolean(o.label), (e) => e.child(div().child(o.label)));
   }
@@ -1787,7 +1813,7 @@ export default class GitPanel {
         .child(div().flex_1().min_w(0).truncate().child(this.state + " in progress"))
         .when(Boolean(progress[this.state]), row => row
           .child(this.button(t, "git-continue", CHROME("check"), "Continue", cx => this.ask({ op: "continue", operation: this.state }, cx),
-            { label: "Continue", off: st.unstaged.some(f => f.mark === "!") }))
+            { label: "Continue", off: fileCounts(st).conflict }))
           .when(this.state !== "Merge", e => e.child(this.button(t, "git-skip", CHROME("chevron-right"), "Skip this commit", () =>
             confirm("Skip this commit?", "Skip the current commit and discard its conflict resolution edits.", "Skip",
               { root: this.root, on: this.on, op: "skip", operation: this.state, expect: this.expected() }), { label: "Skip" })))
@@ -1989,21 +2015,16 @@ export default class GitPanel {
         .child(Scrollbar.vertical("git-refs").absolute().inset_0()));
   }
 
-  // One file of a list in the detail: its mark, its name, its folder, and how much changed.
-  // `o.act` is a button shown while the pointer is on the row.
-  file(t, id, f, o) {
-    const hot = this.hot === id;
+  // The list handles clicks. Virtual rows hold no event handlers or retained state.
+  file(t, id, f, wide) {
     const counts = Boolean(f.add || f.del);
     const width = counts ? Math.max(24, (String(f.add || 0).length + String(f.del || 0).length + 3) * 8) : 24;
-    return h_flex().id(id).h(ROW).flex_none().px(8).gap(6).items_center().rounded(5).cursor_pointer().tooltip(f.path).hover((s) => s.bg(t.hover))
-      .on_click((_e, cx) => { if (this.settled()) o.click(); cx.notify(); })
-      .on_mouse_down("right", () => o.menu?.())
-      .on_hover((hovered, cx) => { if (hovered) this.hot = id; else if (this.hot === id) this.hot = null; cx.notify(); })
+    return h_flex().id(id).w(wide).max_w_full().min_w(0).h(ROW).flex_none().px(8).gap(6).items_center().rounded(5)
+      .cursor_pointer().tooltip(f.path).hover(s => s.bg(t.hover))
       .child(div().w(13).text_center().flex_none().text_size(FONT.meta).text_color(markColor(t, f.mark)).child(f.mark))
       .child(fileLabel(t, f.path, { size: FONT.body, sidebar: true }))
-      .when(Boolean(o.act || counts), el => el.child(h_flex().w(width).flex_none().justify_end().items_center()
-        .when(hot && Boolean(o.act), e => e.child(this.button(t, `${id}-act`, o.act.icon, o.act.tip, o.act.run)))
-        .when(!(hot && o.act) && counts, e => e.child(lineCounts(t, f, FONT.meta)))));
+      .when(counts, el => el.child(h_flex().w(width).flex_none().justify_end().items_center()
+        .child(lineCounts(t, f, FONT.meta))));
   }
 
   heading(t, label, after) {
@@ -2011,7 +2032,7 @@ export default class GitPanel {
   }
 
   fileActions(t) {
-    const st = this.status, conflict = st.unstaged.some(f => f.mark === "!");
+    const st = this.status, { conflict } = fileCounts(st);
     const actions = [
       this.button(t, "scm-folders", CHROME(this.folders ? "files" : "folder"), this.folders ? "View as List" : "Group by Folder", () => {
         this.folders = !this.folders;
@@ -2075,127 +2096,221 @@ export default class GitPanel {
           .on_click(() => this.menu({ kind: "commit-actions" })).child(svg(CHROME("chevron-down")).size(13))));
   }
 
-  // The working tree and graph share a draft, but each list has its own viewport.
-  work(t) {
-    const st = this.status, total = st.staged.length + st.unstaged.length;
-    const conflict = st.unstaged.some(f => f.mark === "!");
-    const query = this.filtering ? this.fileFilter.value().toLowerCase().trim() : "";
-    const items = [];
-    // Bound disambiguation to the displayed page, even in a large checkout.
-    // A partially staged file appears twice but has only one location.
-    const locations = new Map();
-    const selected = groups(st).map(({ id, label, files }) => {
+  // Build a flat index once per status, filter or fold change. Keep complete
+  // group order for Shift-click, even when the anchor is far off screen.
+  workRows(query) {
+    const snapshot = fileCounts(this.status), cached = this.workIndex;
+    if (cached?.snapshot === snapshot && cached.query === query && cached.folders === this.folders &&
+        cached.stats === this.stats) return cached;
+    if (cached && cached.query !== query) {
+      this.workScroll.scroll_to_item(0);
+      this.compactScroll.scroll_to_item(0);
+    }
+    const rows = [], locations = new Map();
+    for (const { id, label, files } of groups(this.status)) {
       const filtered = query ? files.filter(f => f.path.toLowerCase().includes(query)) : files;
-      const limit = this.limits[id] ?? FILES, shown = filtered.slice(0, limit);
-      if (!this.folders) for (const { path } of shown) {
-        const name = base(path);
-        locations.set(name, locations.has(name) && locations.get(name) !== path ? null : path);
-      }
-      return { id, label, filtered, limit, shown };
-    });
-    const compact = this.view !== "work";
-    for (const { id, label, filtered, limit, shown } of selected) {
       if (!filtered.length) continue;
-      const folded = !query && this.collapsed.has(id), staged = id === "staged", merge = id === "merge";
-      const group = staged ? "staged" : "unstaged";
-      const sign = CHROME(staged ? "minus" : "plus"), op = staged ? "unstage" : "stage";
-      const key = "scm-group-" + id, hot = this.hot === key;
-      const name = { staged: "Staged", unstaged: "Unstaged", untracked: "Untracked", merge: "Conflicts" }[id] ?? label;
-      const folders = this.folders ? byFolder(shown) : new Map([["", shown]]);
-      const visible = this.folders ? [...folders].flatMap(([dir, list]) => this.foldedFolders.has(id + "/" + dir) && !query ? [] : list) : shown;
-      const picked = this.selection?.id === id ? visible.filter(f => this.selection.paths.has(f.path)).map(f => f.path) : [];
-      const totals = { add: 0, del: 0 };
-      if (!hot && filtered.length <= limit && id !== "untracked" && !merge) {
-        for (const file of filtered) {
-          const stat = this.stats[group][file.path];
-          if (stat) { totals.add += stat.add; totals.del += stat.del; }
+      const staged = id === "staged", merge = id === "merge";
+      const group = staged ? "staged" : "unstaged", totals = { add: 0, del: 0 };
+      const section = { id, label, filtered, staged, merge, group, totals, visible: this.folders ? [] : filtered };
+      const folded = !query && this.collapsed.has(id);
+      rows.push({ key: "scm-group-" + id, section, folded });
+      for (const f of filtered) {
+        if (!this.folders) {
+          const name = base(f.path);
+          locations.set(name, locations.has(name) && locations.get(name) !== f.path ? null : f.path);
+        }
+        const stat = !merge && id !== "untracked" && this.stats[group][f.path];
+        if (stat) { totals.add += stat.add; totals.del += stat.del; }
+      }
+      if (folded) continue;
+      for (const [dir, list] of this.folders ? byFolder(filtered) : [["", filtered]]) {
+        if (dir) {
+          const folder = id + "/" + dir, closed = !query && this.foldedFolders.has(folder);
+          rows.push({ key: "scm-dir-" + folder, section, folder, dir, list, folded: closed });
+          if (closed) continue;
+        }
+        for (const file of list) {
+          if (this.folders) section.visible.push(file);
+          rows.push({ key: id + "/" + file.path, section, dir, file });
         }
       }
-      items.push(h_flex().id(key).h(28).flex_none().pl(9).pr(10).gap(6).items_center()
-        .hover(s => s.bg(t.hover)).cursor_pointer()
-        .on_hover((on, cx) => { if (on) this.hot = key; else if (this.hot === key) this.hot = null; cx.notify(); })
-        .on_click((_, cx) => { if (!query) { if (folded) this.collapsed.delete(id); else this.collapsed.add(id); cx.notify(); } })
-        .on_mouse_down("right", () => this.menu({ kind: "work" }))
+    }
+    return this.workIndex = { snapshot, query, folders: this.folders, stats: this.stats, rows, locations };
+  }
+
+  workRow(t, row, index, width) {
+    const { key, section, dir, list, file, folded, folder } = row;
+    const { id, label, filtered, staged, merge, group, totals } = section;
+    const picked = this.selection?.id === id ? this.selection.paths : null;
+    const count = picked?.size ?? 0, hot = this.hot === key;
+    const sign = CHROME(staged ? "minus" : "plus");
+    const button = (id, icon, tip) => this.button(t, id, icon, tip, null).w(ACTION_WIDTH);
+    const el = h_flex().w(width).max_w_full().min_w(0).h(ROW).flex_none().items_center().cursor_pointer();
+    if (folder) return el.id(key).pl(15).pr(9).gap(6).hover(s => s.bg(t.hover)).tooltip(dir)
+      .child(svg(CHROME(folded ? "chevron-right" : "chevron-down")).size(11).text_color(t.dim))
+      .child(svg(CHROME("folder")).size(14).text_color(t.muted))
+      .child(div().flex_1().min_w(0).truncate().text_ellipsis_start().text_size(FONT.label).text_color(t.muted).child(dir))
+      .when(!merge, e => e.child(button("dir-action-" + folder, sign, staged ? "Unstage listed files" : "Stage listed files")))
+      .child(div().flex_none().w(countWidth(list)).text_size(FONT.meta).text_color(t.git_secondary ?? t.dim).child(String(list.length)));
+    if (!file) {
+      const name = { staged: "Staged", unstaged: "Unstaged", untracked: "Untracked", merge: "Conflicts" }[id] ?? label;
+      return el.id(key).pl(9).pr(10).gap(6).hover(s => s.bg(t.hover))
         .child(svg(CHROME(folded ? "chevron-right" : "chevron-down")).size(12).flex_none().text_color(t.muted))
         .child(div().min_w(0).truncate().font_semibold().text_size(FONT.label).text_color(merge ? t.ansi1 : t.muted).child(name))
         .child(div().text_color(t.git_secondary ?? t.dim).text_size(FONT.meta).child(String(filtered.length)))
-        .when(!folded && picked.length > 1, e => e.child(div().min_w(0).truncate().text_color(t.accent).text_size(FONT.meta).child(picked.length + " selected")))
+        .when(!folded && count > 1, e => e.child(div().min_w(0).truncate().text_color(t.accent).text_size(FONT.meta).child(count + " selected")))
         .child(div().flex_1())
-        .when(hot && !merge, e => e.child(this.button(t, "group-act-" + id, sign,
-          (staged ? "Unstage" : "Stage") + " all listed files", cx => this.ask({ op, paths: filtered.map(f => f.path) }, cx))))
-        .when(hot, e => e.child(this.button(t, "work-actions-" + id, ICON("more"), "File actions", () => this.menu({ kind: "work" }))))
-        .when(!hot && picked.length < 2 && Boolean(totals.add || totals.del), e => e.child(lineCounts(t, totals, FONT.meta))));
-      if (!folded) for (const [dir, list] of folders) {
-        if (dir) {
-          const k = id + "/" + dir, closed = !query && this.foldedFolders.has(k);
-          items.push(h_flex().id("scm-dir-" + k).h(ROW).flex_none().pl(15).pr(9).gap(6).items_center()
-            .cursor_pointer().hover(s => s.bg(t.hover)).tooltip(dir)
-            .on_click((_, cx) => {
-              if (closed) this.foldedFolders.delete(k); else if (!query) this.foldedFolders.add(k);
-              this.selection = null;
-              cx.notify();
-            })
-            .child(svg(CHROME(closed ? "chevron-right" : "chevron-down")).size(11).text_color(t.dim))
-            .child(svg(CHROME("folder")).size(14).text_color(t.muted))
-            .child(div().flex_1().truncate().text_ellipsis_start().text_size(FONT.label).text_color(t.muted).child(dir))
-            .when(!merge, e => e.child(this.button(t, "dir-action-" + k, sign, staged ? "Unstage listed files" : "Stage listed files",
-              cx => this.ask({ op, paths: list.map(f => f.path) }, cx))))
-            .child(div().text_size(FONT.meta).text_color(t.git_secondary ?? t.dim).child(String(list.length))));
-          if (closed) continue;
-        }
-        for (const f of list) {
-          const key = id + "/" + f.path;
-          const chosen = this.selection?.id === id && this.selection.paths.has(f.path);
-          const paths = chosen ? picked : [f.path];
-          const { add = 0, del = 0 } = this.stats[group][f.path] ?? {};
-          const color = markColor(t, f.mark), actions = this.hot === key || Boolean(chosen && picked.length === 1);
-          const icon = fileIcon(this.fileIcons, f.path, { light: isLight(t.background) });
-          const menu = () => this.menu({ kind: "file", path: f.path, mark: f.mark, staged, work: true,
-            both: st.staged.some(x => x.path === f.path) && st.unstaged.some(x => x.path === f.path) });
-          const tip = f.path + (add || del ? "   +" + add + "  −" + del : "");
-          const counts = this.panelWidth >= 400 && Boolean(add || del);
-          const slot = Math.max(merge ? 104 : 46, counts ? (String(add).length + String(del).length + 3) * 8 : 0);
-          items.push(h_flex().id("scm-file-" + key).h(ROW).flex_none().pl(dir ? 31 : 8).pr(6).gap(5)
-            .min_w(0).items_center().rounded(5).cursor_pointer().tooltip(tip)
-            .when(Boolean(chosen), e => selectedRow(e, t))
-            .when(!chosen, e => e.hover(s => s.bg(t.hover)))
-            .on_hover((on, cx) => { if (on) this.hot = key; else if (this.hot === key) this.hot = null; cx.notify(); })
-            .on_mouse_down("right", menu)
-            .on_click((ev, cx) => {
-              if (!this.settled()) return;
-              this.selection = selectFiles(this.selection, id, visible, f.path, ev.modifiers);
-              if (!merge && (ev.modifiers?.control || ev.modifiers?.platform || ev.modifiers?.shift)) { cx.notify(); return; }
-              if (merge) this.resolve(f.path);
-              else if (ev.click_count === 2 && f.mark !== "D") this.edit(f.path);
-              else this.review("work", f.path, group);
-              cx.notify();
-            })
-            .child(icon ? image(icon).size(15).flex_none() : svg(CHROME("file-text")).size(15).flex_none().text_color(t.muted))
-            .child(fileLabel(t, f.path, { grouped: Boolean(dir), size: FONT.body, sidebar: true, duplicate: locations.get(base(f.path)) === null }))
-            .child(h_flex().flex_none().w(slot).gap(1).items_center().justify_end()
-              .when(!actions && !merge && counts, e => e.child(lineCounts(t, { add, del }, FONT.meta)))
-              .when(merge, e => e.child(this.button(t, "resolve-" + key, ICON("edit"), "Merge Editor", () => this.resolve(f.path), { label: "Resolve" })))
-              .when(actions && !merge, e => e.child(this.button(t, "stage-" + key, sign,
-                (staged ? "Unstage " : "Stage ") + (paths.length > 1 ? paths.length + " selected files" : "Changes"),
-                cx => this.ask({ op, paths }, cx))))
-              .when(actions || merge, e => e.child(this.button(t, "more-" + key, ICON("more"), "File actions", menu))))
-            .child(div().w(13).flex_none().text_center().text_size(FONT.meta).font_medium().text_color(color).child(f.mark)));
-        }
-      }
-      if (!folded && filtered.length > limit) items.push(this.button(t, "more-" + id, CHROME("chevron-down"), "Load more",
-        () => { this.limits[id] = limit + FILES; }, { label: "Show more · " + (filtered.length - limit) + " remaining" }));
+        .when(hot && !merge, e => e.child(button("group-act-" + id, sign, (staged ? "Unstage" : "Stage") + " all listed files")))
+        .when(hot, e => e.child(button("work-actions-" + id, ICON("more"), "File actions")))
+        .when(!hot && count < 2 && Boolean(totals.add || totals.del), e => e.child(lineCounts(t, totals, FONT.meta)));
     }
-    if (!items.length) items.push(v_flex().px(14).py(20).gap(5).items_center()
+    const chosen = picked?.has(file.path), actions = hot || Boolean(chosen && count === 1);
+    const { add = 0, del = 0 } = index.stats[group][file.path] ?? {};
+    const icon = fileIcon(this.fileIcons, file.path, { light: isLight(t.background) });
+    const tip = file.path + (add || del ? "   +" + add + "  −" + del : "");
+    const counts = this.panelWidth >= 400 && Boolean(add || del);
+    const slot = Math.max(merge ? 104 : 46, counts ? (String(add).length + String(del).length + 3) * 8 : 0);
+    return el.id("scm-file-" + key).pl(dir ? 31 : 8).pr(6).gap(5).rounded(5).tooltip(tip)
+      .when(Boolean(chosen), e => selectedRow(e, t))
+      .when(!chosen, e => e.hover(s => s.bg(t.hover)))
+      .child(icon ? image(icon).size(15).flex_none() : svg(CHROME("file-text")).size(15).flex_none().text_color(t.muted))
+      .child(fileLabel(t, file.path, { grouped: Boolean(dir), size: FONT.body, sidebar: true,
+        duplicate: index.locations.get(base(file.path)) === null }))
+      .child(h_flex().flex_none().w(slot).gap(1).items_center().justify_end()
+        .when(!actions && !merge && counts, e => e.child(lineCounts(t, { add, del }, FONT.meta)))
+        .when(merge, e => e.child(this.button(t, "resolve-" + key, ICON("edit"), "Merge Editor", null, { label: "Resolve" })))
+        .when(actions && !merge, e => e.child(button("stage-" + key, sign,
+          (staged ? "Unstage " : "Stage ") + (chosen && count > 1 ? count + " selected files" : "Changes"))))
+        .when(actions || merge, e => e.child(button("more-" + key, ICON("more"), "File actions"))))
+      .child(div().w(13).flex_none().text_center().text_size(FONT.meta).font_medium().text_color(markColor(t, file.mark)).child(file.mark));
+  }
+
+  workMenu({ section, file, folder }) {
+    if (folder) return;
+    if (!file) return this.menu({ kind: "work" });
+    const { staged, unstaged } = this.status;
+    this.menu({ kind: "file", path: file.path, mark: file.mark, staged: section.staged, work: true,
+      both: staged.some(f => f.path === file.path) && unstaged.some(f => f.path === file.path) });
+  }
+
+  // The native list reports the pressed key but not modifiers, click count
+  // or which button was under the pointer. Capture those on the parent.
+  workAction(row, right) {
+    const { key, section, file, folder, list } = row;
+    const within = offset => right >= offset && right < offset + ACTION_WIDTH;
+    if (folder) return !section.merge && within(9 + countWidth(list) + 6) ? "stage" : null;
+    const picked = this.selection?.id === section.id ? this.selection.paths : null;
+    const single = file && picked?.size === 1 && picked.has(file.path);
+    if (!single && this.hot !== key && !(file && section.merge)) return null;
+    const edge = file ? 6 + 13 + 5 : 10;
+    if (within(edge)) return "menu";
+    if (!section.merge && within(edge + ACTION_WIDTH + (file ? 1 : 6))) return "stage";
+    return null;
+  }
+
+  activateWork(row, press, cx) {
+    const { section, file, folder, list, folded } = row;
+    const { id, staged, merge, group, visible, filtered } = section;
+    if (press?.action) {
+      if (this.busy) return;
+      if (press.action === "menu") return this.workMenu(row);
+      const chosen = this.selection?.id === id && this.selection.paths.has(file?.path);
+      const paths = !file ? (list ?? filtered).map(f => f.path) : chosen
+        ? visible.filter(f => this.selection.paths.has(f.path)).map(f => f.path) : [file.path];
+      this.ask({ op: staged ? "unstage" : "stage", paths }, cx);
+    } else if (!file) {
+      if (this.workIndex.query) return;
+      const set = folder ? this.foldedFolders : this.collapsed;
+      if (folded) set.delete(folder ?? id); else set.add(folder ?? id);
+      if (folder) this.selection = null;
+      this.workIndex = null;
+    } else {
+      const modifiers = press?.modifiers;
+      this.selection = selectFiles(this.selection, id, visible, file.path, modifiers);
+      if (merge) this.resolve(file.path);
+      else if (!modifiers?.control && !modifiers?.platform && !modifiers?.shift) {
+        if (press?.click_count === 2 && file.mark !== "D") this.edit(file.path);
+        else this.review("work", file.path, group);
+      }
+    }
+  }
+
+  workList(t, index, compact) {
+    const { rows } = index, scroll = compact ? this.compactScroll : this.workScroll;
+    const width = this.panelWidth - (this.bare ? 10 : 12);
+    const zoom = Number(settings()?.zoom) || 1;
+    const current = () => this.workIndex === index && fileCounts(this.status) === index.snapshot &&
+      this.context === this.key() && (compact ? this.view === "graph" && this.sel?.kind === "work" : this.view === "work");
+    // Use the measured pitch to avoid accumulated pixel rounding at fractional zoom.
+    const hit = e => {
+      if (!e.local_position) return;
+      const height = scroll.content_size().height;
+      const pitch = height > scroll.viewport_size().height && Math.abs(height / rows.length - ROW) <= 1
+        ? height / rows.length : Math.round(ROW * zoom) / zoom;
+      return rows[Math.floor((scroll.offset().y + e.local_position.y / zoom) / pitch)];
+    };
+    const action = (row, e) => row && e.bounds ? this.workAction(row, (e.bounds.width - e.local_position.x) / zoom) : null;
+    const hover = (e, cx) => {
+      this.workWheel?.cancel();
+      this.workWheel = null;
+      const row = e && hit(e), key = row?.key;
+      // A horizontal drag can still end on the same native item. Moving
+      // off the initial button must not stage that row or the entire group.
+      const press = this.workPress;
+      if (press?.action && (row !== press.row || action(row, e) !== press.action)) press.cancelled = true;
+      if (this.hot !== key) { this.hot = key; cx.notify(); }
+    };
+    const list = v_virtual_list("git-work", rows.length, ROW, i => rows[i].key, range =>
+      rows.slice(range.start, range.end).map(row => this.workRow(t, row, index, width)))
+      .track_scroll(scroll).size_full()
+      .on_item_click((key, cx) => {
+        const press = this.workPress;
+        this.workPress = null;
+        if (!current() || !this.settled()) return;
+        if (press && (press.cancelled || press.index !== index || press.row?.key !== key)) return;
+        const row = press ? press.row : rows.find(r => r.key === key);
+        if (!row) return;
+        this.activateWork(row, press, cx);
+        cx.notify();
+      })
+      .on_item_secondary_click(key => {
+        if (!current()) return;
+        const row = rows.find(r => r.key === key);
+        if (row) this.workMenu(row);
+      });
+    return div().id("git-work-viewport").absolute().left(5).right(5).top(4).bottom(8)
+      .on_mouse_move(hover)
+      .on_hover((over, cx) => { if (!over) hover(null, cx); })
+      .on_scroll_wheel((e, cx) => {
+        // The offset can update one layout after the wheel event.
+        this.workPointer = e;
+        this.workWheel ??= cx.timer.after(16, cx => {
+          this.workWheel = null;
+          if (current()) hover(this.workPointer, cx);
+        });
+      })
+      .on_mouse_down("left", e => {
+        const row = hit(e);
+        this.workPress = { index, row, modifiers: e.modifiers, click_count: e.click_count, action: action(row, e) };
+      })
+      .child(list).child(Scrollbar.vertical("git-work").viewport_from_layout().absolute().inset_0());
+  }
+
+  // The working tree and graph share a draft, but each list has its own viewport.
+  work(t) {
+    const { total, conflict } = fileCounts(this.status);
+    const query = this.filtering ? this.fileFilter.value().toLowerCase().trim() : "";
+    const compact = this.view !== "work", index = this.workRows(query);
+    const content = index.rows.length ? this.workList(t, index, compact) : v_flex().px(14).py(20).gap(5).items_center()
       .child(svg(CHROME(total ? "search" : "circle-check")).size(20).text_color(total ? t.dim : t.done))
-      .child(div().text_size(FONT.label).text_color(t.muted).child(total ? "No matching files" : "Working tree clean")));
+      .child(div().text_size(FONT.label).text_color(t.muted).child(total ? "No matching files" : "Working tree clean"));
     const box = v_flex().size_full().min_h(0).min_w(0);
     if (compact) box.child(h_flex().h(28).px(9).gap(2).flex_none().items_center()
       .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(FONT.label).text_color(t.muted).child("Changes"))
       .children(this.fileActions(t)));
     if (this.filtering) box.child(Input.new(this.fileFilter).text_size(FONT.body).mx(9).mt(6).h(28).px(8).rounded(4).border_1().border_color(t.accent).bg(t.background));
-    box.child(div().flex_1().min_h(0).relative()
-      .child(v_flex().id("git-work").absolute().inset_0().overflow_y_scroll().px(5).pt(4).pb(8).children(items))
-      .child(Scrollbar.vertical("git-work").absolute().inset_0()));
+    box.child(div().flex_1().min_h(0).relative().child(content));
     // Leave room for the file list below the graph when the divider is low.
     if (!this.state && !conflict) {
       if (compact && this.detailHeight < 240) {
@@ -2213,21 +2328,47 @@ export default class GitPanel {
 
   // The files of a commit or a stash, under what is said about it.
   changed(t, sha, top) {
-    const d = this.details.get(sha);
-    const files = d?.files ?? [];
-    const rows = files.slice(0, FILES).map((f, i) => this.file(t, `git-c-${i}`, f, {
-      click: () => this.show(f.path, f.untracked ? "untracked" : null),
-      menu: () => this.menu({ kind: "file", path: f.path, mark: f.mark, staged: false, work: false }),
-    }));
-    if (files.length > FILES) rows.push(div().px(8).h(22).text_size(FONT.meta).text_color(t.dim).child(`and ${files.length - FILES} more`));
-    const add = files.reduce((n, f) => n + (f.add || 0), 0), del = files.reduce((n, f) => n + (f.del || 0), 0);
-    return div().size_full().relative()
-      .child(v_flex().id("git-changed").absolute().inset_0().overflow_y_scroll().p(6)
-        .child(top(d))
-        .child(this.heading(t, d?.loading || !d ? "Reading…" : d.error ? "Could not be read" : `${files.length} file${files.length === 1 ? "" : "s"}`,
-          [div().text_color(t.ansi2).child(add ? `+${add}` : ""), div().text_color(t.ansi1).child(del ? `−${del}` : "")]))
-        .children(rows))
-      .child(Scrollbar.vertical("git-changed").absolute().inset_0());
+    const d = this.details.get(sha), files = d?.files ?? [], selection = this.sel;
+    if (this.detailTotals?.sha !== sha) this.changedScroll?.scroll_to_item(0);
+    if (this.detailTotals?.sha !== sha || this.detailTotals.files !== files || this.detailTotals.count !== files.length) {
+      let add = 0, del = 0;
+      for (const f of files) { add += f.add || 0; del += f.del || 0; }
+      this.detailTotals = { sha, files, count: files.length, add, del };
+    }
+    const { add, del } = this.detailTotals;
+    const box = v_flex().size_full().min_h(0).p(6);
+    // Keep the commit and its actions outside the virtual rows. Long stash
+    // messages and comparisons must leave space for at least one file.
+    const header = top(d);
+    if (selection.kind === "stash" || selection.other)
+      header.id("git-change-summary").max_h(Math.max(40, (this.detailHeight ?? 170) - 36 - ROW)).overflow_y_scrollbar();
+    box.child(header.flex_none())
+      .child(this.heading(t, d?.loading || !d ? "Reading…" : d.error ? "Could not be read" : `${files.length} file${files.length === 1 ? "" : "s"}`,
+        [div().text_color(t.ansi2).child(add ? `+${add}` : ""), div().text_color(t.ansi1).child(del ? `−${del}` : "")]));
+    if (!files.length) return box;
+    const wide = this.panelWidth - (this.bare ? 12 : 14);
+    // File order is immutable within this revision. Include it in the key
+    // so a late release cannot pick the same index in another commit.
+    const prefix = sha + "/";
+    const current = key => {
+      if (key.startsWith(prefix) && this.sel === selection && this.details.get(sha)?.files === files && this.context === this.key())
+        return files[Number(key.slice(prefix.length))];
+    };
+    const list = v_virtual_list("git-changed", files.length, ROW, i => prefix + i, range =>
+      files.slice(range.start, range.end).map((f, i) => this.file(t, "git-c-" + (range.start + i), f, wide)))
+      .track_scroll(this.changedScroll).size_full()
+      .on_item_click((key, cx) => {
+        const f = current(key);
+        if (!f || !this.settled()) return;
+        this.show(f.path, f.untracked ? "untracked" : null);
+        cx.notify();
+      })
+      .on_item_secondary_click(key => {
+        const f = current(key);
+        if (f) this.menu({ kind: "file", path: f.path, mark: f.mark, staged: false, work: false });
+      });
+    return box.child(div().relative().flex_1().min_h(0).child(list)
+      .child(Scrollbar.vertical("git-changed").viewport_from_layout().absolute().inset_0()));
   }
 
   detail(t) {
@@ -2326,13 +2467,13 @@ export default class GitPanel {
     cx.notify();
   }
 
-  // The review pane still needs its list if the sidebar filters or truncates it.
+  // The review pane still needs its list while the sidebar is filtered or loading.
   listSource() {
     if (this.view === "work" && !this.filtering) return { kind: "work" };
     const s = this.sel;
     if (this.view !== "graph" || s?.kind !== "commit" || s.other) return null;
     const c = this.commits[this.index.get(s.sha)], detail = this.details.get(s.sha);
-    if (!c || detail?.loading || detail?.error || !detail?.files?.length || detail.files.length > FILES) return null;
+    if (!c || detail?.loading || detail?.error || !detail?.files?.length) return null;
     return { kind: "commit", sha: c.sha, parent: c.parents[0] ?? null };
   }
 
