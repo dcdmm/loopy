@@ -55,6 +55,25 @@ const STAT = `${FILE_STAMP}
 [ -f "$1" ] || exit 2
 file_stamp "$1"`;
 
+// One WSL process checks both the worktree file and the last commit.
+// An untracked file has a valid stamp and no blob.
+const TEXT_CHECK = `${STAT} || exit 1
+git rev-parse --verify --quiet "HEAD:./$2" 2>/dev/null || :`;
+
+export async function textCheck(path) {
+  const slash = path.lastIndexOf("/");
+  const r = await exec("sh", ["-c", TEXT_CHECK, "editor-check", path, path.slice(slash + 1)],
+    { cwd: path.slice(0, slash) || "/", timeout: 10000 });
+  if (r.code === 2) return { info: null };
+  const [key, hash, ...extra] = r.stdout.trimEnd().split("\n");
+  const size = Number(key.split(" ")[0]);
+  if (r.code || extra.length || !/^\d+ /.test(key) || !Number.isSafeInteger(size) ||
+      (hash && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(hash))) {
+    throw Error("Could not check the text file");
+  }
+  return { info: { key, size }, oid: hash || null };
+}
+
 export function format(path) {
   if (RASTER.test(path)) return "image";
   if (/\.(docx?|rtf|odt|pptx?|odp)$/i.test(path)) return "document";

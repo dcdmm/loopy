@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { events, view } from "./mod-view.mjs";
+import { spawnSync } from "node:child_process";
+import { events, functionsFrom, view } from "./mod-view.mjs";
 
 const source = new URL("../mods/file-editor/main.js", import.meta.url);
 const SAVES = Symbol.for("loopy.fileSaves.v1");
@@ -280,6 +281,97 @@ test("returning to a visible split rechecks both local files once, then resumes 
   assert.deepEqual(reads, ["one", "two", "one", "two", "one"]);
   assert.deepEqual(git, reads);
 });
+
+test("a visible WSL file checks its stamp and HEAD together, with a full read once a minute", async () => {
+  let now = 10000, probes = 0, reads = 0, key = "v1", oid = "old";
+  const runs = [];
+  const { ed, open, tick, settle, cx, disk } = editor({
+    app: () => ({ active: true, visible: true }), Date: { now: () => now }, settings: () => ({ wsl: "Ubuntu" }),
+    previews: { binary: () => false, async textCheck() { probes++; return { info: { key, size: 5 }, oid }; } },
+    async readTextFile(path) { reads++; return disk.get(path) ?? null; },
+    async exec(cmd, args) { runs.push([cmd, ...args]); return { code: 0, stdout: "before" }; },
+  });
+  delete ed.head;
+  ed.mark = () => false;
+  const d = open("/repo/file", { headAt: 0, oid });
+  Object.assign(d.state, { selected_range: () => ({ start: 0 }), set_value(text) { this.text = text; },
+    set_tab_size() {}, set_selected_range() {} });
+  const advance = async () => { now += 5000; tick(5000); await settle(); };
+  ed.poll(cx);
+  await settle();
+  for (let n = 0; n < 11; n++) await advance();
+  assert.deepEqual([probes, reads, runs.length], [12, 1, 0]);
+  disk.set(d.path, "other"); // Simulate an external write with the same timestamp.
+  await advance();
+  assert.deepEqual([reads, d.state.text], [2, "other"]);
+  oid = "new";
+  await advance();
+  assert.deepEqual(runs, [["git", "cat-file", "blob", "new"]]);
+  assert.equal(reads, 2);
+  key = "v2";
+  disk.set(d.path, "third");
+  await advance();
+  assert.deepEqual([reads, d.state.text], [3, "third"]);
+  ed.look(d, cx); // Explicit focus ignores the cached stamp.
+  await settle();
+  assert.equal(reads, 4);
+  disk.delete(d.path);
+  key = null;
+  await advance();
+  assert.equal(d.notice, "gone");
+});
+
+test("failed file checks fall back to a conflict-safe read and stale probes cannot cross renames", async () => {
+  const pending = Promise.withResolvers();
+  let reads = 0, delayed = true;
+  const { ed, cx, open, disk, settle } = editor({
+    app: () => ({ visible: true, active: true }),
+    previews: { binary: () => false, async stamp() { if (delayed) return pending.promise; throw Error("offline"); } },
+    async readTextFile(path) { reads++; return disk.get(path); },
+  });
+  const d = open("/one");
+  ed.pollText(d, cx);
+  d.path = "/two";
+  pending.resolve({ key: "old" });
+  await settle();
+  assert.equal(reads, 0);
+  assert.equal(d.info, undefined);
+  delayed = false;
+  disk.set("/two", "external");
+  ed.pollText(d, cx);
+  d.state.text = "typing";
+  await settle();
+  assert.deepEqual([reads, d.notice, d.disk, d.text], [1, "changed", "external", "typing"]);
+});
+
+test("WSL text checks pass special paths as data and identify tracked and untracked files",
+  { skip: process.platform === "win32" }, async t => {
+    const dir = await mkdtemp(join(tmpdir(), "loopy text-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const path = join(dir, "a $value'\nfile.py");
+    await writeFile(path, "start");
+    const run = (cmd, args, cwd = dir) => spawnSync(cmd, args, { cwd, encoding: "utf8" });
+    assert.equal(run("git", ["init", "-q"]).status, 0);
+    const { textCheck } = functionsFrom(new URL("../mods/file-editor/preview.js", import.meta.url), {
+      exec: async (cmd, args, { cwd }) => {
+        assert.ok(!args[1].includes(path));
+        const r = run(cmd, args, cwd);
+        return { code: r.status, stdout: r.stdout };
+      },
+    }, ["textCheck"]);
+    const initial = await textCheck(path);
+    assert.equal(initial.info.size, 5);
+    assert.equal(initial.oid, null);
+    assert.equal(run("git", ["add", "--", path]).status, 0);
+    assert.equal(run("git", ["-c", "commit.gpgsign=false", "-c", "user.name=Test", "-c", "user.email=t@example.org",
+      "commit", "-qm", "initial"]).status, 0);
+    const saved = await textCheck(path);
+    assert.equal(saved.oid, run("git", ["hash-object", path]).stdout.trim());
+    await writeFile(path, "updated");
+    const next = await textCheck(path);
+    assert.equal(next.oid, saved.oid);
+    assert.notEqual(next.info.key, saved.info.key);
+  });
 
 test("no toolbar Save button, and the save command flushes once without waiting", async () => {
   const { ed, cx, open, type, tick, settle, writes } = editor();

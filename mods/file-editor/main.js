@@ -70,9 +70,9 @@ const SEARCH = "project-search", ASK = "project-search.toggle-ask";
 const FRESH = 10000;
 // More text than this is shown cut short, and read-only.
 const MOST = 400000;
-// How often the file shown is read again, to notice a change made elsewhere (an agent, git),
-// and how often the timer checks while the editor is visible.
-const LOOK_EVERY = 5000, LOOK_TICK = 1000;
+// Poll visible files for external edits. Periodically verify the full text
+// even on filesystems where two writes can share a timestamp.
+const LOOK_EVERY = 5000, LOOK_TICK = 1000, VERIFY_TEXT_EVERY = 60000;
 // How long after the last key the unsaved text is put in localStorage.
 const STASH_AFTER = 800;
 const AUTO_SAVE_AFTER = 1000;
@@ -261,11 +261,35 @@ export default class FileEditor extends View {
     cx.timer.after(LOOK_TICK, cx => this.poll(cx));
     const now = Date.now();
     if (this.lookedAt != null && now - this.lookedAt < LOOK_EVERY) return;
+    const resume = this.lookedAt == null;
     this.lookedAt = now;
+    const seen = new Set();
     for (const side of this.sides) {
-      const d = this.doc(side);
-      if (d && !d.on) { this.look(d, cx); this.head(d, cx); }
+      const shown = this.doc(side), d = shown?.of ?? shown;
+      if (!d || d.on || seen.has(d)) continue;
+      seen.add(d);
+      if (!d.state || d.readonly || d.saving || d.csvEdit || d.notice) {
+        this.look(d, cx); this.head(d, cx);
+      } else this.pollText(d, cx, resume);
     }
+  }
+
+  pollText(d, cx, resume) {
+    if (d.polling || d.looking) return;
+    const { path, base, headAt } = d;
+    d.polling = true;
+    cx.spawn(async cx => {
+      let info, oid;
+      try {
+        if (settings()?.wsl && path.startsWith("/")) ({ info, oid } = await previews.textCheck(path));
+        else info = await previews.stamp(path, null);
+      } catch { /* An unavailable stamp requires a normal read. */ }
+      finally { d.polling = false; }
+      if (this.closed || !this.docs.includes(d) || d.path !== path || d.base !== base || d.saving || !this.canPoll()) return;
+      if (resume) d.verified = null;
+      this.look(d, cx, info);
+      if (d.headAt === headAt) this.head(d, cx, oid);
+    });
   }
 
   // Native change callbacks and earlier tasks may not run again on quit.
@@ -639,16 +663,23 @@ export default class FileEditor extends View {
 
   // Reads the file again: a change made elsewhere is shown at once when nothing is unsaved
   // here, and asked about when something is.
-  look(d, cx) {
+  look(d, cx, info) {
     if (!d) return;
     // A page beside has no file of its own: its text's is the one to read.
     if (d.of) return this.look(d.of, cx);
     if (previews.binary(d.kind)) return this.refreshPreview(d, cx);
-    this.measure(d, cx);
+    if (info === undefined) this.measure(d, cx);
+    else this.fileInfo(d, info, cx);
     const page = d.markdown && this.pageBeside(d);
     if ((d.preview && this.shown(d)) || (page && this.shown(page))) this.refreshPreview(d, cx);
     if (!d.state || d.looking || d.saving || d.csvEdit || d.notice === "changed") return;
     const { path, base } = d;
+    // Only trust a stamp paired with a successful disk read. Explicit looks
+    // (focus, reopen, cancel) always read, as do drafts and coarse clock fallbacks.
+    const last = d.verified, now = Date.now();
+    if (!d.dirty && info?.key && last?.path === path && last.key === info.key &&
+        now >= last.at && now - last.at < VERIFY_TEXT_EVERY) return;
+    d.verified = null;
     d.looking = true;
     cx.spawn(async cx => {
       try {
@@ -664,10 +695,15 @@ export default class FileEditor extends View {
           }
           return;
         }
-        if (text === d.base || text.includes("\0") || text.length > MOST) return;
+        if (text === d.base) {
+          if (info?.key) d.verified = { path, key: info.key, at: Date.now() };
+          return;
+        }
+        if (text.includes("\0") || text.length > MOST) return;
         if (d.dirty && d.text !== text) { this.cancelSave(d); d.notice = "changed"; d.disk = text; }
         else {
           this.take(d, text, cx);
+          if (info?.key) d.verified = { path, key: info.key, at: Date.now() };
           // The place just asked for is another one in the new text.
           if (d.goal && Date.now() - d.goal.at < GOAL_FOR && this.shown(d)) this.reveal(d, d.goal.select, cx);
         }
@@ -677,6 +713,12 @@ export default class FileEditor extends View {
     });
   }
 
+  fileInfo(d, info, cx) {
+    if (d.info?.key === info?.key && !d.infoError) return;
+    d.info = info; d.infoError = false;
+    cx.notify();
+  }
+
   measure(d, cx) {
     const { path, on } = d;
     if (d.measuring === path) return;
@@ -684,9 +726,7 @@ export default class FileEditor extends View {
     cx.spawn(async cx => {
       try {
         const info = await previews.stamp(path, on);
-        if (!this.docs.includes(d) || d.path !== path || (d.info?.key === info?.key && !d.infoError)) return;
-        d.info = info; d.infoError = false;
-        cx.notify();
+        if (this.docs.includes(d) && d.path === path) this.fileInfo(d, info, cx);
       } catch {
         if (this.docs.includes(d) && d.path === path && !d.info && !d.infoError) {
           d.infoError = true;
@@ -913,6 +953,7 @@ export default class FileEditor extends View {
 
   // The file's text, as it is on disk, becomes the editor's.
   take(d, text, cx) {
+    d.verified = null;
     this.cancelSave(d);
     d.alternate?.release();
     d.alternate = null;
@@ -936,15 +977,17 @@ export default class FileEditor extends View {
   // Reads the file as the last commit has it, when that is not what was read before: the
   // lines that differ from it are marked. A file git doesn't have, in a repository or outside
   // one, has no marks. Only whole files: one cut short would differ in its end.
-  head(d, cx) {
+  head(d, cx, oid) {
     if (!d?.state || d.readonly || d.heading || Date.now() - d.headAt < HEAD_EVERY) return;
     d.heading = true; d.headAt = Date.now();
     const path = d.path, here = () => this.docs.includes(d) && d.path === path;
     const git = (...args) => exec("git", args, { cwd: path.slice(0, path.lastIndexOf("/")) || "/", on: d.on, timeout: 10000 });
     cx.spawn(async cx => {
       try {
-        const at = await git("rev-parse", "--verify", "--quiet", `HEAD:./${d.name}`);
-        const oid = at.code === 0 ? at.stdout.trim() : null;
+        if (oid === undefined) {
+          const at = await git("rev-parse", "--verify", "--quiet", `HEAD:./${d.name}`);
+          oid = at.code === 0 ? at.stdout.trim() : null;
+        }
         if (!here() || oid === d.oid) return;
         let text = null;
         if (oid) {
@@ -1106,6 +1149,7 @@ export default class FileEditor extends View {
           return;
         }
         if (path !== d.path) { d.saveAgain = true; continue; }
+        d.verified = null;
         d.base = text;
         d.dirty = d.text !== text;
         d.notice = null; d.disk = null;
