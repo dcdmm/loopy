@@ -166,7 +166,9 @@ export class SpaceList {
       this.watching.delete(repo);
       pending.cancel();
     }
-    const due = new Set([...keys].filter((k) => !(k in this.git)));
+    // A missing result can still be queued or running. Only skip discovery
+    // here. A checkout, completed agent turn or ref change still invalidates it.
+    const due = new Set([...keys].filter(k => !(k in this.git) && !this.pending.has(k) && !this.batch?.has(k)));
     for (const [id, k] of Object.entries(at)) if (this.at[id] && this.at[id] !== k && keys.has(k)) due.add(k);
     this.at = at;
     const busy = {};
@@ -274,13 +276,15 @@ export class SpaceList {
     this.refreshing = true;
     cx.spawn(async (cx) => {
       while (this.pending.size) {
-        const keys = [...this.pending];
-        this.pending.clear();
+        this.batch = this.pending;
+        this.pending = new Set();
+        const keys = [...this.batch];
         let next = 0;
         await Promise.all(Array.from({ length: Math.min(AT_ONCE, keys.length) }, async () => {
           while (next < keys.length) await this.check(keys[next++], cx);
         }));
       }
+      this.batch = null;
       this.refreshing = false;
       cx.notify();
     });

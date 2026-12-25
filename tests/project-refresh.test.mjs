@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { functionsFrom } from "./mod-view.mjs";
+import { events, functionsFrom } from "./mod-view.mjs";
 import { locations } from "../mods/loopy-projects/tree.js";
 
 const source = new URL("../mods/loopy-projects/spaces.js", import.meta.url);
@@ -76,4 +76,45 @@ test("remote projects and a partial WSL reply still use individual Git calls", a
     assert.deepEqual(calls, [...(on ? [] : [["/bin/sh", null]]), ...Array(4).fill(["git", on])]);
     assert.deepEqual([list.git[k].branch, list.git[k].ahead, list.git[k].behind], ["main", 2, 3]);
   }
+});
+
+function pausedProjects(count) {
+  const { cx, settle } = events();
+  const spaces = Array.from({ length: count }, (_, i) => ({ id: String(i), folder: "/r" + i, tabs: [] }));
+  const calls = [];
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const list = projectList({
+    window: () => ({ visible: true, active: true }), spaces: () => spaces, machines: () => [], panes: () => [],
+    exec: async (_cmd, _args, { cwd }) => {
+      calls.push(cwd);
+      await gate;
+      return { code: 0, stdout: [cwd + "\n", cwd + "/.git\n", "refs/heads/main\n", "", ""].join("\0") };
+    },
+  });
+  return { list, calls, cx, settle, release };
+}
+
+test("a slow initial project read covers repeated ticks and projects waiting for a slot", async () => {
+  const { list, calls, cx, settle, release } = pausedProjects(8);
+  list.checkNew(cx);
+  assert.equal(calls.length, 6);
+  for (let n = 0; n < 5; ++n) list.checkNew(cx);
+  release();
+  await settle();
+  assert.deepEqual(calls, Array.from({ length: 8 }, (_, i) => "/r" + i));
+  assert.equal(Object.keys(list.git).length, 8);
+  list.checkNew(cx);
+  assert.equal(calls.length, 8);
+});
+
+test("a real refresh during an in-flight read gets one trailing read", async () => {
+  const { list, calls, cx, settle, release } = pausedProjects(2);
+  list.checkNew(cx);
+  list.refreshGit([key("/r1")], cx);
+  list.checkNew(cx);
+  list.refreshGit([key("/r1")], cx);
+  release();
+  await settle();
+  assert.deepEqual(calls, ["/r0", "/r1", "/r1"]);
 });
