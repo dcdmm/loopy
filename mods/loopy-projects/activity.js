@@ -20,6 +20,12 @@ const bodyOf = side => (side?.children?.find(node => node.id === "sidebar-conten
 const viewOf = side => bodyOf(side)?.active ?? "projects";
 const defaults = { view: "projects", hidden: false };
 
+export function projectsVisible(side = sidebar()) {
+  const win = window();
+  return win?.visible && win.active !== false && !side?.hidden &&
+    !bodyOf(side)?.hidden && viewOf(side) === "projects";
+}
+
 function show(view, hidden = false) {
   run("layout.select", { stack: "panel-body", child: view });
   run(hidden ? "layout.hide" : "layout.show", { id: "sidebar" });

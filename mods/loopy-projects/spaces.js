@@ -5,12 +5,14 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions, settings } from "herdr";
 import { locations } from "./tree.js";
+import { projectsVisible } from "./activity.js";
 
 const RAIL_CELL = 32;
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
 // Changes made outside Herdr (an editor's save, a commit in another app): looked
 // for this often, in repos the list shows, while the window is in front.
 const FALLBACK = 60000;
+const REMOTE_REFRESH = 15000, LOCAL_REFRESH = 300000;
 // Places looked at together (up to two concurrent calls each). All at once, a few hundred spaces
 // run out of the app's open files (256 when started from the Dock on macOS) or
 // past a machine core's 16 running execs, and those spaces wait for FALLBACK.
@@ -120,6 +122,7 @@ export class SpaceList {
     this.ready = {}; // machine -> its layout was readable at the last look
     this.at = {}; // space -> its location key at the last look
     this.watching = new Map(); // local repos' pending folder watches
+    this.changedRefs = new Set();
     this.machines = [];
     this.machinesLoaded = false;
     try {
@@ -128,11 +131,21 @@ export class SpaceList {
       for (const state of Object.values(this.reconnecting)) state.busy = false;
     } catch { this.reconnecting = {}; }
     try { this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]")); } catch { this.folded = new Set(); }
-    if (checking()) return;
-    this.refreshMachines(cx);
-    cx.timer.every(15000, cx => { if (window()?.visible) this.refreshMachines(cx); });
-    // Refresh only when the refs could have changed (see `due`).
-    cx.timer.every(250, cx => { if (window()?.visible) this.checkNew(cx); });
+    if (!checking()) this.resume(cx);
+  }
+
+  // Hidden stack children keep their timers. The next visible render restarts
+  // this one and subscribes to window activation even when it is already running.
+  resume(cx, side) {
+    if (!projectsVisible(side) || this.timer) return;
+    this.timer = cx.timer.every(250, cx => {
+      if (!projectsVisible()) {
+        this.timer.cancel();
+        this.timer = null;
+        return;
+      }
+      this.checkNew(cx);
+    });
   }
 
   save(key, value) {
@@ -142,6 +155,15 @@ export class SpaceList {
   checkNew(cx) {
     const now = Date.now();
     const sp = spaces(), ms = machines();
+    // The host publishes live connections. Keep a slow discovery pass for
+    // offline machines added outside Herdr, and retry failed reads promptly.
+    const remote = ms.some(m => m.name) || sp.some(s => s.machine);
+    const localOnly = !remote && this.machinesLoaded && !this.machines.length && !Object.keys(this.reconnecting).length;
+    const interval = localOnly ? LOCAL_REFRESH : REMOTE_REFRESH;
+    if (!this.loadingMachines && (remote !== this.hadRemote || now < this.machineAt || now - this.machineAt >= interval)) {
+      this.hadRemote = remote;
+      this.refreshMachines(cx);
+    }
     const due = this.due(now, sp, panes(), ms);
     if (due.size) this.refreshGit(due, cx);
   }
@@ -187,10 +209,11 @@ export class SpaceList {
     }
     const active = window()?.active;
     for (const [key, machine] of placeByKey) {
-      if (returned.has(machine)) due.add(key);
+      if (returned.has(machine) || this.changedRefs.has(key)) due.add(key);
       if (active && (this.git[key] || this.unsure.has(key)) && !this.folded.has(machine)
         && now - (this.checked[key] ?? 0) > FALLBACK) due.add(key);
     }
+    this.changedRefs.clear();
     return due;
   }
 
@@ -201,10 +224,14 @@ export class SpaceList {
   }
 
   refreshMachines(cx) {
+    if (this.loadingMachines) { this.refreshAgain = true; return; }
+    this.machineAt = Date.now();
+    this.loadingMachines = true;
     cx.spawn(async cx => {
       try {
         const known = await coreMachines();
         if (known) {
+          const changed = !this.machinesLoaded || JSON.stringify(known) !== JSON.stringify(this.machines);
           this.machines = known;
           this.machinesLoaded = true;
           // Another version may have re-paired the machine while this store was inactive.
@@ -216,9 +243,14 @@ export class SpaceList {
             repaired = true;
           }
           if (repaired) this.save("machines.reconnecting", this.reconnecting);
+          if (changed || repaired) cx.notify();
         }
-      } catch {}
-      cx.notify();
+      } catch {
+        // Keep the last successful list until the next check.
+      } finally {
+        this.loadingMachines = false;
+        if (this.refreshAgain) { this.refreshAgain = false; this.refreshMachines(cx); }
+      }
     });
   }
 
@@ -331,6 +363,10 @@ export class SpaceList {
           const mine = JSON.stringify([null, repo]);
           const keys = Object.keys(this.git).filter((k) => this.git[k]?.repo === mine);
           if (!keys.length) break;
+          if (!projectsVisible()) {
+            for (const key of keys) this.changedRefs.add(key);
+            break;
+          }
           this.refreshGit(keys, cx);
           current = watchFolder(repo);
           this.watching.set(repo, current);

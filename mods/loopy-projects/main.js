@@ -346,7 +346,10 @@ export default class Projects extends View {
         this.sessions.push(node);
       }
     });
-    if (!checking()) takeAction(cx, (command, cx) => this.action(command, cx));
+    if (!checking()) {
+      this.list.resume(cx, side);
+      takeAction(cx, (command, cx) => this.action(command, cx));
+    }
     setAgentOrder(this.sessions.filter(n => n.reported).map(n => n.address));
     const colors = this.list.colors(all);
     const sessions = terminalColors(t);
