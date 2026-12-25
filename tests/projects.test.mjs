@@ -374,7 +374,7 @@ test("real linked checkout is nested by its common Git directory without moving 
   const main = join(folder, "main"), linked = join(folder, "a linked tree");
   const git = (cwd, args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   const { SpaceList } = functionsFrom(src("spaces"), {
-    ...tree, checking: () => true, localStorage: { getItem: () => null },
+    ...tree, checking: () => true, settings: () => ({}), localStorage: { getItem: () => null },
     exec: async (cmd, args, options) => {
       assert.equal(cmd, "git");
       assert.equal(options.on, null);

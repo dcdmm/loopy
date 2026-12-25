@@ -3,7 +3,7 @@
 // owns visual grouping, so merely showing a worktree never reorders spaces.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
+import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions, settings } from "herdr";
 import { locations } from "./tree.js";
 
 const RAIL_CELL = 32;
@@ -11,7 +11,7 @@ const railCell = (el) => h_flex().flex_none().justify_center().child(el);
 // Changes made outside Herdr (an editor's save, a commit in another app): looked
 // for this often, in repos the list shows, while the window is in front.
 const FALLBACK = 60000;
-// Places looked at together (two git runs each). All at once, a few hundred spaces
+// Places looked at together (up to two concurrent calls each). All at once, a few hundred spaces
 // run out of the app's open files (256 when started from the Dock on macOS) or
 // past a machine core's 16 running execs, and those spaces wait for FALLBACK.
 const AT_ONCE = 6;
@@ -33,6 +33,37 @@ export async function checkout(cwd, on) {
   if (r.code || common.code) return { error: r.code ? r.stderr : common.stderr };
   const top = r.stdout.replace(/\r?\n$/, ""), repo = common.stdout.replace(/\r?\n$/, "");
   return { top, repo, linked: repo !== `${top}/.git` };
+}
+
+// Cross WSL once. Keep cwd out of the script and delimit Git's output with
+// NULs so even a worktree name ending in a newline survives the round trip.
+const READ_REFS = String.raw`git rev-parse --path-format=absolute --show-toplevel || exit 3
+printf '\000'
+git rev-parse --path-format=absolute --git-common-dir || exit 3
+printf '\000'
+git symbolic-ref -q HEAD || :
+printf '\000'
+git rev-list --left-right --count 'HEAD...@{upstream}' 2>/dev/null || :
+printf '\000'`;
+
+async function projectRefs(cwd, on) {
+  if (!on && settings()?.wsl) {
+    const r = await exec("/bin/sh", ["-c", READ_REFS], { cwd, on }).catch(() => null);
+    if (r?.code === 3) return { error: r.stderr };
+    const parts = r?.code === 0 ? r.stdout.split("\0") : [];
+    if (parts.length === 5 && !parts[4] && parts[0].endsWith("\n") && parts[1].endsWith("\n")) {
+      const top = parts[0].slice(0, -1), repo = parts[1].slice(0, -1);
+      return { top, repo, linked: repo !== `${top}/.git`, ref: parts[2], counts: parts[3] };
+    }
+    // A failed shell or an incomplete response can still use individual reads.
+  }
+  const place = await checkout(cwd, on);
+  if (!place.top) return place;
+  const [branch, counts] = await both(
+    exec("git", ["symbolic-ref", "-q", "HEAD"], { cwd, on }),
+    exec("git", ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], { cwd, on }),
+  );
+  return { ...place, ref: branch.code === 0 ? branch.stdout : "", counts: counts.code === 0 ? counts.stdout : "" };
 }
 
 export const PALETTE = [
@@ -262,7 +293,7 @@ export class SpaceList {
     this.unsure.delete(key);
     try {
       // Ref-only reads avoid scanning the worktree or waking its index watch.
-      const { top, repo, linked, error } = await checkout(cwd, on);
+      const { top, repo, linked, error, ref, counts } = await projectRefs(cwd, on);
       if (!top) {
         // Only git's own "no" is remembered as no repo; anything else is asked again.
         if (!/not a git repository/i.test(error)) {
@@ -271,12 +302,9 @@ export class SpaceList {
         } else this.git[key] = null;
         return;
       }
-      const [branch, counts] = await both(
-        exec("git", ["symbolic-ref", "-q", "HEAD"], { cwd, on }),
-        exec("git", ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], { cwd, on }),
-      );
-      const [ahead, behind] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [null, null];
-      const info = { top, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), linked };
+      const [ahead, behind] = counts ? counts.trim().split(/\s+/).map(Number) : [null, null];
+      const branch = ref ? ref.trim().replace(/^refs\/heads\//, "") : "(detached)";
+      const info = { top, branch, ahead, behind, repo: JSON.stringify([on, repo]), linked };
       this.git[key] = info;
       if (!on) this.watch(repo, cx);
     } catch {
